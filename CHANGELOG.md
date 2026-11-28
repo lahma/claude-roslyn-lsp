@@ -37,6 +37,9 @@
   `renameSymbol` refused every class with an explicit constructor as ambiguous with that
   constructor, and `resolveSymbol`'s `kind: constructor` matched nothing, because Roslyn reports a
   constructor as a method. `getTypeMembers` by name now considers only types.
+- Fixed: `resolveSymbol` failed outright when Roslyn refused to hover one of its candidates, as it
+  can right after an edit moves a declaration and its symbol index lags behind. That candidate is
+  now listed without a signature, and the note says to resolve again.
 - `findReferences` reads each file of a page once, where it read it once per reference. Roslyn stays
   pinned at 5.12.0-1.26426.8.
 

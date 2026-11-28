@@ -1230,13 +1230,15 @@ partial class Build : FalloutBuild,
     /// <summary>Asserts that a <c>tools/call</c> with a mis-cased <c>Preview</c> came back as D109's refusal.</summary>
     static void AssertArgumentRefusal(JsonElement call, string request)
     {
-        var refusal = call.GetProperty("content")[0].GetProperty("text").GetString();
+        var refusal = string.Concat(call.GetProperty("content").EnumerateArray()
+            .Where(x => x.GetProperty("type").GetString() == "text")
+            .Select(x => x.GetProperty("text").GetString()));
 
         Assert.True(
-            call.TryGetProperty("isError", out var isError) && isError.GetBoolean() &&
-            refusal?.Contains("'Preview' is spelled 'preview'", StringComparison.Ordinal) == true,
-            $"{request} renameSymbol with a mis-cased Preview answered '{refusal}', expected the argument-name " +
-            "refusal (D109)");
+            call.TryGetProperty("isError", out var isError) && isError.ValueKind == JsonValueKind.True &&
+            refusal.Contains("'Preview' is spelled 'preview'", StringComparison.Ordinal),
+            $"{request} renameSymbol with a mis-cased Preview returned {call.GetRawText()}, expected a tool error " +
+            "naming 'preview' (D109)");
     }
 
     /// <summary>

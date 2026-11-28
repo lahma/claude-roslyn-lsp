@@ -71,8 +71,7 @@ the revision, the client's capabilities and its name in `_meta` — one without
 `io.modelcontextprotocol/clientCapabilities` is answered -32602. The SDK answers it from the same
 handlers along a different path, and it is the only revision Claude Code loads MCP skills over
 (D117), so a binary that passed the handshake and failed per request — or whose AOT publish lost the
-Skills extension's serializer metadata — would pass every other check and ship a skill no client
-receives. So `server/discover` must list the revision among `supportedVersions` and declare the
+skill's handlers — would pass every other check and ship a skill no client receives. So `server/discover` must list the revision among `supportedVersions` and declare the
 resources capability and the Skills extension exactly when the skill is served; `tools/list` must
 give `ExpectedToolNames`; `skills/list` must list `claude-roslyn-lsp` at
 `skill://claude-roslyn-lsp/SKILL.md` and nothing else, or answer -32601 with the skill off; and the
@@ -167,24 +166,20 @@ project whose dependency tree one person audits. The telemetry extension is swit
 packages target net10.0 too, but they would pull the 11.x abstractions in as packages, while the
 10.0 servicing line is the one that matches the target framework (D108).
 
-**2026-11-28 — `ModelContextProtocol.Extensions.Skills` `[2.4.0]`, `src/ClaudeRoslynLsp` only (D117).**
-The SDK's implementation of the MCP Skills extension (`io.modelcontextprotocol/skills`, SEP-2640,
-Final): `skills/list` and `skills/get`, and the skill's files served through `resources/read` with a
-manifest of digests and sizes computed from the bytes served. Nothing already present does it: the core
-package has the resources primitive but neither method, no manifest and no frontmatter reader, and
-writing those here would be a second implementation of a specification the SDK's maintainers track.
-Its one dependency is `ModelContextProtocol` `[2.4.0]`, so it adds one package id and nothing
-transitive; it is 145 KB of IL, `IsAotCompatible` and `IsTrimmable`, and pinned exactly like the SDK
-it extends, because the two move together. Its APIs carry `[Experimental("MCPEXP005")]`, an error by
-default here; the opt-in is the API's designed acknowledgement, made as narrowly as it can be — one
-`#pragma warning disable MCPEXP005` around the one registration in `Mcp/ServedSkill.cs`, and one in
-the test file that is its client — never a project-wide `NoWarn`, so any other experimental API still
-fails the build. It is not small in the binary: the win-x64 AOT binary went from 19,718,144 bytes to
-21,945,344 (+2.2 MB, +11.3%), and an ILC map attributes almost none of that to the package's own
-122 KB of code — the bulk is the generic instantiations it reaches (async state machines, JSON
-property metadata and collections over the skill and resource types, the core SDK's resources path)
-and their reflection metadata. Accepted because the skill is the product's primary lever (D117) and
-the alternative is a second implementation of the extension.
+**2026-11-28 — `ModelContextProtocol.Extensions.Skills` `[2.4.0]`, `tests/` only (D117).** The SDK's
+client for the MCP Skills extension (`io.modelcontextprotocol/skills`, SEP-2640) and its
+`SkillVerifier`: `ServedSkillTests` reads the served skill through them exactly as a host does, and
+holds the server's frontmatter reader to the package's own. Test-only by measurement. Serving through
+the package grew the win-x64 AOT binary from 19,718,144 bytes to 21,945,344 (+11.3%), because it
+registers its files through the SDK's function-based resource path (`AIFunctionMcpServerResource`:
+Regex for URI templates, `TypeConverter` binding, their generics and metadata) — sonarqube-mcp put
+84% of the same growth on that path alone. `Mcp/ServedSkill` instead answers `skills/list`,
+`skills/get` and the resource through the core SDK's raw handlers, for +34,816 bytes (+0.18%) on the
+same command. Its one dependency is `ModelContextProtocol` `[2.4.0]`, so it is pinned exactly with it and
+adds one package id to the test graph and none to the product's. Its client APIs carry
+`[Experimental("MCPEXP005")]` and the product's raw `skills/*` handlers `MCPEXP002`; each is opted
+into by one scoped `#pragma` at its one site — the test client, `ServedSkill.cs` — never a
+project-wide `NoWarn`, so any other experimental API still fails the build.
 
 ## Shipping
 

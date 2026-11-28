@@ -234,18 +234,26 @@ repository has.
 
 ### Serving it over MCP
 
-**D117 — The `mcp` server serves the skill over the MCP Skills extension; `CLAUDE_ROSLYN_LSP_SKILLS=off`
-stops it, and the Claude Code plugin sets that.** Until this decision a client reached the skill only
+**D117 — The `mcp` server serves the skill over the MCP Skills extension, by hand;
+`CLAUDE_ROSLYN_LSP_SKILLS=off` stops it, and the Claude Code plugin sets that.** Until this decision a client reached the skill only
 through a second install — the plugin's `skills` path in Claude Code, `npx skills add` or
 `gh skill install` everywhere else (D4) — which most people pasting an MCP snippet never do. The
 Skills extension (`io.modelcontextprotocol/skills`, SEP-2640, Final) lets the server that owns the
 tools hand over the playbook for them: VS Code loads MCP skills by default since 1.147, and Claude
 Code since 2.1.331, over protocol 2026-07-28 only — the revision D118 drives on every shipped binary.
 `Mcp/ServedSkill` embeds `.claude/skills/claude-roslyn-lsp/SKILL.md` (a `Link` and a fixed
-`LogicalName` in the csproj, so D72's one copy stands) and gives the SDK its raw bytes rather than
-`McpServerSkillFile.FromText`, so the manifest's digest and size are the repository file's own and a
-binary always serves the playbook written for its own tools; it is listed as `claude-roslyn-lsp`, at
-`skill://claude-roslyn-lsp/SKILL.md`. The switch reads like every flag here — `0/false/no/off`, an
+`LogicalName` in the csproj, so D72's one copy stands) and serves it **by hand, through the core
+SDK's raw handlers**: `skills/list` and `skills/get` as two `McpServerOptions.RequestHandlers`
+entries answering the frontmatter and a one-file manifest whose sha256 digest and size are computed
+from the bytes served, `resources/list` and `resources/read` through `WithListResourcesHandler` and
+`WithReadResourceHandler`, and -32602 for a URI it does not serve. Never `McpServerResource.Create`
+and no URI template: the SDK's function-based resource path, which the Skills package goes through,
+cost the Native AOT binary 2.2 MB, against tens of kilobytes for these
+([*Package budget changes*](../../../build/AGENTS.md#package-budget-changes), 2026-11-28). The
+frontmatter reader takes only the two YAML forms the file uses and refuses anything else, and the
+tests hold it to the package's reader. A binary therefore always serves the playbook written for its
+own tools; it is listed as `claude-roslyn-lsp`, at `skill://claude-roslyn-lsp/SKILL.md`, in the
+shape bitbucket-mcp serves its own. The switch reads like every flag here — `0/false/no/off`, an
 unreadable value keeping the default, on — through the plugin-option layer. Off, `RegisterTools`
 registers nothing of it, so the server declares neither the extension nor the resources capability,
 which nothing else here uses. The plugin fixes `CLAUDE_PLUGIN_OPTION_CLAUDE_ROSLYN_LSP_SKILLS=off` in
@@ -254,9 +262,10 @@ plugin skill and a client loading both would list it twice; the prefixed name is
 fixed value wins over the user's environment, and `PluginManifestTests` names it in
 `FixedSettings`. The plugin keeps its `skills` path rather than leaning on the server: MCP skills
 are unavailable in `claude -p`, the Agent SDK, Bedrock and Vertex, API-key logins, and Team or
-Enterprise plans until an admin enables them. The package's APIs are experimental (MCPEXP005); the
-opt-in is one scoped `#pragma` around the registration in `ServedSkill.cs`, never a `NoWarn`
-([*Package budget changes*](../../../build/AGENTS.md#package-budget-changes), 2026-11-28).
-`ServedSkillTests` reads the skill through a real client on 2026-07-28 — listed with the file's
-frontmatter, served byte for byte, passing `SkillVerifier` and `ReadSkillResourceAsync` — and with
-the switch off finds no extension, no resources and no `skills/list`.
+Enterprise plans until an admin enables them. The raw `skills/*` handlers are experimental
+(MCPEXP002); the opt-in is one scoped `#pragma` at their one site in `ServedSkill.cs`, never a
+`NoWarn`. `ServedSkillTests` reads the skill through a real client on 2026-07-28 and the Skills
+package, which is test-only — listed with the file's frontmatter, served byte for byte, passing
+`SkillVerifier` and `ReadSkillResourceAsync`, -32602 for an unknown URI — and with the switch off
+finds no extension, no resources and no `skills/list`. A wrong digest fails the verification test,
+and a missing `skills/list` fails it and the listing test.

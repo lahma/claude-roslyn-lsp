@@ -6,16 +6,12 @@
   </PropertyGroup>
 
   <!-- The complete package budget. Adding anything here requires a recorded decision in AGENTS.md.
-       Four app packages, and none of them is a compiler: D1 says this repository never references
+       Three app packages, and none of them is a compiler: D1 says this repository never references
        Microsoft.CodeAnalysis.*, StreamJsonRpc or OmniSharp. Everything the adapter does - framing,
        process launch, download, unzip, hashing, named pipes - is pure BCL. -->
   <ItemGroup Label="App">
     <!-- Exact pin: the MCP SDK's AOT/serializer contract is verified against this version only. -->
     <PackageVersion Include="ModelContextProtocol" Version="[2.4.0]" />
-    <!-- The SDK's Skills extension (SEP-2640), which serves the shipped SKILL.md over MCP (D117).
-         Pinned exactly like the SDK it extends: it depends on ModelContextProtocol [2.4.0] and
-         nothing else, so the two move together. -->
-    <PackageVersion Include="ModelContextProtocol.Extensions.Skills" Version="[2.4.0]" />
     <PackageVersion Include="Microsoft.Extensions.DependencyInjection" Version="10.0.15" />
     <PackageVersion Include="Microsoft.Extensions.Logging.Console" Version="10.0.15" />
   </ItemGroup>
@@ -23,6 +19,10 @@
   <ItemGroup Label="Test">
     <PackageVersion Include="NUnit" Version="5.0.0" />
     <PackageVersion Include="NUnit3TestAdapter" Version="6.3.1" />
+    <!-- D117: the SDK's Skills client and verifier, which check the skill the server serves with the
+         core SDK's handlers. Test-only; pinned exactly like the SDK it extends, whose version it
+         depends on and nothing else. -->
+    <PackageVersion Include="ModelContextProtocol.Extensions.Skills" Version="[2.4.0]" />
   </ItemGroup>
 
 </Project>

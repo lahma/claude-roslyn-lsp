@@ -158,13 +158,14 @@ Complete. Versions are centrally pinned in `Directory.Packages.props`, with tran
 - `src/ClaudeRoslynLsp`: `ModelContextProtocol` (pinned **exactly** `[2.4.0]`, because the AOT and
   serializer contract this server depends on — resolver chaining, schema generation, annotation
   defaults — is verified against that one version and a floating range would move it under a
-  release), `ModelContextProtocol.Extensions.Skills` (the SDK's own Skills extension, which serves
-  the shipped skill, D117 — pinned exactly with the SDK it extends),
-  `Microsoft.Extensions.DependencyInjection`, `Microsoft.Extensions.Logging.Console`. A package of the
-  MCP SDK itself joins only pinned exactly to the SDK's version, and with a recorded decision; nothing
-  else, ever, and never a Roslyn, `StreamJsonRpc` or OmniSharp package, for the reasons in hard rule 1.
+  release), `Microsoft.Extensions.DependencyInjection`, `Microsoft.Extensions.Logging.Console`.
+  Nothing else, ever, for the reasons in hard rule 1 — the shipped skill is served through the core
+  SDK's own handlers, not a package (D117).
 - `tests/`: `NUnit` and `NUnit3TestAdapter`, whose Microsoft.Testing.Platform runner brings the
-  platform packages in transitively (D9). No mocking or assertion libraries, and no test reporter.
+  platform packages in transitively (D9); and `ModelContextProtocol.Extensions.Skills`, pinned
+  exactly `[2.4.0]` with the SDK it extends — test-only, the Skills client and `SkillVerifier` the
+  served skill is checked through, as a host checks it (D117). No mocking or assertion libraries, and
+  no test reporter.
 - `build/`: `Fallout.Common` + `Fallout.Components` 10.5.0, and nothing pinned beside them (see
   [*Package budget changes*](build/AGENTS.md#package-budget-changes)). The build project opts out of
   central package management.

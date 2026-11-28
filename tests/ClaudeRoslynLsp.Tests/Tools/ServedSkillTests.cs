@@ -1,5 +1,6 @@
 using System.IO.Pipelines;
 using System.Text;
+using System.Text.Json.Nodes;
 
 using ClaudeRoslynLsp.Configuration;
 using ClaudeRoslynLsp.Mcp;
@@ -131,6 +132,36 @@ public class ServedSkillTests
             await server.Client.SendRequestAsync(new JsonRpcRequest { Method = SkillsProtocol.MethodSkillsList }, CancellationToken));
 
         Assert.That(refusal!.ErrorCode, Is.EqualTo(McpErrorCode.MethodNotFound));
+    }
+
+    /// <summary>
+    /// A host re-parses SKILL.md and compares its frontmatter with the entry's, field for field. The
+    /// server's reader handles only what the file uses, so it is held to the Skills package's own.
+    /// </summary>
+    [Test]
+    public void TheServedFrontmatterIsTheOneTheSkillsPackageReads()
+    {
+        var bytes = File.ReadAllBytes(AgentSkillTests.SkillFile());
+        var package = McpServerSkillPackage.Create([new McpServerSkillFile { Path = "SKILL.md", Content = bytes }]);
+        var expected = package.Skill.ProtocolSkill?.Frontmatter;
+
+        Assert.That(expected, Is.Not.Null);
+        Assert.That(JsonNode.DeepEquals(ServedSkill.ReadFrontmatter(Encoding.UTF8.GetString(bytes)), expected), Is.True);
+    }
+
+    /// <summary>The extension's answer to a skill or a file the server does not serve: -32602.</summary>
+    [Test]
+    public async Task AnUnknownSkillOrFileIsInvalidParams()
+    {
+        await using var server = await SkillServer.StartAsync(serveSkills: true);
+
+        var read = await Assert.ThrowsAsync<McpProtocolException>(async () =>
+            await server.Client.ReadResourceAsync("skill://other/SKILL.md", cancellationToken: CancellationToken));
+        var get = await Assert.ThrowsAsync<McpProtocolException>(async () =>
+            await server.Client.GetSkillAsync("skill://other/SKILL.md", cancellationToken: CancellationToken));
+
+        Assert.That(read!.ErrorCode, Is.EqualTo(McpErrorCode.InvalidParams));
+        Assert.That(get!.ErrorCode, Is.EqualTo(McpErrorCode.InvalidParams));
     }
 
     /// <summary>

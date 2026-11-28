@@ -163,10 +163,11 @@ host is resolved once (D31); and download progress goes to the client as a `wind
 nothing shows a server that hung.
 
 **D51 — Acquisition failure is a live state with two messages, never a crash.** Offline, no .NET 10
-runtime, a proxy serving HTML where a nupkg should be, a hash that does not match the pin: all
-ordinary, and all arriving as a `RoslynAcquisitionException` that the session turns into
-`ReadinessState.Failed`. The adapter *stays alive* — the handshake stands and every request is
-answered `-32603` with a sentence naming `doctor` — because a process that exits during startup
+runtime, a proxy serving HTML where a nupkg should be, a hash that does not match the pin, a
+connection reset or a full disk part way (an `IOException`, which `EnsureAsync` wraps since
+2026-11-28 where `install` and `doctor` crashed on it before): all ordinary, and all arriving as a
+`RoslynAcquisitionException` that the session turns into `ReadinessState.Failed`. The adapter
+*stays alive* — the handshake stands and every request is answered `-32603` with a sentence naming `doctor` — because a process that exits during startup
 leaves its client with a dead pipe and no channel to be told why (stdout **is** the channel). The
 client gets one `window/showMessage` (Error, once) and a `window/logMessage`: the first is what a
 client surfaces, the second is what it files where somebody looking for the reason will find it, and

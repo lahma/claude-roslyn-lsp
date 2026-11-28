@@ -245,6 +245,93 @@ public class NuGetPayloadDownloaderTests
         Assert.That(exception!.Message, Contains.Substring("nuget.org").Using(StringComparison.Ordinal));
     }
 
+    /// <summary>
+    /// A server that never answers ends the request at HttpClient's own timeout, which arrives as a
+    /// cancellation the caller never asked for (C71). That is an acquisition failure saying it timed
+    /// out — what `doctor` reports and what a session turns into its Failed state (D51) — and not a
+    /// cancellation, which crashed `install` and left a session loading until its budget ran out.
+    /// </summary>
+    [Test]
+    public async Task AServerThatNeverAnswersIsAnAcquisitionFailureThatSaysItTimedOut()
+    {
+        using var temp = TempWorkspace.Create("download-timeout-headers");
+        var paths = Paths(temp);
+
+        using var handler = new StallingHandler(stallBody: false);
+        using var client = new HttpClient(handler) { Timeout = TimeSpan.FromMilliseconds(300) };
+        var downloader = new NuGetPayloadDownloader(client, paths, NullLogger.Instance);
+
+        var exception = await Assert.ThrowsAsync<RoslynAcquisitionException>(
+            () => downloader
+                .EnsureAsync(Rid, Version, expectedSha512: null, progress: null, cancellationToken: Ct)
+                .WaitAsync(TimeSpan.FromSeconds(30), Ct));
+
+        Assert.That(exception!.Message, Contains.Substring("timed out").Using(StringComparison.Ordinal));
+        Assert.That(exception.Message, Contains.Substring("install").Using(StringComparison.Ordinal));
+
+        // Kept for the log. Which clock it was is a race — HttpClient's own, which throws the shape C71
+        // records (BackendStartFailureTests pins that against the runtime), or the transfer bound armed
+        // just before it — and both are the same timeout, so either is this failure.
+        Assert.That(exception.InnerException, Is.InstanceOf<OperationCanceledException>());
+
+        Assert.That(Directory.Exists(paths.ServerDirectory(Version, Rid)), Is.False);
+        Assert.That(Directory.GetFiles(paths.TempDirectory, "*.nupkg"), Is.Empty);
+    }
+
+    /// <summary>
+    /// Under `ResponseHeadersRead` HttpClient's clock stops when the headers arrive, so a body that
+    /// stalls part way was read for ever (C71). The downloader bounds the whole transfer with the same
+    /// number, and the stall then ends exactly as a stalled request does.
+    /// </summary>
+    [Test]
+    public async Task ABodyThatStallsIsBoundedByTheSameTimeout()
+    {
+        using var temp = TempWorkspace.Create("download-timeout-body");
+        var paths = Paths(temp);
+
+        using var handler = new StallingHandler(stallBody: true);
+        using var client = new HttpClient(handler) { Timeout = TimeSpan.FromMilliseconds(300) };
+        var downloader = new NuGetPayloadDownloader(client, paths, NullLogger.Instance);
+
+        var exception = await Assert.ThrowsAsync<RoslynAcquisitionException>(
+            () => downloader
+                .EnsureAsync(Rid, Version, expectedSha512: null, progress: null, cancellationToken: Ct)
+                .WaitAsync(TimeSpan.FromSeconds(30), Ct));
+
+        // The headers did arrive: it was the body that stalled, after its first bytes.
+        Assert.That(handler.BodyReads, Is.GreaterThan(1));
+        Assert.That(exception!.Message, Contains.Substring("timed out").Using(StringComparison.Ordinal));
+        Assert.That(Directory.Exists(paths.ServerDirectory(Version, Rid)), Is.False);
+        Assert.That(Directory.GetFiles(paths.TempDirectory, "*.nupkg"), Is.Empty);
+    }
+
+    /// <summary>
+    /// A caller that gives up gets its cancellation back untouched, as before: only a cancellation the
+    /// caller did not ask for is a timeout.
+    /// </summary>
+    [Test]
+    public async Task ACallerThatCancelsGetsACancellationRatherThanAFailure()
+    {
+        using var temp = TempWorkspace.Create("download-caller-cancels");
+        var paths = Paths(temp);
+
+        using var handler = new StallingHandler(stallBody: false);
+        using var client = new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(10) };
+        var downloader = new NuGetPayloadDownloader(client, paths, NullLogger.Instance);
+
+        using var caller = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        caller.CancelAfter(TimeSpan.FromMilliseconds(300));
+
+        Assert.That(
+            async () => await downloader
+                .EnsureAsync(Rid, Version, expectedSha512: null, progress: null, cancellationToken: caller.Token)
+                .WaitAsync(TimeSpan.FromSeconds(30), Ct)
+                .ConfigureAwait(false),
+            Throws.InstanceOf<OperationCanceledException>());
+
+        Assert.That(Directory.GetFiles(paths.TempDirectory, "*.nupkg"), Is.Empty);
+    }
+
     [Test]
     public async Task ProgressIsReportedAtLeastOnceForEveryDownload()
     {
@@ -271,11 +358,13 @@ public class NuGetPayloadDownloaderTests
         Assert.That(reports[^1].Describe(), Contains.Substring("MB").Using(StringComparison.Ordinal));
     }
 
+    private static AdapterPaths Paths(TempWorkspace temp) =>
+        AdapterPaths.Resolve(new ClaudeRoslynLspOptions { Home = temp.Root }, static _ => null);
+
     private static (AdapterPaths Paths, StubHttpMessageHandler Handler, NuGetPayloadDownloader Downloader)
         Arrange(TempWorkspace temp)
     {
-        var options = new ClaudeRoslynLspOptions { Home = temp.Root };
-        var paths = AdapterPaths.Resolve(options, static _ => null);
+        var paths = Paths(temp);
         var handler = new StubHttpMessageHandler();
 
 #pragma warning disable CA2000 // The client is owned by the downloader for the lifetime of the test.
@@ -308,4 +397,84 @@ public class NuGetPayloadDownloaderTests
     }
 
     private static string Sha512(byte[] content) => Convert.ToBase64String(SHA512.HashData(content));
+
+    /// <summary>
+    /// A server that stalls — before its headers, which HttpClient's own timeout covers, or after them
+    /// part way through the body, which it does not (C71). It never answers, and it honours the token
+    /// it is given, which is all a stalled connection has to offer either.
+    /// </summary>
+    private sealed class StallingHandler : HttpMessageHandler
+    {
+        private readonly bool _stallBody;
+        private int _bodyReads;
+
+        internal StallingHandler(bool stallBody) => _stallBody = stallBody;
+
+        /// <summary>How many reads of the body were asked for, the stalled one included.</summary>
+        internal int BodyReads => Volatile.Read(ref _bodyReads);
+
+        protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            if (!_stallBody)
+            {
+                await Task.Delay(Timeout.Infinite, cancellationToken).ConfigureAwait(false);
+            }
+
+            return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StreamContent(new StallingBody(this)),
+            };
+        }
+
+        /// <summary>A body that hands over a few bytes, then waits until it is cancelled.</summary>
+        private sealed class StallingBody : Stream
+        {
+            private readonly StallingHandler _owner;
+
+            internal StallingBody(StallingHandler owner) => _owner = owner;
+
+            public override bool CanRead => true;
+
+            public override bool CanSeek => false;
+
+            public override bool CanWrite => false;
+
+            public override long Length => throw new NotSupportedException();
+
+            public override long Position
+            {
+                get => throw new NotSupportedException();
+                set => throw new NotSupportedException();
+            }
+
+            public override void Flush()
+            {
+            }
+
+            public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+            public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+            {
+                if (Interlocked.Increment(ref _owner._bodyReads) == 1)
+                {
+                    buffer.Span[0] = (byte) 'P';
+                    return 1;
+                }
+
+                await Task.Delay(Timeout.Infinite, cancellationToken).ConfigureAwait(false);
+                return 0;
+            }
+
+            public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+                ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+            public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+            public override void SetLength(long value) => throw new NotSupportedException();
+
+            public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        }
+    }
 }

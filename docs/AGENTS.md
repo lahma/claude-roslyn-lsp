@@ -13,9 +13,10 @@ C1-C47 were observed on the wire against the pinned server on 2026-09-10 (WP0 sp
 C63-C65 by WP9 with two halves of this product sharing one server, C66 by WP10 on what an idle
 child's memory is made of and what a forced compacting collection gives back, and
 C48-C54 by WP4 against the fixture solution and against real Quartz.NET (30 projects) and
-OrchardCore (239 projects) sessions through Claude Code 2.1.267. C55, C56 and C62 are *host* findings rather
-than protocol ones — a BCL path function that behaves differently off Windows, and the order two
-operating systems report a dead backend in — kept in the same file because they are cited from the
+OrchardCore (239 projects) sessions through Claude Code 2.1.267. C55, C56, C62 and C71 are *host* findings rather
+than protocol ones — a BCL path function that behaves differently off Windows, the order two
+operating systems report a dead backend in, what a fired `HttpClient` timeout looks like and how far
+it reaches — kept in the same file because they are cited from the
 same code and there is nowhere else they would be re-verified from. They are cited from code
 comments and tests by number. Add to that file, never restate a fact in an instruction file; a
 finding that changes on a pin bump gets re-verified there with the new date.

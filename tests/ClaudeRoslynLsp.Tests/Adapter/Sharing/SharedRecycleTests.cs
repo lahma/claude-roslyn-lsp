@@ -31,6 +31,12 @@ public class SharedRecycleTests
     private const long Megabyte = 1024 * 1024;
     private const string ProgramUri = "file:///w/Hello.App/Program.cs";
 
+    /// <summary>A document no test opens, which the host's <c>documentText</c> answers with null.</summary>
+    private const string UnopenedUri = "file:///w/Fixture/Fixture.Core/Unopened.cs";
+
+    /// <summary>The id of a handshake's round trip, far from the small ones the tests number their own requests with.</summary>
+    private const int SettleId = 1_000_000;
+
     /// <summary>One CS0029, so a pull has something to publish.</summary>
     private const string Report = """
         {"kind":"full","resultId":"r1","items":[
@@ -140,7 +146,8 @@ public class SharedRecycleTests
             """{"textDocument":{"uri":"file:///w/Fixture/Fixture.Core/Calculator.cs"}}""");
 
         // Had the pull counted, the window would run from it and nothing would happen before minute
-        // 30. It is recycled on the original schedule instead — minute 21, give or take a deferred look.
+        // 30. It is recycled on the original schedule instead: minute 21, the handshake's minute and
+        // twenty more, every minute looked at by a host at rest.
         await host.AdvanceUntilDormantAsync(maxMinutes: 14);
 
         Assert.That(host.Inner.Latest!.ReceivedMethods, Does.Contain("shutdown"));
@@ -206,7 +213,7 @@ public class SharedRecycleTests
 
         attaching.Own(engine);
 
-        var before = await engine.EnsureReadyAsync(Patience, Cancellation);
+        var before = await ReadyAsync(engine);
 
         Assert.That(before.Engine, Is.EqualTo(OwnedRoslynEngine.AttachedEngine));
         Assert.That(before.ProcessId, Is.EqualTo(4242));
@@ -296,7 +303,7 @@ public class SharedRecycleTests
         using var root = TempWorkspace.Create("shared-recycle-report");
         await using var engine = AttachEngine(host, root);
 
-        await engine.EnsureReadyAsync(Patience, Cancellation);
+        await ReadyAsync(engine);
         await engine.WorkspaceDiagnosticAsync([], Cancellation);
         Assert.That(engine.HasCachedWorkspaceReport, Is.True);
 
@@ -318,7 +325,7 @@ public class SharedRecycleTests
         using var root = TempWorkspace.Create("shared-recycle-activity");
         await using var engine = AttachEngine(host, root);
 
-        await engine.EnsureReadyAsync(Patience, Cancellation);
+        await ReadyAsync(engine);
 
         host.Memory = 1500 * Megabyte;
         await host.AdvanceMinutesAsync(10);
@@ -383,6 +390,27 @@ public class SharedRecycleTests
         await attached.AwaitResponseAsync(30, Cancellation);
 
         await WaitUntilAsync(() => Publishes(attached, ProgramUri) > before);
+    }
+
+    /// <summary>
+    /// Readies an attached engine, then waits until the host has read everything the engine sent on
+    /// the way there.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="Peer.HandshakeAsync"/>'s argument, for an engine: its <c>initialized</c> and its
+    /// activity notification are not answered, and are counted from the minute the host reads them
+    /// (C62). The round trip is <see cref="IRoslynEngine.OpenTextAsync"/>, which an attached engine
+    /// answers with the host's <c>documentText</c> — out of the host's mirror, behind every frame sent
+    /// before it, and activity in the minute the handshake was already counted in. A failed round trip
+    /// answers null too; it would be a broken pipe, which the test's next step fails on.
+    /// </remarks>
+    private static async Task<WorkspaceState> ReadyAsync(OwnedRoslynEngine engine)
+    {
+        var state = await engine.EnsureReadyAsync(Patience, Cancellation);
+
+        await engine.OpenTextAsync(UnopenedUri, Cancellation);
+
+        return state;
     }
 
     /// <summary>An engine attached to the host over the real pipe.</summary>
@@ -459,7 +487,7 @@ public class SharedRecycleTests
         };
     }
 
-    private static async Task WaitUntilAsync(Func<bool> condition)
+    private static async Task WaitUntilAsync(Func<bool> condition, string? failure = null)
     {
         var deadline = DateTimeOffset.UtcNow + Patience;
 
@@ -467,7 +495,7 @@ public class SharedRecycleTests
         {
             if (DateTimeOffset.UtcNow > deadline)
             {
-                Assert.Fail($"The condition did not hold within {Patience.TotalSeconds:0} s.");
+                Assert.Fail(failure ?? $"The condition did not hold within {Patience.TotalSeconds:0} s.");
             }
 
             await Task.Delay(5, Cancellation).ConfigureAwait(false);
@@ -488,11 +516,13 @@ public class SharedRecycleTests
     {
         private readonly TempWorkspace _home;
         private readonly List<IAsyncDisposable> _attached = [];
+        private readonly DateTimeOffset _origin;
         private long _memory = 400 * Megabyte;
 
         private HostedSession(Func<FakeRoslynScript>? script)
         {
             _home = TempWorkspace.Create("shared-recycle");
+            _origin = Time.GetUtcNow();
 
             Registry = SessionRegistry.ForHome(_home.Root, NullLogger.Instance);
             Solution = _home.Path_("Fixture.slnx");
@@ -570,37 +600,74 @@ public class SharedRecycleTests
             return peer;
         }
 
-        /// <summary>Moves the host's clock a minute at a time, letting each minute's policy work finish.</summary>
+        /// <summary>
+        /// Whether the host has nothing held and nothing in flight: the policy's own precondition while
+        /// the backend runs (D100), and true of a dormant one, which holds nothing without waking.
+        /// </summary>
+        private bool IsAtRest =>
+            Session.Session.Gate.State == ReadinessState.Dormant
+            || ((IRecycleTarget) Session.Session).CanRecycle;
+
+        /// <summary>Moves the host's clock a minute at a time; see <see cref="AdvanceOneMinuteAsync"/>.</summary>
         internal async Task AdvanceMinutesAsync(int minutes)
         {
             for (var minute = 0; minute < minutes; minute++)
             {
-                Time.Advance(TimeSpan.FromMinutes(1));
-                await Session.Session.Recycler.Work.WaitAsync(Patience, Cancellation);
+                await AdvanceOneMinuteAsync();
             }
         }
 
         /// <summary>
-        /// Moves the host's clock until its backend is dormant, with real time between minutes for
-        /// whatever each one set off — the policy passes over a minute in which a request is in flight.
+        /// Moves the host's clock a minute at a time until its backend is dormant, failing if it is not
+        /// within <paramref name="maxMinutes"/>; see <see cref="AdvanceOneMinuteAsync"/>.
         /// </summary>
         internal async Task AdvanceUntilDormantAsync(int maxMinutes = 26)
         {
             for (var minute = 0; minute < maxMinutes; minute++)
             {
-                Time.Advance(TimeSpan.FromMinutes(1));
-                await Session.Session.Recycler.Work.WaitAsync(Patience, Cancellation);
+                await AdvanceOneMinuteAsync();
 
                 if (Session.Session.Gate.State == ReadinessState.Dormant)
                 {
                     return;
                 }
-
-                await Task.Delay(20, Cancellation);
             }
 
-            Assert.That(Session.Session.Gate.State, Is.EqualTo(ReadinessState.Dormant));
+            var status = Session.Session.Recycler.Status;
+
+            Assert.That(
+                Session.Session.Gate.State,
+                Is.EqualTo(ReadinessState.Dormant),
+                $"At minute {MinuteOf(Time.GetUtcNow())} the backend is {status.Phase}, and the last activity "
+                + $"the host counted was at minute {MinuteOf(status.LastActivityAt)}.");
         }
+
+        /// <summary>One minute of the host's clock, and everything the policy decided in it.</summary>
+        /// <remarks>
+        /// It waits on two things, both observable, and on no amount of real time (C62). Before the
+        /// clock moves, for the host to be at rest: the policy passes over a minute in which anything
+        /// is held or in flight, so a minute looked at too soon is a minute lost, and which minute a
+        /// recycle lands in would be a race with the tail of the step before. After it, for
+        /// <see cref="BackendRecycler.Work"/>: the decision is made inside the timer callback, so
+        /// before <see cref="TestTimeProvider.Advance"/> returns, and a recycle it starts ends once
+        /// Roslyn has been told and has gone, with the gate already dormant. What neither can see is a
+        /// frame an attached client has written and the host has not read yet — which is why every
+        /// attach in this file ends in a round trip (<see cref="Peer.HandshakeAsync"/>,
+        /// <see cref="ReadyAsync"/>).
+        /// </remarks>
+        private async Task AdvanceOneMinuteAsync()
+        {
+            await WaitUntilAsync(
+                () => IsAtRest,
+                $"At minute {MinuteOf(Time.GetUtcNow())} the host still had a request held or in flight after "
+                + $"{Patience.TotalSeconds:0} s, or a gate that was neither open nor dormant.");
+
+            Time.Advance(TimeSpan.FromMinutes(1));
+            await Session.Session.Recycler.Work.WaitAsync(Patience, Cancellation);
+        }
+
+        /// <summary>A moment on the host's clock, as the minute since the session was created.</summary>
+        private double MinuteOf(DateTimeOffset moment) => (moment - _origin).TotalMinutes;
 
         public async ValueTask DisposeAsync()
         {
@@ -651,10 +718,37 @@ public class SharedRecycleTests
             return await AwaitResponseAsync(id);
         }
 
+        /// <summary>The LSP handshake, and a round trip behind it, so the host has read all of it.</summary>
+        /// <remarks>
+        /// <para>
+        /// <b>A message counts from the minute the host reads it, not the minute it was sent in</b>
+        /// (C62). <c>initialized</c> is activity (D95) and nothing answers it, so a test that moves the
+        /// host's clock straight after the handshake races the host's pipe reader — and every minute of
+        /// that clock completes synchronously, so on one CPU the reader does not run until the test
+        /// next yields. That is how <c>AnAttachedDiagnosticPullDoesNotCountAsActivity</c> failed on the
+        /// Ubuntu runners: the handshake is stamped at minute 11, behind the pull, which looks exactly
+        /// like the pull being counted.
+        /// </para>
+        /// <para>
+        /// The host reads one client's frames in order and stamps each as it reads it, so the answer to
+        /// a request sent behind them is the proof. The request is <c>documentText</c> for a document
+        /// nobody has open, which the host answers out of its own mirror, never passing it to its gate
+        /// or to Roslyn. It is activity as well, in the minute the handshake was already counted in, so
+        /// it moves nothing; after a message that does not count it would not be neutral, which is why
+        /// only the handshake ends in one.
+        /// </para>
+        /// </remarks>
         internal async Task HandshakeAsync(int id)
         {
             await RequestAsync(id, "initialize", "{}");
             await SendAsync("""{"jsonrpc":"2.0","method":"initialized","params":{}}""");
+
+            var answer = await RequestAsync(
+                SettleId,
+                SharedRoslynHost.DocumentTextMethod,
+                $$$"""{"textDocument":{"uri":"{{{UnopenedUri}}}"}}""");
+
+            Assert.That(answer.TryGetProperty("result", out _), Is.True, $"The host refused the round trip: {answer}");
         }
 
         internal Task<JsonElement> AwaitResponseAsync(int id) =>

@@ -1462,9 +1462,18 @@ internal sealed partial class OwnedRoslynEngine
             var connection = await _factory.ConnectAsync(cancellationToken).ConfigureAwait(false);
             server = new ServerEndpoint(connection, _logger);
         }
-        catch (Exception exception) when (exception is not OperationCanceledException)
+        catch (Exception exception) when (!BackendStartFailure.IsCancellation(exception, cancellationToken))
         {
-            FailIfCurrent(generation, $"the Roslyn backend could not be started ({exception.Message})", exception, server: null);
+            // Every start here is given CancellationToken.None, so every cancellation that ends one is
+            // a failure — a download that timed out above all (C71). Filtering them out, as this did,
+            // left the task faulted with nobody observing it and the tools answering `loading` until
+            // the readiness budget ran out (D66), never `failed` with a reason.
+            FailIfCurrent(
+                generation,
+                $"the Roslyn backend could not be started ({BackendStartFailure.Describe(exception)})",
+                exception,
+                server: null);
+
             return;
         }
 

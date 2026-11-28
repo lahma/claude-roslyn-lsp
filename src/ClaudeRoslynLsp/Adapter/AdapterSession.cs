@@ -794,9 +794,17 @@ internal sealed partial class AdapterSession : IAdapterChannel, ISharedEngineHos
             var connection = await _factory.ConnectAsync(cancellationToken).ConfigureAwait(false);
             server = new ServerEndpoint(connection, _logger);
         }
-        catch (Exception exception) when (exception is not OperationCanceledException)
+        catch (Exception exception) when (!BackendStartFailure.IsCancellation(exception, cancellationToken))
         {
-            FailIfCurrent(generation, $"the backend could not be started ({exception.Message})", exception, server: null);
+            // Only the session's own cancellation is not a failure. A download that timed out is a
+            // cancellation too, one nobody here asked for (C71), and it is reported like any other
+            // start that failed (D51) rather than left to hold every request for the whole budget.
+            FailIfCurrent(
+                generation,
+                $"the backend could not be started ({BackendStartFailure.Describe(exception)})",
+                exception,
+                server: null);
+
             return;
         }
 

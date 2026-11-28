@@ -40,7 +40,10 @@ is "there isn't one", and putting that refactor underneath the mediation WP4 spe
 getting right. WP9's shared engine — one host, one attach client — is where the two lifecycles
 genuinely merge, and that is the seam worth cutting along. The three small helpers that *were*
 duplicated are shared instead: `Adapter/RoslynResponses` completes a response, reads an error code,
-and builds a `$/cancelRequest`.
+and builds a `$/cancelRequest`. So is the rule for a start that throws (amended 2026-11-28):
+`Adapter/BackendStartFailure` calls it a cancellation only when the owner's own token is cancelled,
+because a timed-out download is a cancellation too (C71), and the two copies it replaced were wrong
+in the same way.
 
 **D76 — The `mcp` verb starts Roslyn as soon as a client shows up, not from the first tool call.**
 Every MCP client starts its servers when the session starts and may not call a tool for minutes, so

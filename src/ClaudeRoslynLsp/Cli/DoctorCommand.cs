@@ -80,6 +80,8 @@ internal static class DoctorCommand
             json ? LogLevel.Warning : options.LogLevel);
 
         var logger = loggerFactory.CreateLogger("doctor");
+        RejectedValue.Report(logger, options.RejectedValues);
+
         var report = await GatherAsync(options, logger, fix, json).ConfigureAwait(false);
 
         CliRuntime.WriteOut(json ? RenderJson(report) : RenderText(report));
@@ -167,6 +169,15 @@ internal static class DoctorCommand
         Item(text, "operating system", Environment.OSVersion.VersionString);
         Item(text, "home", report.Paths.Home + "  (from " + report.Paths.HomeSource + ")");
         Item(text, "generated sources", report.Paths.GeneratedDocumentsDirectory + "  (what a generated location is opened from)");
+        text.AppendLine();
+
+        Section(text, "Configuration");
+
+        foreach (var (label, value) in ConfigurationLines(report.Options))
+        {
+            Item(text, label, value);
+        }
+
         text.AppendLine();
 
         Section(text, ".NET host");
@@ -359,6 +370,8 @@ internal static class DoctorCommand
             {
                 writer.WriteNumber("cacheFreeBytes", free);
             }
+
+            WriteRejectedValues(writer, report.Options);
 
             writer.WriteStartObject("dotnet");
             WriteNullableString(writer, "path", report.Host.Path);
@@ -564,9 +577,62 @@ internal static class DoctorCommand
 
         var rendered = options.GcConserveMemory.ToString(CultureInfo.InvariantCulture);
 
-        return options.GcConserveMemoryVariable is { } source
-            ? (options.GcConserveMemory, source, rendered + "  (from " + source + ")")
-            : (options.GcConserveMemory, "default", rendered + "  (this adapter's default - D104)");
+        if (options.GcConserveMemoryVariable is { } source)
+        {
+            return (options.GcConserveMemory, source, rendered + "  (from " + source + ")");
+        }
+
+        // A value that was set and rejected is not the same report as one never set (D10).
+        var rejected = options.RejectedValues.FirstOrDefault(
+            static value => value.Variable.EndsWith("CLAUDE_ROSLYN_LSP_GC_CONSERVE", StringComparison.Ordinal));
+
+        return (
+            options.GcConserveMemory,
+            "default",
+            rendered + "  (this adapter's default - D104"
+            + (rejected is null ? string.Empty : "; " + rejected.Variable + "='" + rejected.Value + "' was rejected")
+            + ")");
+    }
+
+    /// <summary>
+    /// The lines of the report's <c>Configuration</c> section: one for each value the configuration
+    /// could not use (D10), or one saying there was none.
+    /// </summary>
+    /// <param name="options">The resolved configuration.</param>
+    internal static IReadOnlyList<(string Label, string Value)> ConfigurationLines(ClaudeRoslynLspOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+
+        return options.RejectedValues.Count == 0
+            ? [("rejected values", "none - every number, flag and log level that is set is in use")]
+            : [.. options.RejectedValues.Select(static value => ("rejected", value.Message))];
+    }
+
+    /// <summary>
+    /// Writes <c>rejectedValues</c>, the <c>--json</c> form of the <c>Configuration</c> section: an
+    /// empty array when every value was usable, so a script can test its length.
+    /// </summary>
+    /// <param name="writer">The report's writer, inside its top-level object.</param>
+    /// <param name="options">The resolved configuration.</param>
+    internal static void WriteRejectedValues(Utf8JsonWriter writer, ClaudeRoslynLspOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(writer);
+        ArgumentNullException.ThrowIfNull(options);
+
+        writer.WriteStartArray("rejectedValues");
+
+        foreach (var rejected in options.RejectedValues)
+        {
+            writer.WriteStartObject();
+            writer.WriteString("variable", rejected.Variable);
+            writer.WriteString("value", rejected.Value);
+            writer.WriteString("expected", rejected.Expected);
+            writer.WriteString("fallback", rejected.Fallback);
+            writer.WriteString("message", rejected.Message);
+            writer.WriteEndObject();
+        }
+
+        writer.WriteEndArray();
     }
 
     private static void Section(StringBuilder text, string title) =>

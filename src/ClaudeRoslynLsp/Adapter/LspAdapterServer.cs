@@ -73,6 +73,7 @@ internal static partial class LspAdapterServer
 
         using var loggerFactory = CliRuntime.CreateLoggerFactory(options.LogLevel);
         var logger = loggerFactory.CreateLogger("ClaudeRoslynLsp.Adapter");
+        RejectedValue.Report(logger, options.RejectedValues);
 
         // Discovery runs once and both callers read the same answer: the opener needs what to
         // open, and the shared engine needs the path to derive its session key from (D85). Two walks

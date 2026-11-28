@@ -1,3 +1,6 @@
+using System.Text.Json;
+
+using ClaudeRoslynLsp.Cli;
 using ClaudeRoslynLsp.Configuration;
 
 using Microsoft.Extensions.Logging;
@@ -170,6 +173,12 @@ public class ConfigurationTests
     public void EveryDocumentedVariableIsActuallyRead(string name, string value)
     {
         var unset = Read();
+
+        // The comparisons below mean something only if two reads of one environment are equal, and
+        // only if the value was taken rather than rejected: a rejection is a list of its own, and
+        // would make the records differ for the wrong reason.
+        Assert.That(Read(), Is.EqualTo(unset));
+        Assert.That(Read((name, value)).RejectedValues, Is.Empty);
 
         Assert.That(Read((name, value)), Is.Not.EqualTo(unset));
 
@@ -441,6 +450,164 @@ public class ConfigurationTests
         Assert.That(Read(("CLAUDE_ROSLYN_LSP_HOME", "/plugin/data")).Home, Is.EqualTo("/plugin/data"));
     }
 
+    // ---------------------------------------------------------------------------------------
+    // Rejected values (D10)
+    // ---------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// A value of every parsed variable that it cannot use, with what the variable takes and what is
+    /// used instead: a number that does not parse and one out of range, a decimal written with a
+    /// comma, each flag and both log levels.
+    /// </summary>
+    public static IEnumerable<object[]> UnusableValues =>
+    [
+        ["CLAUDE_ROSLYN_LSP_READY_TIMEOUT_SECONDS", "2m", "a whole number from 1 to 3600", "the default (120)"],
+        ["CLAUDE_ROSLYN_LSP_READY_TIMEOUT_SECONDS", "7200", "a whole number from 1 to 3600", "the default (120)"],
+        ["CLAUDE_ROSLYN_LSP_IDLE_RECYCLE_MINUTES", "-1", "a whole number from 0 to 10080", "the default (20)"],
+        ["CLAUDE_ROSLYN_LSP_IDLE_SHUTDOWN_MINUTES", "soon", "a whole number from 0 to 10080", "the default (0)"],
+        ["CLAUDE_ROSLYN_LSP_GC_CONSERVE", "10", "a whole number from 0 to 9", "the default (7)"],
+        ["CLAUDE_ROSLYN_LSP_RECYCLE_GROWTH_FACTOR", "2,5", "a number from 1.2 to 20 written with a decimal point", "the default (2)"],
+        ["CLAUDE_ROSLYN_LSP_RECYCLE_GROWTH_FACTOR", "NaN", "a number from 1.2 to 20 written with a decimal point", "the default (2)"],
+        ["CLAUDE_ROSLYN_LSP_OFFLINE", "maybe", "one of 1, true, yes, on, 0, false, no or off", "the default (off)"],
+        ["CLAUDE_ROSLYN_LSP_DIAGNOSTICS", "2", "one of 1, true, yes, on, 0, false, no or off", "the default (on)"],
+        ["CLAUDE_ROSLYN_LSP_FILE_WATCHER", "enabled", "one of 1, true, yes, on, 0, false, no or off", "the default (on)"],
+        ["CLAUDE_ROSLYN_LSP_SHARE", "sometimes", "one of 1, true, yes, on, 0, false, no or off", "the default (on)"],
+        [SkillSwitch, "disabled", "one of 1, true, yes, on, 0, false, no or off", "the default (on)"],
+        ["CLAUDE_ROSLYN_LSP_LOG_LEVEL", "Verbose", "one of Trace, Debug, Information, Warning, Error, Critical or None", "the default (Information)"],
+        ["CLAUDE_ROSLYN_LSP_ROSLYN_LOG_LEVEL", "42", "one of Trace, Debug, Information, Warning, Error, Critical or None", "Roslyn's default level (Warning)"],
+    ];
+
+    /// <summary>
+    /// A value that falls back is recorded with the variable it came from, what that variable takes
+    /// and what is used instead, so the fallback can be reported rather than leave no trace.
+    /// </summary>
+    [TestCaseSource(nameof(UnusableValues))]
+    public void AValueThatFallsBackIsRecorded(string variable, string value, string expected, string fallback)
+    {
+        var rejected = Read((variable, value)).RejectedValues;
+
+        Assert.That(rejected, Is.EqualTo(new[] { new RejectedValue(variable, value, expected, fallback) }));
+        Assert.That(
+            rejected[0].Message,
+            Is.EqualTo($"{variable} was set to '{value}', which is not {expected}; it was ignored, and {fallback} is used instead."));
+    }
+
+    /// <summary>
+    /// The plugin's value is read first, so it is the one that was rejected and the one to change.
+    /// The plain variable underneath is not consulted, as for any value the plugin supplies.
+    /// </summary>
+    [Test]
+    public void ARejectedPluginOptionIsNamedByThePluginsVariable()
+    {
+        var options = Read(
+            ("CLAUDE_PLUGIN_OPTION_CLAUDE_ROSLYN_LSP_READY_TIMEOUT_SECONDS", "soon"),
+            ("CLAUDE_ROSLYN_LSP_READY_TIMEOUT_SECONDS", "30"));
+
+        Assert.That(options.ReadyTimeoutSeconds, Is.EqualTo(120));
+        Assert.That(
+            options.RejectedValues.Select(rejected => rejected.Variable),
+            Is.EqualTo(["CLAUDE_PLUGIN_OPTION_CLAUDE_ROSLYN_LSP_READY_TIMEOUT_SECONDS"]));
+    }
+
+    /// <summary>Blank is how a client configuration says "not configured": unset, not rejected.</summary>
+    [Test]
+    public void ABlankOrUsableValueIsNotRejected()
+    {
+        var options = Read(
+            ("CLAUDE_ROSLYN_LSP_OFFLINE", ""),
+            ("CLAUDE_ROSLYN_LSP_READY_TIMEOUT_SECONDS", "   "),
+            (ClaudeRoslynLspOptions.PluginOptionPrefix + "CLAUDE_ROSLYN_LSP_LOG_LEVEL", ""),
+            ("CLAUDE_ROSLYN_LSP_LOG_LEVEL", "debug"),
+            ("CLAUDE_ROSLYN_LSP_RECYCLE_GROWTH_FACTOR", "3e0"));
+
+        Assert.That(options.RejectedValues, Is.Empty);
+    }
+
+    [Test]
+    public void EveryRejectedValueIsRecordedInTheOrderTheyAreRead()
+    {
+        var options = Read(
+            ("CLAUDE_ROSLYN_LSP_LOG_LEVEL", "loud"),
+            ("CLAUDE_ROSLYN_LSP_OFFLINE", "maybe"),
+            ("CLAUDE_ROSLYN_LSP_GC_CONSERVE", "high"));
+
+        Assert.That(
+            options.RejectedValues.Select(rejected => rejected.Variable),
+            Is.EqualTo(["CLAUDE_ROSLYN_LSP_GC_CONSERVE", "CLAUDE_ROSLYN_LSP_OFFLINE", "CLAUDE_ROSLYN_LSP_LOG_LEVEL"]));
+    }
+
+    /// <summary>What each verb does with them as soon as its logger exists: one warning apiece.</summary>
+    [Test]
+    public void EachRejectedValueIsLoggedAsOneWarning()
+    {
+        var options = Read(("CLAUDE_ROSLYN_LSP_OFFLINE", "maybe"), ("CLAUDE_ROSLYN_LSP_LOG_LEVEL", "loud"));
+        var logger = new RecordingLogger();
+
+        RejectedValue.Report(logger, options.RejectedValues);
+
+        Assert.That(
+            logger.Records,
+            Is.EqualTo(options.RejectedValues.Select(rejected => (LogLevel.Warning, rejected.Message))));
+    }
+
+    /// <summary><c>doctor</c>'s Configuration section, as text and as <c>--json</c>.</summary>
+    [Test]
+    public void DoctorListsEveryRejectedValue()
+    {
+        var options = Read(
+            ("CLAUDE_ROSLYN_LSP_READY_TIMEOUT_SECONDS", "7200"),
+            (ClaudeRoslynLspOptions.PluginOptionPrefix + "CLAUDE_ROSLYN_LSP_SHARE", "sometimes"));
+
+        Assert.That(
+            DoctorCommand.ConfigurationLines(options),
+            Is.EqualTo(options.RejectedValues.Select(rejected => ("rejected", rejected.Message))));
+
+        var json = WriteRejectedValues(options);
+
+        Assert.That(json.GetArrayLength(), Is.EqualTo(2));
+
+        foreach (var (element, rejected) in json.EnumerateArray().Zip(options.RejectedValues))
+        {
+            Assert.That(element.GetProperty("variable").GetString(), Is.EqualTo(rejected.Variable));
+            Assert.That(element.GetProperty("value").GetString(), Is.EqualTo(rejected.Value));
+            Assert.That(element.GetProperty("expected").GetString(), Is.EqualTo(rejected.Expected));
+            Assert.That(element.GetProperty("fallback").GetString(), Is.EqualTo(rejected.Fallback));
+            Assert.That(element.GetProperty("message").GetString(), Is.EqualTo(rejected.Message));
+        }
+
+        Assert.That(
+            json[1].GetProperty("variable").GetString(),
+            Is.EqualTo("CLAUDE_PLUGIN_OPTION_CLAUDE_ROSLYN_LSP_SHARE"));
+    }
+
+    /// <summary>A report that says nothing about configuration could mean it was never checked.</summary>
+    [Test]
+    public void DoctorSaysSoWhenNothingWasRejected()
+    {
+        var options = Read(("CLAUDE_ROSLYN_LSP_READY_TIMEOUT_SECONDS", "30"));
+
+        Assert.That(DoctorCommand.ConfigurationLines(options).Select(line => line.Label), Is.EqualTo(["rejected values"]));
+        Assert.That(DoctorCommand.ConfigurationLines(options)[0].Value, Does.StartWith("none").Using(StringComparison.Ordinal));
+        Assert.That(WriteRejectedValues(options).GetArrayLength(), Is.EqualTo(0));
+    }
+
+    /// <summary>Renders <c>doctor</c>'s <c>rejectedValues</c> member alone and returns the array.</summary>
+    private static JsonElement WriteRejectedValues(ClaudeRoslynLspOptions options)
+    {
+        using var buffer = new MemoryStream();
+
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartObject();
+            DoctorCommand.WriteRejectedValues(writer, options);
+            writer.WriteEndObject();
+        }
+
+        using var document = JsonDocument.Parse(buffer.ToArray());
+
+        return document.RootElement.GetProperty("rejectedValues").Clone();
+    }
+
     /// <summary>Builds a variable source from the pairs a test cares about; everything else is unset.</summary>
     private static ClaudeRoslynLspOptions Read(params (string Name, string Value)[] variables)
     {
@@ -452,5 +619,27 @@ public class ConfigurationTests
         }
 
         return ClaudeRoslynLspOptions.FromEnvironment(name => map.TryGetValue(name, out var value) ? value : null);
+    }
+
+    /// <summary>Keeps the level and the formatted text of every record logged through it.</summary>
+    private sealed class RecordingLogger : ILogger
+    {
+        internal List<(LogLevel Level, string Text)> Records { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            ArgumentNullException.ThrowIfNull(formatter);
+            Records.Add((logLevel, formatter(state, exception)));
+        }
     }
 }

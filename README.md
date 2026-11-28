@@ -902,8 +902,10 @@ private Roslyn and do not publish themselves, so they are not in that list.
 Environment variables only — there is no configuration file and no configuration provider. A client
 launches this binary with an environment block and nothing else, and reading configuration **never**
 fails startup: a malformed value falls back to its documented default and says so on stderr, because
-stdout is the protocol channel and a dead process has nowhere to explain itself. `doctor` prints
-what is actually in effect and is the authority when this table and the binary disagree.
+stdout is the protocol channel and a dead process has nowhere to explain itself. The warning names
+the variable as it was read, the value, what the variable takes and what is used instead, and
+`doctor` lists every such value under *Configuration* (`rejectedValues` in `--json`). `doctor`
+prints what is actually in effect and is the authority when this table and the binary disagree.
 
 | Variable | Default | What it does |
 |---|---|---|

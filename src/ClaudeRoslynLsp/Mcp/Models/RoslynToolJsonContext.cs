@@ -50,6 +50,7 @@ namespace ClaudeRoslynLsp.Mcp.Models;
 [JsonSerializable(typeof(SymbolResolveResult))]
 [JsonSerializable(typeof(TypeMembersResult))]
 [JsonSerializable(typeof(ReferencesResult))]
+[JsonSerializable(typeof(ImplementationsResult))]
 [JsonSerializable(typeof(DiagnosticsResult))]
 [JsonSerializable(typeof(CodeActionsResult))]
 [JsonSerializable(typeof(EditResult))]

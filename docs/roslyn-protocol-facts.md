@@ -153,6 +153,20 @@ multi-targeted), against **Quartz.NET** (`Quartz.slnx`, 30 projects) and against
 - **C26** Roslyn advertises `semanticTokensProvider`, `codeLensProvider`, `inlayHintProvider`
   and `_vs_onAutoInsertProvider` statically even when the client declared none; an adapter that
   authors its own capability document must filter what it forwards.
+- **C70** `textDocument/implementation` answers `Location[]` whatever `linkSupport` says, and every
+  location is a **zero-length** range at the start of a declaration's name: the handler navigates to
+  a position rather than selecting the span (dotnet/roslyn#75418,
+  `src/LanguageServer/Protocol/Handler/References/FindImplementationsHandler.cs`). An interface or an
+  interface member answers with what implements it and the overrides of those; a class with every
+  class derived from it, transitively, and not with itself; a virtual or abstract member with its
+  overrides; anything else with itself, or a partial member with its implementation part. When
+  nothing is found the answer is the symbol's **own declaration**, never an empty list
+  (`FindSourceImplementationsAsync` in
+  `src/Features/Core/Portable/FindUsages/AbstractFindUsagesService_FindImplementations.cs`). A
+  partial type answers once per declaration, a generated one under a `roslyn-source-generated://`
+  URI. Read off `dotnet/roslyn` main on 2026-11-28 and observed the same day through Claude Code's
+  `LSP` tool on this repository's solution (task srn3): `IRoslynEngine` gave its three types and a
+  `LoggerMessage.g.cs` part, `Stream` the four classes deriving from it, a sealed override itself.
 - Call-hierarchy items carry opaque `data` (`SymbolKeyData`, `ProjectGuid`, `TextDocument`)
   that must be round-tripped verbatim. `serverInfo.name` is
   `CSharpVisualBasicLanguageServerFactory` with no version.

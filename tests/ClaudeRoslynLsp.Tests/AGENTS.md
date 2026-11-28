@@ -131,7 +131,8 @@ wrong one, because a developer box has several that belong to somebody else.
 
 `McpToolsLiveTests` covers the **MCP half** the same way, through `OwnedRoslynEngine` and its own
 copy of the fixture (D81): `getWorkspaceStatus` reaching `ok` with 3/3 projects and the multi-target
-frameworks it expects, `resolveSymbol` and a three-project `findReferences`, both halves of
+frameworks it expects, `resolveSymbol` and a three-project `findReferences`, `findImplementations`
+answering `IShape` with exactly `Circle` and `Square` once each (C70), both halves of
 `getDiagnostics` (a `fullSolution` workspace pull for the closed `Program.cs`, and a file pull that
 opens and closes it — C13, C14), a `getCodeActions` list carrying the folded fix-all scopes, a
 `renameSymbol` previewed and then applied across four files with a CRLF+BOM file coming back

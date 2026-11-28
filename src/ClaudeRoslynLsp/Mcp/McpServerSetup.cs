@@ -145,7 +145,7 @@ internal static class McpServerSetup
     }
 
     /// <summary>
-    /// The five classes the ten tools live in, in the order they are registered. Shared with the
+    /// The five classes the eleven tools live in, in the order they are registered. Shared with the
     /// tests so the inventory they assert against is the inventory the server publishes.
     /// </summary>
     internal static IReadOnlyList<Type> ToolTypes { get; } =

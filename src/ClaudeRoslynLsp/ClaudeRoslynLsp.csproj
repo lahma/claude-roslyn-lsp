@@ -79,13 +79,25 @@
        SelfContained (implied by PublishAot). -->
 
   <ItemGroup>
+    <!-- D117: the shipped skill, served over MCP by Mcp/ServedSkill.cs. Linked from its one location
+         rather than copied (D72): .claude/skills/ is where Claude Code, `npx skills add` and
+         `gh skill install` read it, and where the plugin's skills path points. LogicalName fixes the
+         manifest resource name ServedSkill reads, whatever the default namespace becomes. -->
+    <EmbeddedResource Include="../../.claude/skills/claude-roslyn-lsp/SKILL.md"
+                      Link="Skills/claude-roslyn-lsp/SKILL.md"
+                      LogicalName="claude-roslyn-lsp/SKILL.md" />
+  </ItemGroup>
+
+  <ItemGroup>
     <InternalsVisibleTo Include="ClaudeRoslynLsp.Tests" />
   </ItemGroup>
 
   <!-- The whole package budget for the product. No Microsoft.CodeAnalysis.*, ever (D1): the
-       compiler runs in the child process this adapter launches, never in this one. -->
+       compiler runs in the child process this adapter launches, never in this one. The Skills
+       extension is the MCP SDK's own, pinned with it (D117). -->
   <ItemGroup>
     <PackageReference Include="ModelContextProtocol" />
+    <PackageReference Include="ModelContextProtocol.Extensions.Skills" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
     <PackageReference Include="Microsoft.Extensions.Logging.Console" />
   </ItemGroup>

@@ -211,7 +211,7 @@ public class ToolArgumentNamesTests
                 })
                 .WithStreamServerTransport(toServer.Reader.AsStream(), toClient.Writer.AsStream());
 
-            McpServerSetup.RegisterTools(builder, ToolTestHost.SerializerOptions);
+            McpServerSetup.RegisterTools(builder, ToolTestHost.SerializerOptions, options);
 
             var provider = services.BuildServiceProvider();
             var stop = new CancellationTokenSource();

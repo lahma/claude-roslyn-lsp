@@ -108,6 +108,12 @@
           "isSecret": false
         },
         {
+          "name": "CLAUDE_ROSLYN_LSP_SKILLS",
+          "description": "Whether the mcp server serves its C# workflow skill (claude-roslyn-lsp) over the MCP Skills extension, on by default, for clients that load skills from MCP servers. Turn it off where the same skill is already installed another way, so a client does not list it twice. Accepts 1/true/yes/on and 0/false/no/off.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
           "name": "CLAUDE_ROSLYN_LSP_GC",
           "description": "Which garbage collector the Roslyn child runs with: workstation (the default) or server. Workstation peaks at about 577 MB on a 239-project solution where server peaks at about 2 GB, and costs about 8 seconds of load time. An explicit DOTNET_gcServer in the environment wins over this.",
           "isRequired": false,

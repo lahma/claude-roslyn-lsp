@@ -186,8 +186,8 @@ skill is the only thing that decides whether the question gets asked at all. The
 repository started from is behavioural — an agent reaching for `grep` and `sed` on C# — and no
 amount of correct `textDocument/references` fixes a model that never sends one.
 
-D70-D72 below are recorded here rather than among the other decisions, because each of them is
-about this file and would be read nowhere else; D73, the client configuration packs, is in
+D70-D72 and D117 below are recorded here rather than among the other decisions, because each of
+them is about this file and would be read nowhere else; D73, the client configuration packs, is in
 [`docs/AGENTS.md`](../../../docs/AGENTS.md).
 
 ### The budget of attention
@@ -222,10 +222,41 @@ are not shaped like this server's names.
 **D72 — one canonical copy, and a test that keeps it in step.** The file lives under
 `.claude/skills/`, which is what Claude Code loads from a checkout, what the plugin manifest points
 at, and what `npx skills add` and `gh skill install` read when installing into another agent. There
-is no second copy anywhere; every other tool is pointed at this path. `AgentSkillTests`
-cross-references it against the *reflected* tool inventory in both directions, which is what makes
-the skill one of the seven places a new tool has to be added — nothing loads this file at build
-time, so it is exactly the kind of document that would keep advertising a surface that has moved on.
+is no second copy anywhere; every other tool is pointed at this path, and the binary that serves it
+over MCP embeds this very file, linked from the project file rather than copied (D117).
+`AgentSkillTests` cross-references it against the *reflected* tool inventory in both directions,
+which is what makes the skill one of the seven places a new tool has to be added — the build embeds
+the file but nothing in it reads what the file says, so it is exactly the kind of document that would
+keep advertising a surface that has moved on.
 The scaffold's escape hatch, which let the "every tool is named" direction pass while the skill was
 an under-construction placeholder, was removed with WP6: naming no tool is no longer a state this
 repository has.
+
+### Serving it over MCP
+
+**D117 — The `mcp` server serves the skill over the MCP Skills extension; `CLAUDE_ROSLYN_LSP_SKILLS=off`
+stops it, and the Claude Code plugin sets that.** Until this decision a client reached the skill only
+through a second install — the plugin's `skills` path in Claude Code, `npx skills add` or
+`gh skill install` everywhere else (D4) — which most people pasting an MCP snippet never do. The
+Skills extension (`io.modelcontextprotocol/skills`, SEP-2640, Final) lets the server that owns the
+tools hand over the playbook for them: VS Code loads MCP skills by default since 1.147, and Claude
+Code since 2.1.331, over protocol 2026-07-28 only — the revision D118 drives on every shipped binary.
+`Mcp/ServedSkill` embeds `.claude/skills/claude-roslyn-lsp/SKILL.md` (a `Link` and a fixed
+`LogicalName` in the csproj, so D72's one copy stands) and gives the SDK its raw bytes rather than
+`McpServerSkillFile.FromText`, so the manifest's digest and size are the repository file's own and a
+binary always serves the playbook written for its own tools; it is listed as `claude-roslyn-lsp`, at
+`skill://claude-roslyn-lsp/SKILL.md`. The switch reads like every flag here — `0/false/no/off`, an
+unreadable value keeping the default, on — through the plugin-option layer. Off, `RegisterTools`
+registers nothing of it, so the server declares neither the extension nor the resources capability,
+which nothing else here uses. The plugin fixes `CLAUDE_PLUGIN_OPTION_CLAUDE_ROSLYN_LSP_SKILLS=off` in
+`mcpServers.roslyn` alone (the `lsp` verb speaks no MCP), because it installs the same file as a
+plugin skill and a client loading both would list it twice; the prefixed name is read first, so the
+fixed value wins over the user's environment, and `PluginManifestTests` names it in
+`FixedSettings`. The plugin keeps its `skills` path rather than leaning on the server: MCP skills
+are unavailable in `claude -p`, the Agent SDK, Bedrock and Vertex, API-key logins, and Team or
+Enterprise plans until an admin enables them. The package's APIs are experimental (MCPEXP005); the
+opt-in is one scoped `#pragma` around the registration in `ServedSkill.cs`, never a `NoWarn`
+([*Package budget changes*](../../../build/AGENTS.md#package-budget-changes), 2026-11-28).
+`ServedSkillTests` reads the skill through a real client on 2026-07-28 — listed with the file's
+frontmatter, served byte for byte, passing `SkillVerifier` and `ReadSkillResourceAsync` — and with
+the switch off finds no extension, no resources and no `skills/list`.

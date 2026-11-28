@@ -119,11 +119,11 @@ place in this table.
 | D13, D14, D16–D19, D44–D48, D52–D58, D74, D95–D100, D106, D111 | [`src/ClaudeRoslynLsp/Adapter/AGENTS.md`](src/ClaudeRoslynLsp/Adapter/AGENTS.md) |
 | D23, D85–D93, D102, D103, D105 | [`src/ClaudeRoslynLsp/Adapter/Sharing/AGENTS.md`](src/ClaudeRoslynLsp/Adapter/Sharing/AGENTS.md) |
 | D15, D24–D42, D50, D51, D79, D101, D104 | [`src/ClaudeRoslynLsp/Roslyn/AGENTS.md`](src/ClaudeRoslynLsp/Roslyn/AGENTS.md) |
-| D5, D20, D63–D72, D80, D109, D112 | [`src/ClaudeRoslynLsp/Mcp/AGENTS.md`](src/ClaudeRoslynLsp/Mcp/AGENTS.md) |
+| D5, D20, D63–D72, D80, D109, D112, D117 | [`src/ClaudeRoslynLsp/Mcp/AGENTS.md`](src/ClaudeRoslynLsp/Mcp/AGENTS.md) |
 | D60, D75–D78, D82–D84 | [`src/ClaudeRoslynLsp/Mcp/Engine/AGENTS.md`](src/ClaudeRoslynLsp/Mcp/Engine/AGENTS.md) |
 | D21, D61, D62, D113 | [`src/ClaudeRoslynLsp/Edits/AGENTS.md`](src/ClaudeRoslynLsp/Edits/AGENTS.md) |
 | D9, D59, D81 | [`tests/ClaudeRoslynLsp.Tests/AGENTS.md`](tests/ClaudeRoslynLsp.Tests/AGENTS.md) |
-| D22, D108, D110, D114 | [`build/AGENTS.md`](build/AGENTS.md) |
+| D22, D108, D110, D114, D118 | [`build/AGENTS.md`](build/AGENTS.md) |
 | D73 | [`docs/AGENTS.md`](docs/AGENTS.md) |
 
 The C-numbered wire facts are in [`docs/roslyn-protocol-facts.md`](docs/roslyn-protocol-facts.md), and
@@ -153,14 +153,16 @@ Each of these is broken before anybody knows which file to open, and each fails 
 
 ## Package budget
 
-Complete, as of the scaffold. Versions are centrally pinned in `Directory.Packages.props`, with
-transitive pinning on.
+Complete. Versions are centrally pinned in `Directory.Packages.props`, with transitive pinning on.
 
 - `src/ClaudeRoslynLsp`: `ModelContextProtocol` (pinned **exactly** `[2.4.0]`, because the AOT and
   serializer contract this server depends on — resolver chaining, schema generation, annotation
   defaults — is verified against that one version and a floating range would move it under a
-  release), `Microsoft.Extensions.DependencyInjection`, `Microsoft.Extensions.Logging.Console`.
-  Nothing else, ever, for the reasons in hard rule 1.
+  release), `ModelContextProtocol.Extensions.Skills` (the SDK's own Skills extension, which serves
+  the shipped skill, D117 — pinned exactly with the SDK it extends),
+  `Microsoft.Extensions.DependencyInjection`, `Microsoft.Extensions.Logging.Console`. A package of the
+  MCP SDK itself joins only pinned exactly to the SDK's version, and with a recorded decision; nothing
+  else, ever, and never a Roslyn, `StreamJsonRpc` or OmniSharp package, for the reasons in hard rule 1.
 - `tests/`: `NUnit` and `NUnit3TestAdapter`, whose Microsoft.Testing.Platform runner brings the
   platform packages in transitively (D9). No mocking or assertion libraries, and no test reporter.
 - `build/`: `Fallout.Common` + `Fallout.Components` 10.5.0, and nothing pinned beside them (see

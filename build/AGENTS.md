@@ -17,7 +17,7 @@ fork of NUKE. The CLI is pinned in `.config/dotnet-tools.json` as `fallout.globa
 ```powershell
 dotnet tool restore      # once per checkout
 .\build.ps1 Test         # restore, compile, run tests
-.\build.ps1 SmokeTest    # AOT publish + both real stdio handshakes against the binary
+.\build.ps1 SmokeTest    # AOT publish + every real stdio exchange against the binary
 .\build.ps1 Pack         # the NuGet tool package (D22) into artifacts/packages
 
 $env:CLAUDE_ROSLYN_LSP_LIVE_TESTS='1'
@@ -43,23 +43,48 @@ parse as a version header (`# 0.1.0`) — do not add a `# Changelog` title, it w
 ## What `SmokeTest` proves
 
 `SmokeTest` is the end-to-end check the unit tests cannot be: it publishes the Native AOT binary,
-spawns it, and drives **four** real exchanges. Two of them are LSP sessions —
+spawns it, and drives **four** real legs, six server processes in all. Two are LSP sessions —
 `initialize`, `initialized`, a `didOpen`, a `textDocument/definition`, then, once that definition has
 been answered, `shutdown` and `exit` with the exit code asserted — one against the scripted backend
 running *inside* the server process (`lsp --smoke`) and one against the same script in a *child*
 process (`CLAUDE_ROSLYN_LSP_FAKE_BACKEND=child`, which spawns `<self> fake-roslyn` — or, under the
-`dotnet` host, `dotnet <self>.dll fake-roslyn`). The other two are MCP exchanges (`initialize`,
-`initialized`, `tools/list`, and a `tools/call` of `renameSymbol` with a mis-cased `Preview` that
-must come back as D109's refusal rather than run), whose `tools/list` answers are compared against
-`ExpectedToolNames` verbatim — the only assertion this repository makes about the tool inventory of
-the *published* binary rather than of a reflected type list, and therefore the only thing that would
-catch an AOT publish which dropped a tool class or a serializer context that could not describe a
-result type. The first of them runs with `CLAUDE_ROSLYN_LSP_FAKE_BACKEND=none`, so no Roslyn is
-wired in at all (D69, D80), which is exactly the point: the handshake and `tools/list` must not
-depend on a backend. The second runs `mcp --smoke`, where a backend *is* started from the handshake
-(D76) — the leg that proves the eager start puts no byte on the protocol channel. The same legs
+`dotnet` host, `dotnet <self>.dll fake-roslyn`). The other two are MCP legs, each run twice, once
+per protocol revision (D118). On 2025-06-18 they are `initialize`, `initialized`, `tools/list`, and a
+`tools/call` of `renameSymbol` with a mis-cased `Preview` that must come back as D109's refusal
+rather than run; on 2026-07-28 they are `server/discover`, `tools/list`, `skills/list` and the same
+refused call. Every `tools/list` answer is compared against `ExpectedToolNames` verbatim — the only
+assertion this repository makes about the tool inventory of the *published* binary rather than of a
+reflected type list, and therefore the only thing that would catch an AOT publish which dropped a
+tool class or a serializer context that could not describe a result type. The first MCP leg runs
+with `CLAUDE_ROSLYN_LSP_FAKE_BACKEND=none`, so no Roslyn is wired in at all (D69, D80), which is
+exactly the point: the handshake and `tools/list` must not depend on a backend; its 2026-07-28 run
+serves the skill, as a user who sets nothing gets it (D117). The second runs `mcp --smoke`, where a
+backend *is* started from the handshake (D76) — the leg that proves the eager start puts no byte on
+the protocol channel — and its 2026-07-28 run carries `CLAUDE_PLUGIN_OPTION_CLAUDE_ROSLYN_LSP_SKILLS=off`
+exactly as the plugin writes it, and must declare and list no skill. The same legs
 (`AssertServerAnswers`) run against every binary that ships: the archive's (`SmokeTest`), each RID
 tool package's (`PackRuntime`) and the `any` fallback's (`Pack`).
+
+**D118 — Every shipped binary is driven on protocol 2026-07-28 as well as 2025-06-18.** 2026-07-28
+removed the `initialize` handshake: a client opens with `server/discover`, and every request carries
+the revision, the client's capabilities and its name in `_meta` — one without
+`io.modelcontextprotocol/clientCapabilities` is answered -32602. The SDK answers it from the same
+handlers along a different path, and it is the only revision Claude Code loads MCP skills over
+(D117), so a binary that passed the handshake and failed per request — or whose AOT publish lost the
+Skills extension's serializer metadata — would pass every other check and ship a skill no client
+receives. So `server/discover` must list the revision among `supportedVersions` and declare the
+resources capability and the Skills extension exactly when the skill is served; `tools/list` must
+give `ExpectedToolNames`; `skills/list` must list `claude-roslyn-lsp` at
+`skill://claude-roslyn-lsp/SKILL.md` and nothing else, or answer -32601 with the skill off; and the
+mis-cased `Preview` must be refused, with the `resultType: "complete"` every result of the revision
+carries. The client declares no capabilities, which is enough: the extension is declared by the
+server and asks of a client only that it see the declaration before calling `skills/list`. The
+switch is proven on the leg that already exists rather than in a process of its own, and an
+inherited value of either of its names is taken out of every MCP exchange's environment, so the
+default leg tests the default. stdin stays UTF-8 without a BOM: with one, the first line arrives as a
+-32700 and the exchange waits for an answer that never comes. Not covered, because it is not
+asserted anywhere yet: on 2026-07-28 there is no `notifications/initialized`, so D76's eager start
+does not fire and the first tool call pays the load.
 
 Each leg proves something the others cannot. The LSP legs read stdout as *frames*, so any byte that
 is not part of one fails the test: that is what proves the "nothing else writes to stdout" rule on a
@@ -143,6 +168,25 @@ project whose dependency tree one person audits. The telemetry extension is swit
 `Microsoft.Extensions.Logging.Console` 10.0.12 to **10.0.15**, deliberately not 11.0.0: the 11.x
 packages target net10.0 too, but they would pull the 11.x abstractions in as packages, while the
 10.0 servicing line is the one that matches the target framework (D108).
+
+**2026-11-28 — `ModelContextProtocol.Extensions.Skills` `[2.4.0]`, `src/ClaudeRoslynLsp` only (D117).**
+The SDK's implementation of the MCP Skills extension (`io.modelcontextprotocol/skills`, SEP-2640,
+Final): `skills/list` and `skills/get`, and the skill's files served through `resources/read` with a
+manifest of digests and sizes computed from the bytes served. Nothing already present does it: the core
+package has the resources primitive but neither method, no manifest and no frontmatter reader, and
+writing those here would be a second implementation of a specification the SDK's maintainers track.
+Its one dependency is `ModelContextProtocol` `[2.4.0]`, so it adds one package id and nothing
+transitive; it is 145 KB of IL, `IsAotCompatible` and `IsTrimmable`, and pinned exactly like the SDK
+it extends, because the two move together. Its APIs carry `[Experimental("MCPEXP005")]`, an error by
+default here; the opt-in is the API's designed acknowledgement, made as narrowly as it can be — one
+`#pragma warning disable MCPEXP005` around the one registration in `Mcp/ServedSkill.cs`, and one in
+the test file that is its client — never a project-wide `NoWarn`, so any other experimental API still
+fails the build. It is not small in the binary: the win-x64 AOT binary went from 19,718,144 bytes to
+21,945,344 (+2.2 MB, +11.3%), and an ILC map attributes almost none of that to the package's own
+122 KB of code — the bulk is the generic instantiations it reaches (async state machines, JSON
+property metadata and collections over the skill and resource types, the core SDK's resources path)
+and their reflection metadata. Accepted because the skill is the product's primary lever (D117) and
+the alternative is a second implementation of the extension.
 
 ## Shipping
 

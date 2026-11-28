@@ -203,7 +203,8 @@ claude --settings '{"enabledPlugins":{"csharp-lsp@claude-plugins-official":false
 ```
 
 A local plugin directory cannot carry the skill, because a plugin may not reference files outside its
-own root. Install it separately — see [Agent skill](#agent-skill) — or work inside a checkout of this
+own root. Its MCP server serves the skill instead, to a Claude Code that loads skills from MCP servers
+(see [Agent skill](#agent-skill)); elsewhere install it separately, or work inside a checkout of this
 repository, where `.claude/skills/` is loaded as a project skill automatically.
 
 ### Native AOT binary
@@ -914,6 +915,7 @@ what is actually in effect and is the authority when this table and the binary d
 | `CLAUDE_ROSLYN_LSP_WORKSPACE_DIAGNOSTICS` | off | Opt-in workspace-wide diagnostics for files that are not open. Needs a full-solution compiler scope, which is the expensive setting. |
 | `CLAUDE_ROSLYN_LSP_FILE_WATCHER` | `1` | The file-watch bridge. Without it, a file created by a shell command or by git never joins its project and every later answer is silently stale. `lsp` only: the `mcp` half always watches, because it has no editor telling it what changed and because a repository that needs a restore does not finish loading without it. |
 | `CLAUDE_ROSLYN_LSP_SHARE` | `1` | Whether the `lsp` and `mcp` servers share one Roslyn per solution. Off makes each of them launch one of its own, which loads the solution twice and pays for it twice in memory. `getWorkspaceStatus` reports `engine: "owned"` or `"attached"`, so which of the two happened is never a guess. |
+| `CLAUDE_ROSLYN_LSP_SKILLS` | `1` | Whether the `mcp` server serves the workflow skill over the MCP Skills extension, to clients that load skills from MCP servers. Turn it off where the skill is installed another way, so a client does not list it twice; the Claude Code plugin turns it off for you. `mcp` only. |
 | `CLAUDE_ROSLYN_LSP_GC` | `workstation` | Which garbage collector the Roslyn child runs with: `workstation` or `server`. Workstation peaks around 577 MB on a 239-project solution where server peaks around 2 GB, and costs about eight seconds of load time. An explicit `DOTNET_gcServer` or `COMPlus_gcServer` in the environment wins over this and is left alone. |
 | `CLAUDE_ROSLYN_LSP_GC_CONSERVE` | `7` | The `DOTNET_GCConserveMemory` level, 0–9, the Roslyn child runs with: it caps how far the child's heap may grow past its live data, so less free space stays committed after a compacting collection. `0` sets nothing. An explicit `DOTNET_GCConserveMemory` or `COMPlus_GCConserveMemory` in the environment wins and is left alone. |
 | `CLAUDE_ROSLYN_LSP_IDLE_RECYCLE_MINUTES` | `20` | How long a session has to be idle before a Roslyn child that has grown past its threshold is shut down to give its memory back; the next request relaunches it. 0–10080; `0` is off. See [Memory](#memory-and-idle-sessions). |
@@ -934,7 +936,9 @@ which is a real bug a sibling project shipped and had reported. You never set th
 plugin launcher does, and `doctor` reports which variable a value actually came from.
 `CLAUDE_ROSLYN_LSP_HOME` is the single exception: the manifest sets it directly to
 `${CLAUDE_PLUGIN_DATA}`, which is a real directory Claude Code owns and has no blank case to guard
-against.
+against. The manifest also fixes one value instead of asking for it — `CLAUDE_ROSLYN_LSP_SKILLS=off`,
+under the prefixed name and in its MCP entry only, because the plugin installs the skill itself — and
+being read first, that value wins over your environment.
 
 ## doctor
 
@@ -990,6 +994,19 @@ never greps for a line number first.
 The chosen solution and its score are logged **and** sent to the client once, because "which
 solution did it open" is the first question of any report about a repository with more than one.
 
+### From the MCP server itself
+
+The `mcp` server serves the skill too, over the MCP
+[Skills extension](https://modelcontextprotocol.io/extensions/skills/overview)
+(`io.modelcontextprotocol/skills`), as `claude-roslyn-lsp`: a client that loads skills from MCP servers
+gets the playbook with the tools and needs no second install. VS Code does so by default, and Claude
+Code from 2.1.331, over protocol revision 2026-07-28. The binary serves the copy it was built with, so
+the skill always describes the tools beside it. Where the same skill is installed another way, set
+`CLAUDE_ROSLYN_LSP_SKILLS=off` so the client does not list it twice. The Claude Code plugin does that
+for you, because it installs the skill itself — and it keeps installing it, because MCP skills are not
+available in `claude -p`, the Agent SDK, Bedrock or Vertex, API-key logins, or Team and Enterprise
+plans until an admin enables them.
+
 ### Any other tool
 
 ```bash
@@ -1006,7 +1023,8 @@ cross-references every tool the skill names against the real, reflected tool inv
 directions, so the skill can neither name a tool that does not exist nor quietly omit one that does;
 another asserts that the plugin's skill path still resolves, that its version is the one in
 `CHANGELOG.md`, that both server entries run the same pinned package with only their verb differing,
-and that the `.cs` mapping that actually launches the LSP server is still there.
+and that the `.cs` mapping that actually launches the LSP server is still there; a third reads the
+served skill back through a real MCP client and requires the repository file, byte for byte.
 
 ## Troubleshooting
 

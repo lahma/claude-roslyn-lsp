@@ -15,9 +15,10 @@ namespace ClaudeRoslynLsp.Tests;
 /// <para>
 /// The skill is the primary lever of this project, not an add-on: the problem it exists to fix is
 /// behavioural — a model reaching for grep and sed on C# — and no schema can carry "rename this
-/// symbol rather than editing its declaration", because each schema sees one tool. Nothing loads that
-/// file at build time, so it is exactly the kind of document that keeps advertising a tool surface
-/// that has moved on. This test is what makes the skill one of the places a new tool has to be added.
+/// symbol rather than editing its declaration", because each schema sees one tool. The build embeds
+/// that file to serve it over MCP (D117) but reads nothing it says, so it is exactly the kind of
+/// document that keeps advertising a tool surface that has moved on. This test is what makes the skill
+/// one of the places a new tool has to be added.
 /// </para>
 /// <para>
 /// It checks both directions. A name the skill uses that no tool answers to sends a model at
@@ -226,7 +227,20 @@ public class AgentSkillTests
         return string.Join(' ', folded).Trim();
     }
 
-    private static string SkillFile()
+    /// <summary>
+    /// One key of the skill's frontmatter as the repository file spells it, folded onto one line — for
+    /// the tests that hold what the server serves (D117) to the file it was built from.
+    /// </summary>
+    /// <param name="key">The frontmatter key.</param>
+    internal static string FrontmatterValue(string key)
+    {
+        var lines = File.ReadAllLines(SkillFile());
+
+        return Value(lines[1..Array.IndexOf(lines, "---", 1)], key);
+    }
+
+    /// <summary>The repository's one copy of the skill (D72).</summary>
+    internal static string SkillFile()
     {
         var directory = new DirectoryInfo(AppContext.BaseDirectory);
 

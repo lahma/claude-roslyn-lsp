@@ -130,7 +130,7 @@ internal static class McpServerSetup
             })
             .WithStdioServerTransport();
 
-        RegisterTools(builder, jsonOptions);
+        RegisterTools(builder, jsonOptions, options);
 
         await using var provider = services.BuildServiceProvider();
 
@@ -180,7 +180,8 @@ internal static class McpServerSetup
     ];
 
     /// <summary>
-    /// Registers the tool classes, and the filter every call to them passes first.
+    /// Registers the tool classes, the filter every call to them passes first and, unless
+    /// <paramref name="options"/> turns it off, the shipped skill: everything every transport serves.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -195,13 +196,19 @@ internal static class McpServerSetup
     /// failed with the SDK's unexplained error. Registered here, with the tools, so the in-memory
     /// test host and the stdio server cannot differ on it.
     /// </para>
+    /// <para>
+    /// D117: the skill is registered here for the same reason. Off, nothing of it is: the server
+    /// declares neither the Skills extension nor the resources capability.
+    /// </para>
     /// </remarks>
     /// <param name="builder">The MCP server builder.</param>
     /// <param name="jsonOptions">The tool-facing serializer options from <see cref="CreateToolSerializerOptions"/>.</param>
-    internal static void RegisterTools(IMcpServerBuilder builder, JsonSerializerOptions jsonOptions)
+    /// <param name="options">The resolved configuration, which says whether the skill is served.</param>
+    internal static void RegisterTools(IMcpServerBuilder builder, JsonSerializerOptions jsonOptions, ClaudeRoslynLspOptions options)
     {
         ArgumentNullException.ThrowIfNull(builder);
         ArgumentNullException.ThrowIfNull(jsonOptions);
+        ArgumentNullException.ThrowIfNull(options);
 
         builder.WithTools<WorkspaceTools>(jsonOptions);
         builder.WithTools<SymbolTools>(jsonOptions);
@@ -209,6 +216,13 @@ internal static class McpServerSetup
         builder.WithTools<CodeActionTools>(jsonOptions);
         builder.WithTools<EditTools>(jsonOptions);
         builder.WithRequestFilters(filters => filters.AddCallToolFilter(ToolArgumentNames.Filter));
+
+        // D117: served unless switched off — and the Claude Code plugin switches it off, because it
+        // installs the same file as a plugin skill.
+        if (options.ServeSkills)
+        {
+            builder.WithServedSkill();
+        }
     }
 
     /// <summary>

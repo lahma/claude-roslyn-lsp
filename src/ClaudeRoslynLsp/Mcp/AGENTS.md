@@ -88,7 +88,13 @@ Code's own `LSP` tool, which reports and consumes positions. `Mcp/SymbolAddress`
 form from the **right**, because a Windows drive letter is a colon too. A dotted name matches as a
 dot-segment suffix, so `IScheduler.Start` matches `Quartz.IScheduler.Start` and `Scheduler.Start`
 does not; the qualifier is checked against Roslyn's container text (`in IScheduler (project …)`),
-because `workspace/symbol` searches simple names and reports no namespace. LSP counts from zero and
+because `workspace/symbol` searches simple names and reports no namespace. A constructor is named
+after its type and arrives as a `method` (6), never as `constructor` (9) — `GetItemKind` in Roslyn's
+`AbstractNavigateToSearchService.InProcess.cs` — so `Mcp/Tools/ToolLookup` drops from a name lookup
+every constructor whose own type is also a candidate: `EditCache` means the class, which 1.0.0 refused
+as ambiguous with its own constructor, and the constructor stays reachable as `EditCache.EditCache`,
+by position, or with `kind: constructor`, which matches a method named after its declaring type.
+`getTypeMembers` considers only the kinds a type arrives as. LSP counts from zero and
 every editor, compiler error and stack trace in the C# world counts from one, so the conversion
 happens here and in the result mapping, and nowhere else.
 

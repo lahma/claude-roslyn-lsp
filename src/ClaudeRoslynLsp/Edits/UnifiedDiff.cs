@@ -15,6 +15,14 @@ namespace ClaudeRoslynLsp.Edits;
 /// files, and what was cut is <em>named</em> — "… 14 more hunks" is information, silence is not.
 /// </para>
 /// <para>
+/// <b>Budgeted in characters too, and with no hunk exempt (D116).</b> Two hundred lines bound a diff
+/// only while its lines are short, and a generated file or a long literal is not; and a file's first
+/// hunk used to be printed whole, whatever its size, so that a file reformatted from top to bottom put
+/// every one of its lines into the answer. Every hunk is now held to both budgets: a first hunk too
+/// large for them is shown as far as they allow, and the rest of it is counted, because a file whose
+/// only change is large should still show what kind of change it is.
+/// </para>
+/// <para>
 /// The algorithm trims the common prefix and suffix first and only then compares, which is what
 /// makes it cheap for the case that actually happens: a rename changes four characters in a
 /// thousand-line file. When the differing middle is genuinely large the comparison is abandoned in
@@ -27,11 +35,21 @@ internal static class UnifiedDiff
     /// <summary>The default line budget for a whole diff.</summary>
     internal const int DefaultMaxDiffLines = 200;
 
+    /// <summary>
+    /// The default character budget for a whole diff: two hundred lines of ordinary C# fit inside it
+    /// with room to spare, so it binds only on long lines, and it leaves most of a result's budget to
+    /// the file list beside it (D116).
+    /// </summary>
+    internal const int DefaultMaxDiffCharacters = 16_000;
+
     /// <summary>How many unchanged lines surround each hunk.</summary>
     private const int ContextLines = 3;
 
     /// <summary>The smallest useful share of the budget one file may get.</summary>
     private const int MinimumFileBudget = 8;
+
+    /// <summary>The smallest useful share of the character budget one file may get.</summary>
+    private const int MinimumFileCharacters = 640;
 
     /// <summary>Above this many differing lines on either side, the diff stops being line-accurate.</summary>
     private const int LargestComparableRegion = 2000;
@@ -39,7 +57,11 @@ internal static class UnifiedDiff
     /// <summary>Renders a plan.</summary>
     /// <param name="plan">The planned edit.</param>
     /// <param name="maxDiffLines">The whole diff's line budget.</param>
-    internal static string Render(WorkspaceEditPlan plan, int maxDiffLines = DefaultMaxDiffLines)
+    /// <param name="maxDiffCharacters">The whole diff's character budget.</param>
+    internal static string Render(
+        WorkspaceEditPlan plan,
+        int maxDiffLines = DefaultMaxDiffLines,
+        int maxDiffCharacters = DefaultMaxDiffCharacters)
     {
         ArgumentNullException.ThrowIfNull(plan);
 
@@ -51,15 +73,15 @@ internal static class UnifiedDiff
         }
 
         var builder = new StringBuilder();
-        var budget = Math.Max(MinimumFileBudget, maxDiffLines);
+        var lineBudget = Math.Max(MinimumFileBudget, maxDiffLines);
+        var characterBudget = Math.Max(MinimumFileCharacters, maxDiffCharacters);
         var written = 0;
 
         for (var index = 0; index < files.Count; index++)
         {
             var remainingFiles = files.Count - index;
-            var share = Math.Max(MinimumFileBudget, (budget - written) / remainingFiles);
 
-            if (written >= budget)
+            if (written >= lineBudget || builder.Length >= characterBudget)
             {
                 builder.Append("… ")
                     .Append(remainingFiles.ToString(CultureInfo.InvariantCulture))
@@ -68,15 +90,19 @@ internal static class UnifiedDiff
                 break;
             }
 
-            written += RenderFile(builder, files[index], share);
+            var lineShare = Math.Max(MinimumFileBudget, (lineBudget - written) / remainingFiles);
+            var characterShare = Math.Max(MinimumFileCharacters, (characterBudget - builder.Length) / remainingFiles);
+
+            written += RenderFile(builder, files[index], lineShare, characterShare);
         }
 
         return builder.ToString();
     }
 
-    private static int RenderFile(StringBuilder builder, PlannedFile file, int budget)
+    private static int RenderFile(StringBuilder builder, PlannedFile file, int lineBudget, int characterBudget)
     {
         var written = 0;
+        var start = builder.Length;
 
         var oldLabel = file.MovedFromRelativePath ?? file.RelativePath;
         var newLabel = file.MovedToRelativePath ?? file.RelativePath;
@@ -90,21 +116,52 @@ internal static class UnifiedDiff
 
         foreach (var hunk in hunks)
         {
-            if (written + hunk.Lines.Count + 1 > budget && emitted > 0)
+            var fits = written + hunk.Lines.Count + 1 <= lineBudget
+                && builder.Length - start + Characters(hunk) <= characterBudget;
+
+            if (!fits && emitted > 0)
             {
                 break;
             }
 
             builder.Append(hunk.Header).Append('\n');
             written++;
+            emitted++;
+
+            if (fits)
+            {
+                foreach (var line in hunk.Lines)
+                {
+                    builder.Append(line).Append('\n');
+                    written++;
+                }
+
+                continue;
+            }
+
+            // The first hunk of a file, too large for what is left: as much of it as fits, and the
+            // rest counted. Nothing after it would fit either.
+            var shown = 0;
 
             foreach (var line in hunk.Lines)
             {
+                if (written >= lineBudget || builder.Length - start + line.Length + 1 > characterBudget)
+                {
+                    break;
+                }
+
                 builder.Append(line).Append('\n');
                 written++;
+                shown++;
             }
 
-            emitted++;
+            var cut = hunk.Lines.Count - shown;
+            builder.Append("… ")
+                .Append(cut.ToString(CultureInfo.InvariantCulture))
+                .Append(cut == 1 ? " more line in this hunk" : " more lines in this hunk")
+                .Append('\n');
+            written++;
+            break;
         }
 
         if (emitted < hunks.Count)
@@ -118,6 +175,19 @@ internal static class UnifiedDiff
         }
 
         return written;
+    }
+
+    /// <summary>What a hunk costs in characters, its header and every line with its newline.</summary>
+    private static int Characters(Hunk hunk)
+    {
+        var characters = hunk.Header.Length + 1;
+
+        foreach (var line in hunk.Lines)
+        {
+            characters += line.Length + 1;
+        }
+
+        return characters;
     }
 
     private static List<string> SplitLines(string? text)

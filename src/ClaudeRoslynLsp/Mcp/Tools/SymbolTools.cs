@@ -34,6 +34,9 @@ internal sealed class SymbolTools
     /// <summary>The default page size for <c>findReferences</c>.</summary>
     private const int DefaultReferenceResults = 100;
 
+    /// <summary>How much of a reference's source line is reported (D116).</summary>
+    private const int MaximumLineText = 500;
+
     private SymbolTools()
     {
     }
@@ -60,7 +63,7 @@ internal sealed class SymbolTools
         + "have (src/Core/Calculator.cs:7:15). Ambiguous names return every candidate rather than guessing.")]
     public static async Task<SymbolResolveResult> ResolveSymbolAsync(
         RoslynToolContext context,
-        [Description("The symbol: a simple or partially qualified name (IScheduler.Start), or a position as path:line:col with 1-based numbers.")]
+        [Description("A name (IScheduler.Start) or a 1-based path:line:col.")]
         string symbol,
         [Description("Only return symbols of this kind: class, interface, struct, enum, method, property, field, event, constructor, namespace.")]
         string? kind = null,
@@ -95,7 +98,7 @@ internal sealed class SymbolTools
                 matches.Add(candidate.Match with { Signature = signature });
             }
 
-            return new SymbolResolveResult(
+            var result = new SymbolResolveResult(
                 ToolStatus.Ok,
                 address.Text,
                 found.Count,
@@ -105,6 +108,18 @@ internal sealed class SymbolTools
                     ? "Nothing matched. Try the simple name on its own, check the spelling, or call getWorkspaceStatus "
                         + "— a project that failed to load contributes no symbols."
                     : null);
+
+            // D116: a match with its container and hover signature is about 300 characters, and
+            // maxResults allows 500 of them.
+            return ResultBudget.Fit(result, result.Matches, (cut, kept) => cut with
+            {
+                Matches = kept,
+                HasMore = true,
+                Note = ResultBudget.Note(
+                    cut.Note,
+                    string.Create(CultureInfo.InvariantCulture, $"Cut to {kept.Count} of {cut.TotalCount} matches"),
+                    "qualify the name (IScheduler.Start) or pass kind to narrow it"),
+            });
         }).ConfigureAwait(false);
     }
 
@@ -128,7 +143,7 @@ internal sealed class SymbolTools
         + "path:line:col to pick which one.")]
     public static async Task<TypeMembersResult> GetTypeMembersAsync(
         RoslynToolContext context,
-        [Description("The type: a simple or partially qualified name (Quartz.IScheduler), or a position as path:line:col with 1-based numbers.")]
+        [Description("A type name (Quartz.IScheduler) or a 1-based path:line:col.")]
         string type,
         [Description("How many members to report. Default 200.")]
         int? maxResults = null,
@@ -167,17 +182,36 @@ internal sealed class SymbolTools
                 .Select(child => new TypeMember(
                     child.Name,
                     ToolLookup.KindName(child.Kind),
-                    child.Detail,
                     child.SelectionRange.Start.OneBasedLine,
-                    child.SelectionRange.Start.OneBasedColumn))
+                    child.SelectionRange.Start.OneBasedColumn,
+
+                    // Roslyn names a member by its signature and gives the same text again as its
+                    // detail, so writing both doubled every member; a detail that says more is kept.
+                    string.Equals(child.Detail, child.Name, StringComparison.Ordinal) ? null : child.Detail))
                 .ToArray();
 
-            return new TypeMembersResult(
+            var result = new TypeMembersResult(
                 ToolStatus.Ok,
                 resolved.Match,
                 members,
                 children.Length,
                 children.Length > members.Length);
+
+            // D116: getTypeMembers takes no offset, and its members come in declaration order, so the
+            // note says where the ones that were cut begin.
+            return ResultBudget.Fit(result, result.Members, (cut, kept) => cut with
+            {
+                Members = kept,
+                HasMore = true,
+                Note = ResultBudget.Note(
+                    cut.Note,
+                    string.Create(CultureInfo.InvariantCulture, $"Cut to {kept.Count} of {cut.TotalCount} members"),
+                    kept.Count > 0
+                        ? string.Create(
+                            CultureInfo.InvariantCulture,
+                            $"the rest are declared after line {kept[^1].Line} of {resolved.Match.Path}")
+                        : $"they are declared in {resolved.Match.Path}"),
+            });
         }).ConfigureAwait(false);
     }
 
@@ -203,7 +237,7 @@ internal sealed class SymbolTools
         + "project, and paged — read byFile first to decide whether you need every page.")]
     public static async Task<ReferencesResult> FindReferencesAsync(
         RoslynToolContext context,
-        [Description("The symbol: a simple or partially qualified name (IScheduler.Start), or a position as path:line:col with 1-based numbers.")]
+        [Description("A name (IScheduler.Start) or a 1-based path:line:col.")]
         string symbol,
         [Description("Include the declaration itself in the results. Default true.")]
         bool includeDeclaration = true,
@@ -295,12 +329,12 @@ internal sealed class SymbolTools
                 .Select(reference => reference with
                 {
                     LineText = paths.TryGetValue(reference.Path, out var full)
-                        ? ToolLookup.ReadLineText(full, reference.Line)
+                        ? Shorten(ToolLookup.ReadLineText(full, reference.Line))
                         : null,
                 })
                 .ToArray();
 
-            return new ReferencesResult(
+            var result = new ReferencesResult(
                 ToolStatus.Ok,
                 address.Text,
                 all.Count,
@@ -312,6 +346,65 @@ internal sealed class SymbolTools
                     ? "No references. For a public API that may be correct; for anything else, check that the symbol "
                         + "resolved to what you meant with resolveSymbol."
                     : null);
+
+            return Bound(result, skip);
         }).ConfigureAwait(false);
     }
+
+    /// <summary>
+    /// Keeps a page of references inside the result budget (D116), cutting the file summary first
+    /// when the whole result does not fit.
+    /// </summary>
+    /// <remarks>
+    /// <c>byFile</c> covers the whole result and cannot be paged, so it gets half the budget at most:
+    /// allowed all of it, a page would have no room for a single reference and the next page none
+    /// either. It is sorted by count, so what is kept is the files holding the most. The page is then
+    /// cut to what remains, and a cut page is a page like any other — the note names the offset the
+    /// next one starts at.
+    /// </remarks>
+    /// <param name="result">The result, with the summary and the page in full.</param>
+    /// <param name="skip">The offset this page starts at.</param>
+    private static ReferencesResult Bound(ReferencesResult result, int skip)
+    {
+        if (result.ByFile is { Count: > 0 } byFile && ResultBudget.Measure(result) > ResultBudget.MaxCharacters)
+        {
+            var files = ResultBudget.CountThatFits(byFile, ResultBudget.MaxCharacters / 2);
+
+            if (files < byFile.Count)
+            {
+                result = result with
+                {
+                    ByFile = [.. byFile.Take(files)],
+                    Note = ResultBudget.Note(
+                        result.Note,
+                        string.Create(
+                            CultureInfo.InvariantCulture,
+                            $"byFile lists {files} of the {byFile.Count} files, those with the most references,")),
+                };
+            }
+        }
+
+        return ResultBudget.Fit(result, result.References, (cut, kept) => cut with
+        {
+            References = kept,
+            HasMore = true,
+            Note = ResultBudget.Note(
+                cut.Note,
+                string.Create(CultureInfo.InvariantCulture, $"This page was cut to {kept.Count} references"),
+                string.Create(CultureInfo.InvariantCulture, $"call again with offset: {skip + kept.Count} for the next page")),
+        });
+    }
+
+    /// <summary>
+    /// Bounds a reference's source line, so that no single reference can take a page's whole budget.
+    /// </summary>
+    /// <remarks>
+    /// A generated file or a long literal can put tens of thousands of characters on one line, and a
+    /// reference carrying it would leave a page room for nothing else — and the next page, which starts
+    /// at the same reference, the same. The line is there so the caller need not open the file; its
+    /// first few hundred characters do that.
+    /// </remarks>
+    /// <param name="line">The trimmed source line, or <see langword="null"/>.</param>
+    private static string? Shorten(string? line) =>
+        line is { Length: > MaximumLineText } ? string.Concat(line.AsSpan(0, MaximumLineText), "…") : line;
 }

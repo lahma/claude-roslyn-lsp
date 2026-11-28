@@ -51,15 +51,15 @@ internal sealed class CodeActionTools
         + "rather than a selection.")]
     public static async Task<CodeActionsResult> GetCodeActionsAsync(
         RoslynToolContext context,
-        [Description("The file, workspace-relative with forward slashes.")]
+        [Description("The workspace-relative file (src/A.cs).")]
         string path,
-        [Description("The 1-based line the selection starts on.")]
+        [Description("1-based start line.")]
         int line,
-        [Description("The 1-based column the selection starts at.")]
+        [Description("1-based start column.")]
         int col,
-        [Description("The 1-based line the selection ends on. Defaults to line.")]
+        [Description("1-based end line. Defaults to line.")]
         int? endLine = null,
-        [Description("The 1-based column the selection ends at. Defaults to col.")]
+        [Description("1-based end column. Defaults to col.")]
         int? endCol = null,
         [Description("Only return actions of this kind: quickfix, refactor, or a prefix like refactor.extract.")]
         string? kind = null,
@@ -90,7 +90,7 @@ internal sealed class CodeActionTools
                 : [.. catalogue.Where(action =>
                     action.Kind is not null && action.Kind.StartsWith(kind, StringComparison.OrdinalIgnoreCase))];
 
-            return new CodeActionsResult(
+            var result = new CodeActionsResult(
                 ToolStatus.Ok,
                 context.Guard.ToRelative(full),
                 line,
@@ -100,6 +100,16 @@ internal sealed class CodeActionTools
                     ? "Roslyn offers nothing here. Point at the identifier itself rather than at whitespace, or call "
                         + "getDiagnostics on the file to see what there is to fix."
                     : null);
+
+            // D116: a lightbulb list is short in practice; this is the bound, not the expectation.
+            return ResultBudget.Fit(result, result.Actions, (cut, kept) => cut with
+            {
+                Actions = kept,
+                Note = ResultBudget.Note(
+                    cut.Note,
+                    string.Create(CultureInfo.InvariantCulture, $"Cut to {kept.Count} of {filtered.Count} actions"),
+                    "pass kind (quickfix, refactor) to narrow the list"),
+            });
         }).ConfigureAwait(false);
     }
 
@@ -132,23 +142,23 @@ internal sealed class CodeActionTools
         + "diff without writing anything; the apply that follows reuses exactly the edit you previewed.")]
     public static async Task<EditResult> ApplyCodeActionAsync(
         RoslynToolContext context,
-        [Description("The file, workspace-relative with forward slashes.")]
+        [Description("The workspace-relative file (src/A.cs).")]
         string path,
-        [Description("The 1-based line the selection starts on — the same position you passed to getCodeActions.")]
+        [Description("1-based start line, as passed to getCodeActions.")]
         int line,
-        [Description("The 1-based column the selection starts at.")]
+        [Description("1-based start column.")]
         int col,
         [Description("The action's id, as getCodeActions reported it. Preferred over title.")]
         string? id = null,
         [Description("The action's exact title, e.g. \"Remove unnecessary usings\". Used when id is not given, or when the list has moved on.")]
         string? title = null,
-        [Description("The 1-based line the selection ends on. Defaults to line.")]
+        [Description("1-based end line. Defaults to line.")]
         int? endLine = null,
-        [Description("The 1-based column the selection ends at. Defaults to col.")]
+        [Description("1-based end column. Defaults to col.")]
         int? endCol = null,
         [Description("Apply the fix everywhere in this scope: document, project or solution. Only for actions whose fixAllScopes list it.")]
         string? fixAllScope = null,
-        [Description("Report the diff without writing anything. Default false.")]
+        [Description("Return the diff and write nothing. Default false.")]
         bool preview = false,
         CancellationToken cancellationToken = default)
     {
@@ -231,11 +241,11 @@ internal sealed class CodeActionTools
         string diagnosticId,
         [Description("How far to fix: file (default, needs path), project (needs project, or path to infer it), or solution.")]
         string? scope = null,
-        [Description("The file, workspace-relative with forward slashes. Required for scope: file.")]
+        [Description("The workspace-relative file (src/A.cs). Required for scope: file.")]
         string? path = null,
         [Description("The project, by name or by workspace-relative .csproj path. Required for scope: project unless path is given.")]
         string? project = null,
-        [Description("Report the diff without writing anything. Default false.")]
+        [Description("Return the diff and write nothing. Default false.")]
         bool preview = false,
         CancellationToken cancellationToken = default)
     {

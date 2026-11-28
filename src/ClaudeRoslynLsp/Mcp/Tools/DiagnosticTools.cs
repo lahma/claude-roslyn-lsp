@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Globalization;
 
 using ClaudeRoslynLsp.Mcp.Engine;
 using ClaudeRoslynLsp.Mcp.Models;
@@ -51,7 +52,7 @@ internal sealed class DiagnosticTools
         RoslynToolContext context,
         [Description("How much to look at: file (default, needs path), project (needs project, or path to infer it), or solution.")]
         string? scope = null,
-        [Description("The file to check, workspace-relative with forward slashes. Required for scope: file.")]
+        [Description("The workspace-relative file (src/A.cs). Required for scope: file.")]
         string? path = null,
         [Description("The project to check, by name (Quartz.Core) or by workspace-relative .csproj path. Required for scope: project unless path is given.")]
         string? project = null,
@@ -122,7 +123,7 @@ internal sealed class DiagnosticTools
                 ids,
                 Math.Clamp(maxResults ?? DefaultMaxResults, 1, 1000));
 
-            return new DiagnosticsResult(
+            var result = new DiagnosticsResult(
                 ToolStatus.Ok,
                 scopeName,
                 total,
@@ -130,6 +131,18 @@ internal sealed class DiagnosticTools
                 entries,
                 total > entries.Count,
                 note);
+
+            // D116: a diagnostic is about 300 characters and an analyzer message can be several times
+            // that, so the cap alone does not bound the result. The design-time caveat stays first.
+            return ResultBudget.Fit(result, result.Diagnostics, (cut, kept) => cut with
+            {
+                Diagnostics = kept,
+                HasMore = true,
+                Note = ResultBudget.Note(
+                    cut.Note,
+                    string.Create(CultureInfo.InvariantCulture, $"Cut to {kept.Count} of {cut.TotalCount} diagnostics"),
+                    "narrow it with ids, minSeverity or a smaller scope"),
+            });
         }).ConfigureAwait(false);
     }
 

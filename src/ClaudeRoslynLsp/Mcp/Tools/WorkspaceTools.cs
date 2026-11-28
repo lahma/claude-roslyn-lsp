@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Globalization;
 
 using ClaudeRoslynLsp.Mcp.Models;
 
@@ -60,10 +61,10 @@ internal sealed class WorkspaceTools
 
             if (!state.IsReady)
             {
-                return NotReadyResults.Workspace(state, solution, projects);
+                return Bound(NotReadyResults.Workspace(state, solution, projects));
             }
 
-            return new WorkspaceStatusResult(
+            return Bound(new WorkspaceStatusResult(
                 ToolStatus.Ok,
                 solution,
                 state.ProjectsLoaded,
@@ -82,7 +83,47 @@ internal sealed class WorkspaceTools
                 state.PrivateBytes is { } privateBytes ? (int) (privateBytes / 1024 / 1024) : null,
                 state.Recycles,
                 state.BaselineBytes is { } baseline ? (int) (baseline / 1024 / 1024) : null,
-                NotReadyResults.Iso8601(state.LastRecycleAt));
+                NotReadyResults.Iso8601(state.LastRecycleAt)));
         }).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Keeps the status inside the result budget (D116): a project is about 110 characters and a
+    /// solution may list 500, and a failed restore can produce hundreds of load errors.
+    /// </summary>
+    /// <remarks>
+    /// Load errors are kept ahead of projects, and to half the budget, because they are why the other
+    /// tools' answers are missing things — the one part of this result a caller cannot learn anywhere
+    /// else. <c>projectsTotal</c> already counts every project, so a cut list only has to say it was cut.
+    /// </remarks>
+    /// <param name="result">The status, with both lists in full.</param>
+    private static WorkspaceStatusResult Bound(WorkspaceStatusResult result)
+    {
+        if (result.LoadErrors is { Count: > 0 } errors && ResultBudget.Measure(result) > ResultBudget.MaxCharacters)
+        {
+            var kept = ResultBudget.CountThatFits(errors, ResultBudget.MaxCharacters / 2);
+
+            if (kept < errors.Count)
+            {
+                result = result with
+                {
+                    LoadErrors = [.. errors.Take(kept)],
+                    Note = ResultBudget.Note(
+                        result.Note,
+                        string.Create(CultureInfo.InvariantCulture, $"Cut to {kept} of {errors.Count} load errors")),
+                };
+            }
+        }
+
+        var projects = result.Projects?.Count ?? 0;
+
+        return ResultBudget.Fit(result, result.Projects, (cut, kept) => cut with
+        {
+            Projects = kept,
+            Note = ResultBudget.Note(
+                cut.Note,
+                string.Create(CultureInfo.InvariantCulture, $"Cut to {kept.Count} of {projects} projects"),
+                "projectsTotal counts them all"),
+        });
     }
 }

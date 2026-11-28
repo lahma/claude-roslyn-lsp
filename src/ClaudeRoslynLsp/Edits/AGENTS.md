@@ -36,7 +36,8 @@ every read file's last write time and length. If any of them moved, the entry is
 apply re-resolves: that turns "silently applied a different edit than the one that was approved"
 into "slightly slower", which is the right way round. The diff is budgeted (`maxDiffLines`, 200)
 because a solution-wide fix-all can rewrite two hundred files, and what is cut is **named** — "… 14
-more hunks" is information, silence is not. Every applied result carries one fixed sentence, *Files
+more hunks" is information, silence is not; it is budgeted in characters as well, with no hunk exempt,
+because the result it travels in is (D116). Every applied result carries one fixed sentence, *Files
 were changed on disk; re-read a file before editing it.*, because Claude Code's own `Edit` tool
 refuses a file that changed since its last `Read` and the refusal is undiagnosable from its message.
 

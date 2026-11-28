@@ -1,8 +1,12 @@
 using System.Reflection;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 
 using ClaudeRoslynLsp.Mcp;
 using ClaudeRoslynLsp.Mcp.Models;
+
+using ModelContextProtocol;
+using ModelContextProtocol.Protocol;
 
 using NUnit.Framework;
 
@@ -35,6 +39,88 @@ public class ToolSchemaTests
         Assert.That(options.IsReadOnly, Is.True);
         Assert.That(options.TypeInfoResolverChain.Count, Is.EqualTo(2));
         Assert.That(options.TypeInfoResolverChain[0], Is.TypeOf<RoslynToolJsonContext>());
+    }
+
+    /// <summary>
+    /// D115: the text block of every result is written with these options, and the default encoder
+    /// spells every <c>&lt;</c>, <c>+</c>, <c>'</c> and non-ASCII character of a signature or a diff
+    /// as a six-character escape that the model then reads.
+    /// </summary>
+    [Test]
+    public void ProductionSerializerOptionsEscapeOnlyWhatJsonRequires() =>
+        Assert.That(McpServerSetup.CreateToolSerializerOptions().Encoder, Is.SameAs(JavaScriptEncoder.UnsafeRelaxedJsonEscaping));
+
+    /// <summary>
+    /// The same options generate every schema, and an encoder changes how a string is spelled, never
+    /// what it is — so <c>tools/list</c> must come out identical with and without it. The transport
+    /// writes the schemas with its own options in any case.
+    /// </summary>
+    [Test]
+    public void TheEncoderChangesNoSchema()
+    {
+        var strict = new JsonSerializerOptions(McpServerSetup.CreateToolSerializerOptions()) { Encoder = null };
+        strict.MakeReadOnly();
+
+        var relaxed = ToolTestHost.Tools;
+        var escaped = ToolTestHost.BuildTools(ToolTestHost.ToolTypes, strict);
+
+        Assert.That(escaped.Select(tool => tool.ProtocolTool.Name), Is.EqualTo(relaxed.Select(tool => tool.ProtocolTool.Name)));
+
+        for (var index = 0; index < relaxed.Count; index++)
+        {
+            var name = relaxed[index].ProtocolTool.Name;
+
+            Assert.That(escaped[index].ProtocolTool.Description, Is.EqualTo(relaxed[index].ProtocolTool.Description), name);
+            Assert.That(
+                JsonElement.DeepEquals(escaped[index].ProtocolTool.InputSchema, relaxed[index].ProtocolTool.InputSchema),
+                Is.True,
+                $"{name}'s input schema");
+            Assert.That(
+                JsonElement.DeepEquals(escaped[index].ProtocolTool.OutputSchema!.Value, relaxed[index].ProtocolTool.OutputSchema!.Value),
+                Is.True,
+                $"{name}'s output schema");
+        }
+    }
+
+    /// <summary>
+    /// A member's <c>detail</c> is left out when it repeats the name, so the schema must not call it
+    /// required — a client that validates structured content would refuse every such result. Its type
+    /// is unchanged.
+    /// </summary>
+    [Test]
+    public void AMembersDetailIsOptionalAndKeepsItsType()
+    {
+        var items = ToolTestHost.Find("getTypeMembers")
+            .ProtocolTool.OutputSchema!.Value
+            .GetProperty("properties")
+            .GetProperty("members")
+            .GetProperty("items");
+
+        Assert.That(
+            items.GetProperty("required").EnumerateArray().Select(name => name.GetString()),
+            Is.EqualTo(["name", "kind", "line", "column"]));
+        Assert.That(
+            items.GetProperty("properties").GetProperty("detail").GetProperty("type").EnumerateArray().Select(type => type.GetString()),
+            Is.EqualTo(["string", "null"]));
+    }
+
+    /// <summary>
+    /// What <c>tools/list</c> costs, as the transport writes it. Every session that attaches the server
+    /// pays it before any C# work happens, so it has a ceiling rather than a description of one:
+    /// raising this number is a decision about the budget of attention in
+    /// <c>src/ClaudeRoslynLsp/Mcp/AGENTS.md</c>, not a fix for a failing test. 1.0.0 measured 23,207
+    /// here (23,235 on the wire, with the JSON-RPC envelope); shortening the parameter descriptions that
+    /// restated the server instructions brought it to 22,657, and the ceiling keeps it below 1.0.0.
+    /// </summary>
+    [Test]
+    public void TheToolListStaysUnderItsCeiling()
+    {
+        const int Ceiling = 23_000;
+
+        var listed = new ListToolsResult { Tools = [.. ToolTestHost.Tools.Select(tool => tool.ProtocolTool)] };
+        var json = JsonSerializer.Serialize(listed, McpJsonUtilities.DefaultOptions.GetTypeInfo(typeof(ListToolsResult)));
+
+        Assert.That(json.Length, Is.LessThanOrEqualTo(Ceiling));
     }
 
     /// <summary>

@@ -466,6 +466,9 @@ public class ToolBehaviourTests
             (await SymbolTools.FindReferencesAsync(context, "A", cancellationToken: Cancellation)).Status,
             Is.EqualTo(ToolStatus.Loading));
         Assert.That(
+            (await SymbolTools.FindImplementationsAsync(context, "A", cancellationToken: Cancellation)).Status,
+            Is.EqualTo(ToolStatus.Loading));
+        Assert.That(
             (await DiagnosticTools.GetDiagnosticsAsync(context, "file", "a.cs", cancellationToken: Cancellation)).Status,
             Is.EqualTo(ToolStatus.Loading));
         Assert.That(

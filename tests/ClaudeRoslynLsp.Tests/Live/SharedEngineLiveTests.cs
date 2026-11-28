@@ -218,6 +218,15 @@ public class SharedEngineLiveTests
         Assert.That(resolved.Matches!, Is.Not.Empty);
         _output.WriteLine($"mcp resolveSymbol over the pipe {resolved.Matches!.Count} match(es)");
 
+        // textDocument/implementation from the attached side (D119): the host forwards a request it has
+        // no rule of its own for unchanged, so the answer is the one an owned engine gets.
+        var implementations = await SymbolTools.FindImplementationsAsync(context, "IShape", cancellationToken: Cancellation);
+
+        Assert.That(
+            implementations.Implementations!.Select(implementation => implementation.Path),
+            Is.EqualTo(["Hello.Core/Circle.cs", "Hello.Core/Square.cs"]));
+        _output.WriteLine($"mcp findImplementations         {implementations.TotalCount} over the pipe");
+
         // A solution-wide pull needs a fullSolution compiler scope (C14), which an attached engine
         // can only get by asking the host to set it (D90). If the routing were wrong this would come
         // back empty and successful, which is the failure this product exists to remove.

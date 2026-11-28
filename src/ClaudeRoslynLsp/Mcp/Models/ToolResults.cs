@@ -133,11 +133,16 @@ internal sealed record TypeMembersResult(
     bool HasMore = false,
     string? Note = null);
 
-/// <summary>One reference to a symbol.</summary>
+/// <summary>One place in the source: a reference to a symbol, or the declaration of an implementation of it.</summary>
+/// <remarks>
+/// One shape for both, because they are the same thing to a caller — a place to read, with its line
+/// beside it — and <c>Mcp/Tools/WorkspaceLocations</c> makes both out of an LSP location the same way
+/// (D119).
+/// </remarks>
 /// <param name="Path">The workspace-relative file.</param>
 /// <param name="Line">The 1-based line.</param>
 /// <param name="Column">The 1-based column.</param>
-/// <param name="EndLine">The 1-based line the reference ends on.</param>
+/// <param name="EndLine">The 1-based line the name ends on.</param>
 /// <param name="EndColumn">The 1-based column it ends at.</param>
 /// <param name="LineText">The source line, read from disk and trimmed, so a caller does not have to open the file.</param>
 internal sealed record ReferenceMatch(
@@ -170,6 +175,23 @@ internal sealed record ReferencesResult(
     bool HasMore = false,
     IReadOnlyList<ReferenceFileSummary>? ByFile = null,
     IReadOnlyList<ReferenceMatch>? References = null,
+    string? Note = null);
+
+/// <summary>What <c>findImplementations</c> reports (D119).</summary>
+/// <param name="Status">ok, loading or failed.</param>
+/// <param name="Symbol">The symbol the argument resolved to, so a caller sees what was searched from.</param>
+/// <param name="TotalCount">How many implementations there are in total.</param>
+/// <param name="Offset">Where this page starts.</param>
+/// <param name="HasMore">Whether there is another page.</param>
+/// <param name="Implementations">This page: each declaration that implements, overrides or derives from the symbol.</param>
+/// <param name="Note">What to do next, or what the answer means when it is the symbol's own declaration.</param>
+internal sealed record ImplementationsResult(
+    string Status,
+    SymbolMatch? Symbol = null,
+    int TotalCount = 0,
+    int Offset = 0,
+    bool HasMore = false,
+    IReadOnlyList<ReferenceMatch>? Implementations = null,
     string? Note = null);
 
 /// <summary>One diagnostic.</summary>
@@ -307,7 +329,7 @@ internal sealed record EditResult(
 
 /// <summary>Builds the "the workspace is not ready" form of every result.</summary>
 /// <remarks>
-/// One place, so the nine gated tools cannot drift into nine slightly different ways of saying the
+/// One place, so the gated tools cannot drift into as many slightly different ways of saying the
 /// same thing — and so the shape a caller has to handle is identical whichever tool it called.
 /// </remarks>
 internal static class NotReadyResults
@@ -359,6 +381,11 @@ internal static class NotReadyResults
     /// <param name="symbol">The symbol argument.</param>
     internal static ReferencesResult References(WorkspaceState state, string symbol) =>
         new(ToolStatus.For(state), symbol, Note: ToolStatus.NoteFor(state));
+
+    /// <inheritdoc cref="Workspace" />
+    /// <param name="state">The workspace state.</param>
+    internal static ImplementationsResult Implementations(WorkspaceState state) =>
+        new(ToolStatus.For(state), Note: ToolStatus.NoteFor(state));
 
     /// <inheritdoc cref="Workspace" />
     /// <param name="state">The workspace state.</param>

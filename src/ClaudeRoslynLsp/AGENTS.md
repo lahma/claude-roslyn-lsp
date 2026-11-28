@@ -64,8 +64,9 @@ src/ClaudeRoslynLsp/        One production project; AssemblyName claude-roslyn-l
                             it launches a Roslyn of its own and composes the mediation's components
                             around it, with WorkspaceLoadTracker and WorkspaceProjects (D78)
                             answering getWorkspaceStatus
-  Mcp/Tools/                The five tool classes behind the ten tools (D20), the RoslynToolContext
-                            they all take, ToolLookup, DiagnosticQuery, DocumentSession, ToolErrors,
+  Mcp/Tools/                The five tool classes behind the eleven tools (D20, D119), the
+                            RoslynToolContext they all take, ToolLookup, WorkspaceLocations (what the
+                            two find tools share, D119), DiagnosticQuery, DocumentSession, ToolErrors,
                             and ToolArgumentNames (the call filter that refuses unknown names, D109)
   Mcp/Models/               Result records and RoslynToolJsonContext (camelCase, D7)
   Edits/                    The only place in the product that writes a source file (D21):

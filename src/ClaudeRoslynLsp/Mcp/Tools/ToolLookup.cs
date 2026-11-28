@@ -661,31 +661,6 @@ internal static class ToolLookup
         return names.Count > 0 ? names : null;
     }
 
-    /// <summary>
-    /// One line of a file, trimmed, so a reference list is readable without opening anything.
-    /// </summary>
-    /// <param name="path">The absolute path.</param>
-    /// <param name="oneBasedLine">The 1-based line number.</param>
-    internal static string? ReadLineText(string path, int oneBasedLine)
-    {
-        try
-        {
-            var (text, _) = TextFileCodec.Read(path);
-            var line = new TextOffsets(text).LineText(oneBasedLine - 1).Trim();
-            return line.Length == 0 ? null : line;
-        }
-        catch (IOException)
-        {
-            // The line text is a convenience; a file that cannot be read right now must not turn a
-            // successful search into a failure.
-            return null;
-        }
-        catch (UnauthorizedAccessException)
-        {
-            return null;
-        }
-    }
-
     private static string? ParentSegment(string name)
     {
         var lastDot = name.LastIndexOf('.');
@@ -756,5 +731,7 @@ internal static class ToolLookup
         }
     }
 
-    private static bool IsIdentifier(char character) => char.IsLetterOrDigit(character) || character == '_';
+    /// <summary>Whether a character can be part of a C# name, as the textual fallbacks read one.</summary>
+    /// <param name="character">The character.</param>
+    internal static bool IsIdentifier(char character) => char.IsLetterOrDigit(character) || character == '_';
 }

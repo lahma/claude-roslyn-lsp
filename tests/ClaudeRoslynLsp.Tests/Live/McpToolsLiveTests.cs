@@ -11,7 +11,7 @@ using NUnit.Framework;
 namespace ClaudeRoslynLsp.Tests.Live;
 
 /// <summary>
-/// The ten MCP tools, against a <b>real</b> Roslyn and a real solution, through
+/// The MCP tools, against a <b>real</b> Roslyn and a real solution, through
 /// <see cref="OwnedRoslynEngine"/>.
 /// </summary>
 /// <remarks>
@@ -88,6 +88,7 @@ public class McpToolsLiveTests : IDisposable
         await StatusPhaseAsync();
         await NavigationPhaseAsync();
         await TypeByNamePhaseAsync();
+        await ImplementationsPhaseAsync();
         await DiagnosticsPhaseAsync();
         await CodeActionPhaseAsync();
         await RenamePhaseAsync();
@@ -223,6 +224,62 @@ public class McpToolsLiveTests : IDisposable
         Assert.That(rename.Status, Is.EqualTo(ToolStatus.Ok));
         Assert.That(rename.Applied, Is.False);
         Assert.That(rename.Files!.Select(file => file.Path), Does.Contain("Hello.Core/Circle.cs"));
+    }
+
+    /// <summary>
+    /// <c>findImplementations</c> against the fixture's interface with two implementations (D119).
+    /// </summary>
+    /// <remarks>
+    /// Exactly two answers, once each although <c>Hello.Core</c> is multi-targeted (C24), each with the
+    /// base list on its line and a range that covers the name Roslyn sent as an empty one (C70); the
+    /// interface member's two implementations the same way; and a sealed class nothing derives from,
+    /// which Roslyn answers with the class itself.
+    /// </remarks>
+    private async Task ImplementationsPhaseAsync()
+    {
+        var shape = await TimedAsync(
+            "findImplementations(IShape)",
+            () => SymbolTools.FindImplementationsAsync(Context, "IShape", cancellationToken: Cancellation));
+
+        foreach (var implementation in shape.Implementations ?? [])
+        {
+            _output.WriteLine(
+                $"  {implementation.Path}:{implementation.Line}:{implementation.Column}-{implementation.EndColumn}   {implementation.LineText}");
+        }
+
+        Assert.That(shape.Status, Is.EqualTo(ToolStatus.Ok));
+        Assert.That(shape.Symbol!.Kind, Is.EqualTo("interface"));
+        Assert.That(shape.TotalCount, Is.EqualTo(2));
+        Assert.That(shape.Note, Is.Null);
+        Assert.That(
+            shape.Implementations!.Select(implementation => implementation.Path),
+            Is.EqualTo(["Hello.Core/Circle.cs", "Hello.Core/Square.cs"]));
+
+        var circle = shape.Implementations![0];
+        Assert.That(circle.LineText, Is.EqualTo("public sealed class Circle : IShape"));
+        Assert.That(circle.Line, Is.EqualTo(Line("Hello.Core/Circle.cs", "public sealed class Circle")));
+        Assert.That(circle.EndLine, Is.EqualTo(circle.Line));
+        Assert.That(circle.EndColumn - circle.Column, Is.EqualTo("Circle".Length));
+
+        var area = await TimedAsync(
+            "findImplementations(IShape.Area)",
+            () => SymbolTools.FindImplementationsAsync(Context, "IShape.Area", cancellationToken: Cancellation));
+
+        Assert.That(area.Symbol!.FullName, Is.EqualTo("IShape.Area"));
+        Assert.That(
+            area.Implementations!.Select(implementation => implementation.Path),
+            Is.EqualTo(["Hello.Core/Circle.cs", "Hello.Core/Square.cs"]));
+        Assert.That(
+            area.Implementations!.Select(implementation => implementation.LineText),
+            Has.All.StartWith("public double Area()").Using(StringComparison.Ordinal));
+
+        var sealedClass = await TimedAsync(
+            "findImplementations(Circle)",
+            () => SymbolTools.FindImplementationsAsync(Context, "Circle", cancellationToken: Cancellation));
+
+        Assert.That(sealedClass.TotalCount, Is.EqualTo(1));
+        Assert.That(sealedClass.Implementations![0].Path, Is.EqualTo("Hello.Core/Circle.cs"));
+        Assert.That(sealedClass.Note, Contains.Substring("own declaration").Using(StringComparison.Ordinal));
     }
 
     /// <summary>Both halves of <c>getDiagnostics</c>: the workspace pull and the file pull (D67).</summary>

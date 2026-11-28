@@ -68,6 +68,7 @@ partial class Build : FalloutBuild,
     static readonly string[] ExpectedToolNames =
     [
         "applyCodeAction",
+        "findImplementations",
         "findReferences",
         "fixDiagnostics",
         "formatCode",

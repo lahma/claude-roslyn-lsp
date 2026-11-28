@@ -50,6 +50,12 @@ internal static class ParameterDescriptions
     /// <summary>The <c>endCol</c> of a selection.</summary>
     internal const string EndColumn = "1-based end column. Defaults to col.";
 
+    /// <summary>The <c>maxResults</c> of a paged tool: how long its page is.</summary>
+    internal const string PageSize = "How many results to report in this page. Default 100.";
+
+    /// <summary>The <c>offset</c> of a paged tool: where its page starts.</summary>
+    internal const string PageOffset = "How many results to skip, for paging. Default 0.";
+
     /// <summary>The <c>preview</c> every mutating tool takes (D62).</summary>
     internal const string Preview = "Return the diff and write nothing. Default false.";
 }

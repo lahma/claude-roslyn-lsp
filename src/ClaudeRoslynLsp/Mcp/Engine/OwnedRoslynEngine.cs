@@ -469,6 +469,27 @@ internal sealed partial class OwnedRoslynEngine
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// The handler answers <c>Location[]</c> whatever the client declared about links
+    /// (<c>FindImplementationsHandler.cs</c> in <c>dotnet/roslyn</c>), so it is read the way
+    /// <c>textDocument/references</c> is. An attached engine asks the same way, through the host,
+    /// which forwards a request it has no rule of its own for unchanged.
+    /// </remarks>
+    public async Task<IReadOnlyList<LspLocation>> ImplementationsAsync(
+        string uri,
+        LspPosition position,
+        CancellationToken cancellationToken)
+    {
+        var result = await AskAsync(
+            "textDocument/implementation",
+            Position(uri, position),
+            RoslynEngineJsonContext.Default.TextDocumentPositionRequest,
+            cancellationToken).ConfigureAwait(false);
+
+        return Read(result, RoslynEngineJsonContext.Default.LspLocationArray) ?? [];
+    }
+
+    /// <inheritdoc />
     public async Task<LspRange?> PrepareRenameAsync(
         string uri,
         LspPosition position,

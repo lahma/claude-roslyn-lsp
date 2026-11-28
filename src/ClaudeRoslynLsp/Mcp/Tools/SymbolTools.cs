@@ -8,8 +8,8 @@ using ModelContextProtocol.Server;
 namespace ClaudeRoslynLsp.Mcp.Tools;
 
 /// <summary>
-/// The three read-only tools that answer questions about symbols: where one is, what a type
-/// contains, and who uses it.
+/// The four read-only tools that answer questions about symbols: where one is, what a type
+/// contains, who uses it, and what implements it.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -24,6 +24,13 @@ namespace ClaudeRoslynLsp.Mcp.Tools;
 /// makes unavoidable: Roslyn duplicates results once per target framework of a multi-targeted project
 /// (C24), and a bare list of positions is unreadable without the source line beside it.
 /// </para>
+/// <para>
+/// <c>findImplementations</c> is here although the <c>LSP</c> tool has the same operation, because
+/// most clients that attach this server have no <c>LSP</c> tool at all (D4), and changing an
+/// interface or a virtual member safely starts with the list of what implements it (D119). The two
+/// <c>find</c> tools share <see cref="WorkspaceLocations"/>, so a reference and an implementation are
+/// filtered, de-duplicated, sorted and quoted the same way.
+/// </para>
 /// </remarks>
 [McpServerToolType]
 internal sealed class SymbolTools
@@ -31,11 +38,11 @@ internal sealed class SymbolTools
     /// <summary>The default and maximum number of matches <c>resolveSymbol</c> reports.</summary>
     private const int DefaultSymbolResults = 20;
 
-    /// <summary>The default page size for <c>findReferences</c>.</summary>
-    private const int DefaultReferenceResults = 100;
+    /// <summary>The default page size for <c>findReferences</c> and <c>findImplementations</c>.</summary>
+    private const int DefaultPageResults = 100;
 
-    /// <summary>How much of a reference's source line is reported (D116).</summary>
-    private const int MaximumLineText = 500;
+    /// <summary>The largest page either <c>find</c> tool returns.</summary>
+    private const int MaximumPageResults = 1000;
 
     /// <summary>What is cut of a match that alone is over the result budget: its hover signature (D116).</summary>
     private static readonly ItemText<SymbolMatch> MatchSignature =
@@ -46,10 +53,6 @@ internal sealed class SymbolTools
         "signature",
         member => member.Detail ?? member.Name,
         (member, text) => member.Detail is null ? member with { Name = text } : member with { Detail = text });
-
-    /// <summary>What is cut of a reference that alone is over the result budget: its source line.</summary>
-    private static readonly ItemText<ReferenceMatch> ReferenceLine =
-        new("lineText", reference => reference.LineText, (reference, text) => reference with { LineText = text });
 
     /// <summary>What is cut of a file summary that alone is over its share of the budget: its path.</summary>
     private static readonly ItemText<ReferenceFileSummary> SummaryPath =
@@ -261,9 +264,9 @@ internal sealed class SymbolTools
         string symbol,
         [Description("Include the declaration itself in the results. Default true.")]
         bool includeDeclaration = true,
-        [Description("How many references to report in this page. Default 100.")]
+        [Description(ParameterDescriptions.PageSize)]
         int? maxResults = null,
-        [Description("How many references to skip, for paging. Default 0.")]
+        [Description(ParameterDescriptions.PageOffset)]
         int? offset = null,
         CancellationToken cancellationToken = default)
     {
@@ -283,55 +286,13 @@ internal sealed class SymbolTools
                 .FindOneAsync(context, "findReferences", address, kind: null, cancellationToken)
                 .ConfigureAwait(false);
 
-            var locations = await context.Engine
-                .ReferencesAsync(resolved.Uri, resolved.Position, includeDeclaration, cancellationToken)
-                .ConfigureAwait(false);
+            var locations = WorkspaceLocations.Collect(
+                context.Guard,
+                await context.Engine
+                    .ReferencesAsync(resolved.Uri, resolved.Position, includeDeclaration, cancellationToken)
+                    .ConfigureAwait(false));
 
-            var seen = new HashSet<string>(StringComparer.Ordinal);
-            var all = new List<ReferenceMatch>(locations.Count);
-            var paths = new Dictionary<string, string>(StringComparer.Ordinal);
-
-            foreach (var location in locations)
-            {
-                if (!context.Guard.TryResolve(location.Uri, out var full, out _))
-                {
-                    continue;
-                }
-
-                var relative = context.Guard.ToRelative(full);
-
-                // C24 again: the same reference arrives once per target framework.
-                var key = string.Create(
-                    CultureInfo.InvariantCulture,
-                    $"{relative}:{location.Range.Start.Line}:{location.Range.Start.Character}");
-
-                if (!seen.Add(key))
-                {
-                    continue;
-                }
-
-                paths[relative] = full;
-
-                all.Add(new ReferenceMatch(
-                    relative,
-                    location.Range.Start.OneBasedLine,
-                    location.Range.Start.OneBasedColumn,
-                    location.Range.End.OneBasedLine,
-                    location.Range.End.OneBasedColumn));
-            }
-
-            all.Sort(static (left, right) =>
-            {
-                var byPath = string.CompareOrdinal(left.Path, right.Path);
-
-                if (byPath != 0)
-                {
-                    return byPath;
-                }
-
-                var byLine = left.Line.CompareTo(right.Line);
-                return byLine != 0 ? byLine : left.Column.CompareTo(right.Column);
-            });
+            var all = locations.All;
 
             var byFile = all
                 .GroupBy(reference => reference.Path, StringComparer.Ordinal)
@@ -341,25 +302,14 @@ internal sealed class SymbolTools
                 .ToArray();
 
             var skip = Math.Max(0, offset ?? 0);
-            var take = Math.Clamp(maxResults ?? DefaultReferenceResults, 1, 1000);
-
-            var page = all
-                .Skip(skip)
-                .Take(take)
-                .Select(reference => reference with
-                {
-                    LineText = paths.TryGetValue(reference.Path, out var full)
-                        ? Shorten(ToolLookup.ReadLineText(full, reference.Line))
-                        : null,
-                })
-                .ToArray();
+            var page = locations.Page(skip, Math.Clamp(maxResults ?? DefaultPageResults, 1, MaximumPageResults));
 
             var result = new ReferencesResult(
                 ToolStatus.Ok,
                 address.Text,
                 all.Count,
                 skip,
-                skip + page.Length < all.Count,
+                skip + page.Count < all.Count,
                 byFile,
                 page,
                 all.Count == 0
@@ -369,6 +319,115 @@ internal sealed class SymbolTools
 
             return Bound(result, skip);
         }).ConfigureAwait(false);
+    }
+
+    /// <summary>Finds what implements, overrides or derives from a symbol (D119).</summary>
+    /// <param name="context">The injected tool context.</param>
+    /// <param name="symbol">The symbol to search from.</param>
+    /// <param name="maxResults">The page size.</param>
+    /// <param name="offset">Where the page starts.</param>
+    /// <param name="cancellationToken">The client's cancellation.</param>
+    [McpServerTool(
+        Name = "findImplementations",
+        Title = "Find implementations",
+        ReadOnly = true,
+        Idempotent = true,
+        OpenWorld = false,
+        UseStructuredContent = true)]
+    [Description(
+        "Finds the types and members that implement, override or derive from a C# interface, class or member, "
+        + "across the solution, each with its declaration line. Use it before changing an interface or a virtual "
+        + "member, instead of picking the implementations out of findReferences.")]
+    public static async Task<ImplementationsResult> FindImplementationsAsync(
+        RoslynToolContext context,
+        [Description(ParameterDescriptions.Symbol)]
+        string symbol,
+        [Description(ParameterDescriptions.PageSize)]
+        int? maxResults = null,
+        [Description(ParameterDescriptions.PageOffset)]
+        int? offset = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+
+        return await ToolErrors.ExecuteAsync("findImplementations", async () =>
+        {
+            var address = SymbolAddress.Parse(symbol);
+            var state = await context.EnsureReadyAsync(cancellationToken).ConfigureAwait(false);
+
+            if (!state.IsReady)
+            {
+                return NotReadyResults.Implementations(state);
+            }
+
+            var resolved = await ToolLookup
+                .FindOneAsync(context, "findImplementations", address, kind: null, cancellationToken)
+                .ConfigureAwait(false);
+
+            var locations = WorkspaceLocations.Collect(
+                context.Guard,
+                await context.Engine
+                    .ImplementationsAsync(resolved.Uri, resolved.Position, cancellationToken)
+                    .ConfigureAwait(false));
+
+            var skip = Math.Max(0, offset ?? 0);
+            var page = locations.Page(skip, Math.Clamp(maxResults ?? DefaultPageResults, 1, MaximumPageResults));
+
+            var result = new ImplementationsResult(
+                ToolStatus.Ok,
+                resolved.Match,
+                locations.All.Count,
+                skip,
+                skip + page.Count < locations.All.Count,
+                page,
+                ImplementationsNote(resolved.Match, locations));
+
+            // D116: no summary to bound first, so the page is the one list to cut, and a cut page is a
+            // page like any other.
+            return ResultBudget.Fit(result, result.Implementations, WorkspaceLocations.LineText, (cut, kept) => cut with
+            {
+                Implementations = kept.Items,
+                HasMore = true,
+                Note = ResultBudget.Note(
+                    cut.Note,
+                    string.Create(CultureInfo.InvariantCulture, $"This page was cut to {kept.Count} implementations"),
+                    string.Create(CultureInfo.InvariantCulture, $"call again with offset: {skip + kept.Count} for the next page"),
+                    kept.Shortened),
+            });
+        }).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// What an answer means when the list alone would mislead: nothing at all, everything outside the
+    /// workspace, or the symbol's own declaration.
+    /// </summary>
+    /// <remarks>
+    /// Roslyn answers a symbol that nothing implements, overrides or derives from with the symbol
+    /// itself (C68) — an override in a sealed class, a class nobody derives from, an interface nobody
+    /// implements yet — so a list of one that is the declaration the argument resolved to is that
+    /// answer, and saying so is what stops a model reading it as one implementation. A partial type's
+    /// own answer lists each of its declarations and is not recognised; the resolved symbol beside the
+    /// list shows it.
+    /// </remarks>
+    /// <param name="symbol">The declaration the argument resolved to.</param>
+    /// <param name="locations">Everything Roslyn answered with.</param>
+    private static string? ImplementationsNote(SymbolMatch symbol, WorkspaceLocations locations)
+    {
+        if (locations.All.Count == 0)
+        {
+            return locations.Outside > 0
+                ? "Everything Roslyn found is outside the workspace, in a referenced assembly or in generated source, "
+                    + "so nothing is listed."
+                : "Nothing was found. Check with resolveSymbol that the symbol resolved to what you meant.";
+        }
+
+        return locations.All is [var only]
+            && string.Equals(only.Path, symbol.Path, StringComparison.Ordinal)
+            && only.Line == symbol.Line
+            && only.Column == symbol.Column
+                ? "That is the symbol's own declaration: Roslyn answers with it when nothing in the solution implements, "
+                    + "overrides or derives from the symbol."
+                : null;
     }
 
     /// <summary>
@@ -405,7 +464,7 @@ internal sealed class SymbolTools
             }
         }
 
-        return ResultBudget.Fit(result, result.References, ReferenceLine, (cut, kept) => cut with
+        return ResultBudget.Fit(result, result.References, WorkspaceLocations.LineText, (cut, kept) => cut with
         {
             References = kept.Items,
             HasMore = true,
@@ -416,17 +475,4 @@ internal sealed class SymbolTools
                 kept.Shortened),
         });
     }
-
-    /// <summary>
-    /// Bounds a reference's source line, so that no single reference can take a page's whole budget.
-    /// </summary>
-    /// <remarks>
-    /// A generated file or a long literal can put tens of thousands of characters on one line, and a
-    /// reference carrying it would leave a page room for nothing else — and the next page, which starts
-    /// at the same reference, the same. The line is there so the caller need not open the file; its
-    /// first few hundred characters do that.
-    /// </remarks>
-    /// <param name="line">The trimmed source line, or <see langword="null"/>.</param>
-    private static string? Shorten(string? line) =>
-        line is { Length: > MaximumLineText } ? string.Concat(line.AsSpan(0, MaximumLineText), "…") : line;
 }

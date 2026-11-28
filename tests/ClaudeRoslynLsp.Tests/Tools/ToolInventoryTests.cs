@@ -38,6 +38,7 @@ public class ToolInventoryTests
     private static readonly string[] ExpectedToolNames =
     [
         "applyCodeAction",
+        "findImplementations",
         "findReferences",
         "fixDiagnostics",
         "formatCode",
@@ -60,12 +61,12 @@ public class ToolInventoryTests
     ];
 
     [Test]
-    public void ExactlyTenToolsAreDeclaredAcrossTheFiveToolClasses()
+    public void ExactlyElevenToolsAreDeclaredAcrossTheFiveToolClasses()
     {
         Assert.That(ToolTestHost.ToolTypes.Count, Is.EqualTo(5));
         Assert.That(ToolTestHost.ToolMethods.Count, Is.EqualTo(ExpectedToolNames.Length));
         Assert.That(ToolTestHost.Tools.Count, Is.EqualTo(ExpectedToolNames.Length));
-        Assert.That(ExpectedToolNames.Length, Is.EqualTo(10));
+        Assert.That(ExpectedToolNames.Length, Is.EqualTo(11));
     }
 
     [Test]
@@ -86,6 +87,7 @@ public class ToolInventoryTests
     [TestCase("resolveSymbol", "Resolve symbol")]
     [TestCase("getTypeMembers", "Get type members")]
     [TestCase("findReferences", "Find references")]
+    [TestCase("findImplementations", "Find implementations")]
     [TestCase("getDiagnostics", "Get diagnostics")]
     [TestCase("getCodeActions", "Get code actions")]
     [TestCase("applyCodeAction", "Apply code action")]
@@ -101,7 +103,7 @@ public class ToolInventoryTests
     }
 
     /// <summary>
-    /// The six read tools. <c>destructiveHint</c> must be <b>absent</b>: the SDK omits it unless the
+    /// The seven read tools. <c>destructiveHint</c> must be <b>absent</b>: the SDK omits it unless the
     /// attribute sets it, and a destructive hint on a read-only tool is noise in front of a decision
     /// <c>readOnlyHint</c> has already made.
     /// <para>
@@ -114,6 +116,7 @@ public class ToolInventoryTests
     [TestCase("resolveSymbol")]
     [TestCase("getTypeMembers")]
     [TestCase("findReferences")]
+    [TestCase("findImplementations")]
     [TestCase("getDiagnostics")]
     [TestCase("getCodeActions")]
     public void ReadToolsAreReadOnlyIdempotentAndSayNothingAboutDestruction(string name)
@@ -329,6 +332,7 @@ public class ToolInventoryTests
     [TestCase("resolveSymbol", false)]
     [TestCase("getTypeMembers", false)]
     [TestCase("findReferences", false)]
+    [TestCase("findImplementations", false)]
     [TestCase("getDiagnostics", false)]
     [TestCase("getCodeActions", false)]
     public void PreviewExistsOnEveryMutatingToolAndOnNoOther(string name, bool expected)

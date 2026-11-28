@@ -39,6 +39,9 @@ internal sealed class FakeRoslynEngine : IRoslynEngine
     /// <summary>What <c>textDocument/references</c> answers.</summary>
     internal List<LspLocation> References { get; } = [];
 
+    /// <summary>What <c>textDocument/implementation</c> answers.</summary>
+    internal List<LspLocation> Implementations { get; } = [];
+
     /// <summary>What <c>textDocument/documentSymbol</c> answers, keyed by URI.</summary>
     internal Dictionary<string, List<DocumentSymbolNode>> DocumentSymbols { get; } = new(StringComparer.Ordinal);
 
@@ -102,6 +105,9 @@ internal sealed class FakeRoslynEngine : IRoslynEngine
     /// </summary>
     internal LspLocation? ReferencesAt { get; private set; }
 
+    /// <summary>Where the last <c>textDocument/implementation</c> asked.</summary>
+    internal LspLocation? ImplementationsAt { get; private set; }
+
     /// <summary>Where the last <c>textDocument/rename</c> asked.</summary>
     internal LspLocation? RenameAt { get; private set; }
 
@@ -132,6 +138,17 @@ internal sealed class FakeRoslynEngine : IRoslynEngine
         Calls.Add(nameof(ReferencesAsync));
         ReferencesAt = new LspLocation { Uri = uri, Range = LspRange.At(position) };
         return Task.FromResult<IReadOnlyList<LspLocation>>(References);
+    }
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<LspLocation>> ImplementationsAsync(
+        string uri,
+        LspPosition position,
+        CancellationToken cancellationToken)
+    {
+        Calls.Add(nameof(ImplementationsAsync));
+        ImplementationsAt = new LspLocation { Uri = uri, Range = LspRange.At(position) };
+        return Task.FromResult<IReadOnlyList<LspLocation>>(Implementations);
     }
 
     /// <inheritdoc />

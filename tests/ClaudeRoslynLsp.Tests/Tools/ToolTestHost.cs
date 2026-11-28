@@ -14,7 +14,7 @@ using ModelContextProtocol.Server;
 namespace ClaudeRoslynLsp.Tests.Tools;
 
 /// <summary>
-/// Shared scaffolding for the tool-layer tests: the five tool classes, the ten
+/// Shared scaffolding for the tool-layer tests: the five tool classes, the
 /// <see cref="McpServerTool"/> instances built exactly the way the server builds them, and a context
 /// wired to a scriptable engine.
 /// </summary>

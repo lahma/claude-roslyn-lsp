@@ -6,9 +6,9 @@ description: >-
   or member across a solution, finding callers or implementations, listing what a type has on it,
   asking whether an edit still compiles, fixing one warning everywhere it occurs, organising usings
   or formatting — and the adapter is attached as an MCP server (`resolveSymbol`, `findReferences`,
-  `getTypeMembers`, `getDiagnostics`, `getCodeActions`, `applyCodeAction`, `fixDiagnostics`,
-  `renameSymbol`, `formatCode`, `getWorkspaceStatus`), as an LSP server behind the built-in `LSP`
-  tool, or both. Covers the order the calls go in: the symbol before the grep, a semantic rename
+  `findImplementations`, `getTypeMembers`, `getDiagnostics`, `getCodeActions`, `applyCodeAction`,
+  `fixDiagnostics`, `renameSymbol`, `formatCode`, `getWorkspaceStatus`), as an LSP server behind the
+  built-in `LSP` tool, or both. Covers the order the calls go in: the symbol before the grep, a semantic rename
   before an edit, a design-time diagnostic pass before a build, and what to do while the solution
   is still loading.
 license: MIT
@@ -35,6 +35,9 @@ it reports the same identifier in a comment, a string and an unrelated namespace
 - *Who calls it? What breaks if I change it?* — `findReferences`, with the source line beside each
   hit and a per-file summary. This is the call that decides whether a change is a two-line edit or a
   refactoring.
+- *What implements this interface, overrides this member, derives from this class?* —
+  `findImplementations`, each with its declaration line. `findReferences` lists those too, but
+  buried among the call sites.
 - *What does this type have on it?* — `getTypeMembers`, which answers without reading the file at
   all, and answers for a type in a NuGet package or the BCL just as well as for one in the checkout.
 - *Then the built-in `LSP` tool, by position* — hover, go to definition, type definition,
@@ -45,6 +48,19 @@ it reports the same identifier in a comment, a string and an unrelated namespace
 
 Text search is still the right tool for string literals, comments, `.csproj`, `.props`, `.json`,
 `.md`, a name that may not be C# at all, and "does this word appear anywhere in the repository".
+
+## Changing an interface or a virtual member
+
+A signature that other types implement or override is one edit per implementation, and the compiler
+finds them a project at a time. Go in this order:
+
+1. `resolveSymbol` the member, to be sure which one the name means.
+2. `findImplementations` on it: every member that implements or overrides it, across projects. An
+   answer that is only the symbol's own declaration means nothing does.
+3. Edit the declaration and each implementation it listed — or, for a rename, one `renameSymbol`,
+   which reaches them all.
+4. `getDiagnostics` with `scope: "solution"` and `minSeverity: "error"` for what the list cannot
+   show: the callers. `findReferences` finds those before the change, if you would rather know first.
 
 ## Renames and moves
 

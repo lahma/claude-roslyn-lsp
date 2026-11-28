@@ -19,8 +19,8 @@ namespace ClaudeRoslynLsp.Mcp.Engine;
 /// </para>
 /// <para>
 /// <see cref="EnsureReadyAsync"/> is the one member that does not throw. It answers
-/// <see cref="WorkspaceLoadStatus.Failed"/>, which is a state every tool already handles, so the
-/// nine gated tools return a status object rather than an error — and <c>getWorkspaceStatus</c>, the
+/// <see cref="WorkspaceLoadStatus.Failed"/>, which is a state every tool already handles, so every
+/// gated tool returns a status object rather than an error — and <c>getWorkspaceStatus</c>, the
 /// tool whose entire job is to say what state the workspace is in, answers correctly instead of
 /// failing.
 /// </para>
@@ -49,6 +49,12 @@ internal sealed class NotWiredRoslynEngine : IRoslynEngine
         string uri,
         LspPosition position,
         bool includeDeclaration,
+        CancellationToken cancellationToken) => throw NotWired();
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<LspLocation>> ImplementationsAsync(
+        string uri,
+        LspPosition position,
         CancellationToken cancellationToken) => throw NotWired();
 
     /// <inheritdoc />

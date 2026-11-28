@@ -10,7 +10,7 @@
 
 ## The tool surface
 
-Ten tools, frozen by D20. Names are camelCase verb-noun; lines and columns are **1-based** in and
+Eleven tools: the ten D20 froze, and `findImplementations` (D119). Names are camelCase verb-noun; lines and columns are **1-based** in and
 out; paths are workspace-relative with forward slashes; every tool sets `UseStructuredContent` and
 every result carries `status` (`ok` / `loading` / `failed`) and an optional `note` in the same place
 (D66). Every `symbol`-shaped argument accepts a name or a `path:line:col` address (D63).
@@ -21,6 +21,7 @@ every result carries `status` (`ok` / `loading` / `failed`) and an optional `not
 | `resolveSymbol` | readOnly, idempotent | `symbol`, `kind?`, `maxResults?` → declarations with 1-based positions and hover signatures. The replacement for grepping a declaration, and the feeder for Claude Code's own `LSP` tool. Ambiguity returns every candidate. |
 | `getTypeMembers` | readOnly, idempotent | `type`, `maxResults?` → a type's members without reading the file. |
 | `findReferences` | readOnly, idempotent | `symbol`, `includeDeclaration?`, `maxResults?`, `offset?` → semantic references with the source line beside each, a `byFile` summary, de-duplicated across target frameworks (C24), paged. |
+| `findImplementations` | readOnly, idempotent | `symbol`, `maxResults?`, `offset?` → the declarations that implement, override or derive from an interface, a class or a member, with the line beside each, de-duplicated across target frameworks, paged as `findReferences` is (D119). |
 | `getDiagnostics` | readOnly, idempotent | `scope?`, `path?`, `project?`, `minSeverity?`, `includeAnalyzers?`, `ids?`, `maxResults?` → compiler and (opt-in) analyzer diagnostics for a file, a project or the solution, in about a second (D67). Carries the design-time caveat. |
 | `getCodeActions` | readOnly, idempotent | `path`, `line`, `col`, `endLine?`, `endCol?`, `kind?` → the lightbulb list, with a stable `id`, `diagnosticIds` and `fixAllScopes` per entry (D64). |
 | `applyCodeAction` | **destructive**, not idempotent | `path`, `line`, `col`, `id?`, `title?`, `endLine?`, `endCol?`, `fixAllScope?`, `preview` → resolves and applies one action, optionally across the document, project or solution. |
@@ -28,12 +29,36 @@ every result carries `status` (`ok` / `loading` / `failed`) and an optional `not
 | `fixDiagnostics` | **destructive**, idempotent | `diagnosticId`, `scope?`, `path?`, `project?`, `preview` → finds a site of the diagnostic, then Roslyn's own fix-all across that scope (D65). |
 | `formatCode` | mutating, not destructive, idempotent | `paths?`, `project?`, `organizeUsings?`, `preview` → `textDocument/formatting`, honouring `.editorconfig` — its `end_of_line` and `insert_final_newline` included (D113) — never shelling out to `dotnet format`. |
 
-All ten declare `openWorldHint: false`. The four mutating tools all take `preview` (default `false`),
+All eleven declare `openWorldHint: false`. The four mutating tools all take `preview` (default `false`),
 return the same `EditResult` shape, and answer an applied edit with one fixed sentence (D62).
 
 **D20 — The MCP tool table and its annotations.** Settled by WP5a; the table is *The tool surface*
 above and the arguments are **D60-D69**. camelCase verb-noun names, 1-based positions,
-workspace-relative paths, structured content, and a `preview` flag on every mutating tool.
+workspace-relative paths, structured content, and a `preview` flag on every mutating tool. Amended
+2026-11-28 by D119, which adds an eleventh tool: the 1.0.0 contract allows adding one, and the ten
+this froze keep their names, arguments, annotations and result shapes.
+
+**D119 — `findImplementations` is an eleventh tool, not an argument of `findReferences`.** Decided
+2026-11-28 (task srn3) on this repository's own solution, through Claude Code's `LSP` tool:
+`IRoslynEngine.EnsureReadyAsync` answers `textDocument/implementation` with exactly its three
+implementing members, `Stream` in `DuplexStream.cs` with the four classes here that derive from it,
+`IRoslynEngine` with its three types and a source-generated part, and an override in a sealed class
+with itself — where `findReferences` on the same member lists 29 locations, the three
+implementations among the call sites and the doc comments. Changing an interface or a virtual member
+starts with that list; Codex, Gemini CLI and Cursor have no `LSP` tool to ask (D4), and Claude Code
+makes one call instead of two. An option on `findReferences` was refused because it hides a
+different question inside a tool named for another; supertypes stay out, because the base list is
+on the declaration line `resolveSymbol` and `findReferences` already show, and so does call
+hierarchy, because `findReferences` answers who calls. The cost is `tools/list`: 1,970 characters,
+666 of them the description and input schema a model reads and the rest the output schema, so
+`ToolSchemaTests`' ceiling rose from 23,000 to 25,000 for this tool and nothing else. What the tool
+makes of Roslyn's answer follows C68. An empty range at a name is widened to the name, read off the
+line that is read anyway. A location outside the workspace is dropped, as `findReferences` drops
+one, and an answer made only of those says so. An answer that is only the symbol's own declaration
+— Roslyn's answer when nothing implements, overrides or derives from it — says that too, because a
+list of one reads as one implementation. The two `find` tools share `Mcp/Tools/WorkspaceLocations`
+for the guard, the per-framework de-duplication (C24), the order and the line, and it reads each
+file of a page once where `findReferences` used to read a file once per reference.
 
 ## Adding a tool
 
@@ -65,7 +90,7 @@ The MCP handshake and `tools/list` must work with no Roslyn in the picture — t
 client sees in the seconds before anything is launched. Registering nothing would make the container
 throw at the first call with the SDK's generic "An error occurred"; this names the problem and the
 command that diagnoses it. `EnsureReadyAsync` is the one member that does not throw — it answers
-`Failed`, a state every tool already handles, so the nine gated tools return a status object and
+`Failed`, a state every tool already handles, so every gated tool returns a status object and
 `getWorkspaceStatus` answers correctly instead of failing. WP5b replaces the factory, and nothing
 above the seam changes.
 
@@ -100,7 +125,7 @@ happens here and in the result mapping, and nowhere else.
 
 **D66 — A workspace that is not ready produces a `status`, never a hang and never an error.** Every
 result record carries `status` and `note` in the same place, so "is this a real answer" is one
-property lookup across ten tools. Three behaviours were available: block, which is what the LSP half
+property lookup across every tool. Three behaviours were available: block, which is what the LSP half
 does because a language client has nowhere else to be (D46); fail, which teaches a model the server
 is broken; or answer with a status. An MCP call is a turn of a conversation — a model told "still
 loading, 3 of 8 projects" can do something else and come back, and a model told nothing for two
@@ -259,7 +284,7 @@ caller never sees.
 
 | Surface | Paid by | What belongs there |
 |---|---|---|
-| `Mcp/ServerInstructions.cs` | **every session** that attaches the MCP server, whether or not any C# work happens | Only what a caller needs *before* the first call and cannot learn from a schema: what the server is, what it costs to start, and the conventions that span all ten tools. Roughly ten lines, and it has to stay that way. |
+| `Mcp/ServerInstructions.cs` | **every session** that attaches the MCP server, whether or not any C# work happens | Only what a caller needs *before* the first call and cannot learn from a schema: what the server is, what it costs to start, and the conventions that span every tool. Roughly ten lines, and it has to stay that way. |
 | A tool's `[Description]`, and each parameter's | the client, per tool, when it renders or calls one — `tools/list` is sent to every session, and `ToolSchemaTests` holds it under a ceiling | Everything true of *that* tool: what its arguments mean, what its defaults are, what it returns. A parameter's description is the short form of a convention the instructions state for every tool (*A name (IScheduler.Start) or a 1-based path:line:col.*), short but still standing alone, because some clients drop the instructions; one two tools share is a constant in `Mcp/Tools/ParameterDescriptions.cs`, written once, and `ToolSchemaTests` fails on a copy. |
 | `SKILL.md` body | only a session that actually starts C# work — the frontmatter description is the only always-loaded part | The order the calls go in, and what to reach for *instead of* what. |
 

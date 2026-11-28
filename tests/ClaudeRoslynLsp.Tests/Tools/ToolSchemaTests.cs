@@ -146,12 +146,14 @@ public class ToolSchemaTests
     /// raising this number is a decision about the budget of attention in
     /// <c>src/ClaudeRoslynLsp/Mcp/AGENTS.md</c>, not a fix for a failing test. 1.0.0 measured 23,207
     /// here (23,235 on the wire, with the JSON-RPC envelope); shortening the parameter descriptions that
-    /// restated the server instructions brought it to 22,657, and the ceiling keeps it below 1.0.0.
+    /// restated the server instructions brought it to 22,611, under a ceiling of 23,000. D119 is the one
+    /// decision that raised it: <c>findImplementations</c> costs 1,970 characters — its description and
+    /// input schema 666 of them — and the list measured 24,576 with it, under 25,000.
     /// </summary>
     [Test]
     public void TheToolListStaysUnderItsCeiling()
     {
-        const int Ceiling = 23_000;
+        const int Ceiling = 25_000;
 
         var listed = new ListToolsResult { Tools = [.. ToolTestHost.Tools.Select(tool => tool.ProtocolTool)] };
         var json = JsonSerializer.Serialize(listed, McpJsonUtilities.DefaultOptions.GetTypeInfo(typeof(ListToolsResult)));
@@ -168,6 +170,7 @@ public class ToolSchemaTests
     [TestCase("resolveSymbol", "symbol,kind,maxResults", "symbol")]
     [TestCase("getTypeMembers", "type,maxResults", "type")]
     [TestCase("findReferences", "symbol,includeDeclaration,maxResults,offset", "symbol")]
+    [TestCase("findImplementations", "symbol,maxResults,offset", "symbol")]
     [TestCase(
         "getDiagnostics",
         "scope,path,project,minSeverity,includeAnalyzers,ids,maxResults",
@@ -347,6 +350,7 @@ public class ToolSchemaTests
     [TestCase("resolveSymbol", "symbol")]
     [TestCase("renameSymbol", "symbol")]
     [TestCase("findReferences", "symbol")]
+    [TestCase("findImplementations", "symbol")]
     [TestCase("getTypeMembers", "type")]
     public void EveryPositionArgumentSaysItIsOneBased(string tool, string property)
     {

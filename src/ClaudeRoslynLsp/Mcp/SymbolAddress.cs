@@ -11,7 +11,7 @@ namespace ClaudeRoslynLsp.Mcp;
 /// <remarks>
 /// <para>
 /// <b>Why both forms (D63).</b> The name form is the one that fixes the behaviour this project
-/// exists to fix — a model that can write <c>resolveSymbol("Quartz.IScheduler.Start")</c> never has
+/// exists to fix — a model that can write <c>resolveSymbol("IScheduler.Start")</c> never has
 /// to grep for a line number first, and a name survives an edit that moves the declaration down
 /// three lines. The position form is what makes the tools compose with Claude Code's own <c>LSP</c>
 /// tool, which reports positions and takes positions: an answer from one is an argument to the

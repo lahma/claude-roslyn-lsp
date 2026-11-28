@@ -144,6 +144,46 @@ public class ToolResultSizeTests
     }
 
     /// <summary>
+    /// <c>findImplementations</c> pages the same way (D119): a cut page names the offset of the next
+    /// one, and asking for it continues exactly where this one ended.
+    /// </summary>
+    [Test]
+    public async Task APageOfImplementationsIsCutToTheBudgetAndNamesTheNextOffset()
+    {
+        using var workspace = TempWorkspace.Create("size-implementations");
+        var shape = workspace.File_("Core/IShape.cs", "public interface IShape { }\n");
+        var file = workspace.File_(
+            "Core/Shapes.cs",
+            Lines(1000, index => $"public sealed class Shape{index} : IShape, IComparable<Shape{index}>, IEquatable<Shape{index}>, IFormattable {{ }}"));
+        var (context, engine) = ToolTestHost.CreateContext(workspace);
+
+        engine.Symbols.Add(Symbol("IShape", 11, shape, line: 0, character: 17, "project Core (net10.0)"));
+
+        // As Roslyn sends an implementation: a zero-length range at the start of the name (C68).
+        for (var index = 0; index < 1000; index++)
+        {
+            engine.Implementations.Add(new LspLocation { Uri = WorkspacePathGuard.ToUri(file), Range = Range(index, 20, index, 20) });
+        }
+
+        var page = await SymbolTools.FindImplementationsAsync(context, "IShape", maxResults: 1000, cancellationToken: Cancellation);
+
+        AssertWithinBudget(page);
+        Assert.That(page.TotalCount, Is.EqualTo(1000));
+        Assert.That(page.Implementations!, Has.Count.InRange(50, 999));
+        Assert.That(page.HasMore, Is.True);
+
+        var shown = page.Implementations!.Count;
+        Assert.That(page.Note, Contains.Substring($"cut to {shown} implementations").Using(StringComparison.Ordinal));
+        Assert.That(page.Note, Contains.Substring($"offset: {shown}").Using(StringComparison.Ordinal));
+
+        var next = await SymbolTools.FindImplementationsAsync(
+            context, "IShape", maxResults: 1000, offset: shown, cancellationToken: Cancellation);
+
+        Assert.That(next.Offset, Is.EqualTo(shown));
+        Assert.That(next.Implementations![0].Line, Is.EqualTo(shown + 1));
+    }
+
+    /// <summary>
     /// <c>byFile</c> covers the whole result and cannot be paged, so it is bounded on its own, to half
     /// the budget: were it allowed all of it, a page would have no room for a single reference and the
     /// next page none either.

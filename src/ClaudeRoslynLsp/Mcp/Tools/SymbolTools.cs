@@ -113,10 +113,34 @@ internal sealed class SymbolTools
 
             foreach (var candidate in found.Take(cap))
             {
-                var (signature, hoverRefused) = await SignatureAsync(context, candidate, cancellationToken)
-                    .ConfigureAwait(false);
+                var signature = candidate.Match.Signature;
 
-                refused += hoverRefused ? 1 : 0;
+                if (signature is null)
+                {
+                    // A refused hover costs this candidate its signature, never the call: the signature is
+                    // a courtesy beside the position, and a candidate without one is an answer (D63). Right
+                    // after "Move type to Rectangle.cs", workspace/symbol listed Rectangle at its old line
+                    // of a file that had 15 lines by then, and Roslyn refused the hover there with -32000
+                    // "requested line number 23 must be less than the number of lines 15" (Linux CI,
+                    // 2026-11-28, PR #11): its symbol index and its document text catch up with an edit
+                    // separately. The candidate is kept rather than dropped as stale, because the refusal
+                    // cannot say why without parsing Roslyn's message — the decision RoslynRequestException
+                    // exists to avoid making twice — and an index that is behind catches up. Only an error
+                    // response is absorbed: a backend that went away is an IOException and still fails the
+                    // call, and a refusal that arrives because the client cancelled is the cancellation.
+                    try
+                    {
+                        signature = await context.Engine
+                            .HoverAsync(candidate.Uri, candidate.Position, cancellationToken)
+                            .ConfigureAwait(false);
+                    }
+                    catch (RoslynRequestException)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        refused++;
+                    }
+                }
+
                 matches.Add(candidate.Match with { Signature = signature });
             }
 
@@ -398,63 +422,6 @@ internal sealed class SymbolTools
                     kept.Shortened),
             });
         }).ConfigureAwait(false);
-    }
-
-    /// <summary>
-    /// One candidate's signature: the one its lookup already has, else the first line of its hover, else
-    /// nothing when Roslyn refuses to hover it.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// A refusal costs that candidate its signature, never the call, because the signature is a
-    /// courtesy beside the position and a candidate without one is a valid answer (D63). It is not
-    /// hypothetical: right after "Move type to Rectangle.cs", <c>workspace/symbol</c> listed
-    /// <c>Rectangle</c> at its old line of a file that had 15 lines by then, and Roslyn refused the hover
-    /// there with <c>-32000</c> "requested line number 23 must be less than the number of lines 15" —
-    /// Linux CI, 2026-11-28, PR #11 — which failed the whole call. Roslyn's symbol index and its
-    /// document text catch up with an edit separately, and nothing a client sends can wait for both.
-    /// </para>
-    /// <para>
-    /// The candidate is kept rather than dropped as stale. The refusal says nothing about <em>why</em>
-    /// without parsing Roslyn's message, which would be the decision <see cref="RoslynRequestException"/>
-    /// exists to avoid making twice; and an index that is behind catches up, so a caller told to resolve
-    /// again finds the declaration where it now is, where a list silently shorter than the index would
-    /// look like an answer.
-    /// </para>
-    /// <para>
-    /// Only a refusal is absorbed — an error response, which is what <see cref="RoslynRequestException"/>
-    /// is. A backend that went away mid-call is an <see cref="IOException"/> and still fails the call; a
-    /// cancellation still cancels it, including a refusal that arrives because the client cancelled.
-    /// </para>
-    /// </remarks>
-    /// <param name="context">The tool context.</param>
-    /// <param name="candidate">The candidate, from <c>workspace/symbol</c> or a position.</param>
-    /// <param name="cancellationToken">The client's cancellation.</param>
-    /// <returns>The signature, or null; and whether Roslyn refused the hover.</returns>
-    private static async Task<(string? Signature, bool Refused)> SignatureAsync(
-        RoslynToolContext context,
-        ResolvedSymbol candidate,
-        CancellationToken cancellationToken)
-    {
-        if (candidate.Match.Signature is { } known)
-        {
-            return (known, false);
-        }
-
-        try
-        {
-            var hover = await context.Engine
-                .HoverAsync(candidate.Uri, candidate.Position, cancellationToken)
-                .ConfigureAwait(false);
-
-            return (hover, false);
-        }
-        catch (RoslynRequestException)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            return (null, true);
-        }
     }
 
     /// <summary>Says which matches have no signature because Roslyn refused to hover them, and what to do.</summary>

@@ -61,6 +61,15 @@ internal sealed record AdapterPaths
     /// </remarks>
     internal string RoslynLogDirectory => Path.Combine(Home, "logs", "roslyn");
 
+    /// <summary>Where the text of a source-generated document is written for a client to read (D120).</summary>
+    /// <remarks>
+    /// Under <see cref="Home"/> and never inside the workspace: these are copies of what Roslyn holds
+    /// in memory, and a copy beside the sources would be picked up by the project's own globs as a
+    /// second definition of every generated member. One directory per document id
+    /// (<c>Adapter/GeneratedDocuments</c>), and a week-old one is swept by the next process that writes.
+    /// </remarks>
+    internal string GeneratedDocumentsDirectory => Path.Combine(Home, "generated");
+
     /// <summary>The cache directory for one version of one RID.</summary>
     /// <remarks>
     /// Deliberately flat — <c>&lt;root&gt;/&lt;version&gt;/&lt;rid&gt;</c> and then the payload's own

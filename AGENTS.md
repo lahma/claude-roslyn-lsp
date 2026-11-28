@@ -119,7 +119,7 @@ place in this table.
 | D13, D14, D16–D19, D44–D48, D52–D58, D74, D95–D100, D106, D111 | [`src/ClaudeRoslynLsp/Adapter/AGENTS.md`](src/ClaudeRoslynLsp/Adapter/AGENTS.md) |
 | D23, D85–D93, D102, D103, D105 | [`src/ClaudeRoslynLsp/Adapter/Sharing/AGENTS.md`](src/ClaudeRoslynLsp/Adapter/Sharing/AGENTS.md) |
 | D15, D24–D42, D50, D51, D79, D101, D104 | [`src/ClaudeRoslynLsp/Roslyn/AGENTS.md`](src/ClaudeRoslynLsp/Roslyn/AGENTS.md) |
-| D5, D20, D63–D72, D80, D109, D112, D117 | [`src/ClaudeRoslynLsp/Mcp/AGENTS.md`](src/ClaudeRoslynLsp/Mcp/AGENTS.md) |
+| D5, D20, D63–D72, D80, D109, D112, D115–D117 | [`src/ClaudeRoslynLsp/Mcp/AGENTS.md`](src/ClaudeRoslynLsp/Mcp/AGENTS.md) |
 | D60, D75–D78, D82–D84 | [`src/ClaudeRoslynLsp/Mcp/Engine/AGENTS.md`](src/ClaudeRoslynLsp/Mcp/Engine/AGENTS.md) |
 | D21, D61, D62, D113 | [`src/ClaudeRoslynLsp/Edits/AGENTS.md`](src/ClaudeRoslynLsp/Edits/AGENTS.md) |
 | D9, D59, D81 | [`tests/ClaudeRoslynLsp.Tests/AGENTS.md`](tests/ClaudeRoslynLsp.Tests/AGENTS.md) |

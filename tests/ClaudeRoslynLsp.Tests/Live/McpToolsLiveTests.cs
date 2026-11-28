@@ -87,6 +87,7 @@ public class McpToolsLiveTests : IDisposable
 
         await StatusPhaseAsync();
         await NavigationPhaseAsync();
+        await TypeByNamePhaseAsync();
         await DiagnosticsPhaseAsync();
         await CodeActionPhaseAsync();
         await RenamePhaseAsync();
@@ -164,6 +165,64 @@ public class McpToolsLiveTests : IDisposable
         Assert.That(files, Does.Contain("Hello.Core/Caller.cs"));
         Assert.That(files, Does.Contain("Hello.App/Program.cs"));
         Assert.That(files, Does.Contain("Hello.Tests/ShapeTests.cs"));
+    }
+
+    /// <summary>
+    /// A class addressed by its name when it declares a constructor, which <c>Circle</c> does (D63).
+    /// </summary>
+    /// <remarks>
+    /// <c>workspace/symbol</c> answers <c>Circle</c> with the class and its constructor, the
+    /// constructor as <c>SymbolKind.Method</c>. The 1.0.0 binary refused every name-addressed tool on
+    /// such a class as ambiguous; this is the pinned server still sending what the lookup expects.
+    /// </remarks>
+    private async Task TypeByNamePhaseAsync()
+    {
+        var members = await TimedAsync(
+            "getTypeMembers(Circle)",
+            () => SymbolTools.GetTypeMembersAsync(Context, "Circle", cancellationToken: Cancellation));
+
+        Assert.That(members.Status, Is.EqualTo(ToolStatus.Ok));
+        Assert.That(members.Type!.Kind, Is.EqualTo("class"));
+        Assert.That(members.Type.Path, Is.EqualTo("Hello.Core/Circle.cs"));
+        Assert.That(members.Type.Line, Is.EqualTo(Line("Hello.Core/Circle.cs", "public sealed class Circle")));
+
+        _output.WriteLine("  members                       " + string.Join(", ", members.Members!.Select(member => $"{member.Name} ({member.Kind})")));
+
+        Assert.That(members.Members!, Has.Some.Matches<TypeMember>(member => member!.Name.StartsWith("Area", StringComparison.Ordinal)));
+
+        // The constructor is still there to be had, and it is still a method on the wire: if this
+        // starts saying "constructor", Roslyn has begun sending SymbolKind.Constructor (9) and the
+        // lookup's constructor test can be simplified.
+        var constructor = await TimedAsync(
+            "resolveSymbol(Circle, kind: constructor)",
+            () => SymbolTools.ResolveSymbolAsync(Context, "Circle", kind: "constructor", cancellationToken: Cancellation));
+
+        Assert.That(constructor.Status, Is.EqualTo(ToolStatus.Ok));
+        Assert.That(constructor.Matches!, Has.Exactly(1).Items);
+        Assert.That(constructor.Matches![0].FullName, Is.EqualTo("Circle.Circle"));
+        Assert.That(constructor.Matches[0].Kind, Is.EqualTo("method"));
+        Assert.That(constructor.Matches[0].Line, Is.EqualTo(Line("Hello.Core/Circle.cs", "public Circle(double radius)")));
+
+        var references = await TimedAsync(
+            "findReferences(Circle)",
+            () => SymbolTools.FindReferencesAsync(Context, "Circle", cancellationToken: Cancellation));
+
+        Assert.That(references.Status, Is.EqualTo(ToolStatus.Ok));
+
+        var files = references.ByFile!.Select(file => file.Path).ToArray();
+
+        _output.WriteLine("  byFile                        " + string.Join(", ", files));
+
+        Assert.That(files, Does.Contain("Hello.App/Program.cs"));
+        Assert.That(files, Does.Contain("Hello.Tests/ShapeTests.cs"));
+
+        var rename = await TimedAsync(
+            "renameSymbol(Circle, preview: true)",
+            () => EditTools.RenameSymbolAsync(Context, "Circle", "Disc", preview: true, cancellationToken: Cancellation));
+
+        Assert.That(rename.Status, Is.EqualTo(ToolStatus.Ok));
+        Assert.That(rename.Applied, Is.False);
+        Assert.That(rename.Files!.Select(file => file.Path), Does.Contain("Hello.Core/Circle.cs"));
     }
 
     /// <summary>Both halves of <c>getDiagnostics</c>: the workspace pull and the file pull (D67).</summary>

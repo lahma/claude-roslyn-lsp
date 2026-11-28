@@ -1,8 +1,3 @@
-using System.IO.Pipelines;
-using System.Text;
-using System.Text.Json;
-
-using ClaudeRoslynLsp.Configuration;
 using ClaudeRoslynLsp.Mcp;
 using ClaudeRoslynLsp.Mcp.Engine;
 using ClaudeRoslynLsp.Tests.Tools;
@@ -58,38 +53,40 @@ public class EagerStartTests
     [TestCase("tools/call", ""","name":"getWorkspaceStatus","arguments":{}""")]
     public async Task OnJuly2026TheFirstRequestOfAnyKindStartsTheBackendBeforeItIsAnswered(string method, string arguments)
     {
-        await using var server = await RawServer.StartAsync();
+        var recorder = new Recorder();
+        await using var server = await recorder.StartAsync(connectClient: false);
 
-        await server.SendAsync($$$"""{"jsonrpc":"2.0","id":1,"method":"{{{method}}}","params":{{{{Meta}}}{{{arguments}}}}}""");
-        var response = await server.ReadResponseAsync(1);
+        await server.SendAsync($$$"""{"jsonrpc":"2.0","id":1,"method":"{{{method}}}","params":{{{{Meta}}}{{{arguments}}}}}""", CancellationToken);
+        var response = await server.ReadResponseAsync(1, CancellationToken);
 
         Assert.That(response.TryGetProperty("result", out _), Is.True, $"{method} failed: {response.GetRawText()}");
 
         // The start had happened by the time the answer was written, and at that request.
-        Assert.That(server.Starts, Has.Count.EqualTo(1));
-        Assert.That(server.Starts[0].Engine, Is.SameAs(server.Engine));
-        Assert.That(server.Starts[0].SeenBefore, Is.EqualTo(new[] { method }));
-        Assert.That(server.Seen, Has.No.Member("initialize"));
+        Assert.That(recorder.Starts, Has.Count.EqualTo(1));
+        Assert.That(recorder.Starts[0].Engine, Is.SameAs(server.Engine));
+        Assert.That(recorder.Starts[0].SeenBefore, Is.EqualTo(new[] { method }));
+        Assert.That(recorder.Seen, Has.No.Member("initialize"));
     }
 
     [Test]
     public async Task OnJuly2026TheBackendStartsOnceWhateverArrivesAfterwards()
     {
-        await using var server = await RawServer.StartAsync();
+        var recorder = new Recorder();
+        await using var server = await recorder.StartAsync(connectClient: false);
 
         // Sent together, so they are in flight at the same time.
         var methods = new[] { "tools/list", "server/discover", "tools/list", "server/discover", "tools/list" };
         for (var id = 1; id <= methods.Length; id++)
         {
-            await server.SendAsync($$$"""{"jsonrpc":"2.0","id":{{{id}}},"method":"{{{methods[id - 1]}}}","params":{{{{Meta}}}}}""");
+            await server.SendAsync($$$"""{"jsonrpc":"2.0","id":{{{id}}},"method":"{{{methods[id - 1]}}}","params":{{{{Meta}}}}}""", CancellationToken);
         }
 
         for (var id = 1; id <= methods.Length; id++)
         {
-            await server.ReadResponseAsync(id);
+            await server.ReadResponseAsync(id, CancellationToken);
         }
 
-        Assert.That(server.Starts, Has.Count.EqualTo(1));
+        Assert.That(recorder.Starts, Has.Count.EqualTo(1));
     }
 
     /// <summary>
@@ -99,19 +96,16 @@ public class EagerStartTests
     [Test]
     public async Task ThroughARealClientOnJuly2026TheStartIsAtTheFirstRequestAndOnce()
     {
-        await using var server = await RawServer.StartAsync();
-        await using var client = await McpClient.CreateAsync(
-            new StreamClientTransport(server.ClientInput, server.ClientOutput),
-            new McpClientOptions { ProtocolVersion = July2026 },
-            cancellationToken: CancellationToken);
+        var recorder = new Recorder();
+        await using var server = await recorder.StartAsync(connectClient: true, new McpClientOptions { ProtocolVersion = July2026 });
 
-        await client.ListToolsAsync(cancellationToken: CancellationToken);
-        await client.ListToolsAsync(cancellationToken: CancellationToken);
+        await server.Client.ListToolsAsync(cancellationToken: CancellationToken);
+        await server.Client.ListToolsAsync(cancellationToken: CancellationToken);
 
-        Assert.That(client.NegotiatedProtocolVersion, Is.EqualTo(July2026));
-        Assert.That(server.Seen, Has.No.Member("initialize"));
-        Assert.That(server.Starts, Has.Count.EqualTo(1));
-        Assert.That(server.Starts[0].SeenBefore, Has.Length.EqualTo(1), "The start belongs to the client's first request.");
+        Assert.That(server.Client.NegotiatedProtocolVersion, Is.EqualTo(July2026));
+        Assert.That(recorder.Seen, Has.No.Member("initialize"));
+        Assert.That(recorder.Starts, Has.Count.EqualTo(1));
+        Assert.That(recorder.Starts[0].SeenBefore, Has.Length.EqualTo(1), "The start belongs to the client's first request.");
     }
 
     /// <summary>
@@ -121,45 +115,39 @@ public class EagerStartTests
     [Test]
     public async Task OnJune2025TheBackendStartsAtInitializedNotAtInitialize()
     {
-        await using var server = await RawServer.StartAsync();
+        var recorder = new Recorder();
+        await using var server = await recorder.StartAsync(connectClient: false);
 
         await server.SendAsync(
-            """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}""");
-        await server.ReadResponseAsync(1);
+            """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}""",
+            CancellationToken);
+        await server.ReadResponseAsync(1, CancellationToken);
 
-        Assert.That(server.Starts, Is.Empty, "initialize is not yet a client: D76 waits for initialized on this revision.");
+        Assert.That(recorder.Starts, Is.Empty, "initialize is not yet a client: D76 waits for initialized on this revision.");
 
-        await server.SendAsync("""{"jsonrpc":"2.0","method":"notifications/initialized"}""");
-        await server.SendAsync("""{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}""");
-        await server.SendAsync("""{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{}}""");
-        await server.ReadResponseAsync(2);
-        await server.ReadResponseAsync(3);
+        await server.SendAsync("""{"jsonrpc":"2.0","method":"notifications/initialized"}""", CancellationToken);
+        await server.SendAsync("""{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}""", CancellationToken);
+        await server.SendAsync("""{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{}}""", CancellationToken);
+        await server.ReadResponseAsync(2, CancellationToken);
+        await server.ReadResponseAsync(3, CancellationToken);
 
         // A notification is not answered, so there is no response to wait for; the start is bounded.
-        await server.WaitForStartAsync();
+        await recorder.WaitForStartAsync();
 
-        Assert.That(server.Starts, Has.Count.EqualTo(1));
-        Assert.That(server.Starts[0].SeenBefore[^1], Is.EqualTo("notifications/initialized"));
+        Assert.That(recorder.Starts, Has.Count.EqualTo(1));
+        Assert.That(recorder.Starts[0].SeenBefore[^1], Is.EqualTo("notifications/initialized"));
     }
 
     /// <summary>
-    /// The production tool registration and the eager start, served over two in-memory pipes, with an
-    /// outer filter that records each message before anything else sees it.
+    /// What one server under test received and started: an outer filter that records each message
+    /// before anything else sees it, and the eager start's callback, registered the way the stdio
+    /// server registers it.
     /// </summary>
-    private sealed class RawServer : IAsyncDisposable
+    private sealed class Recorder
     {
-        private readonly Pipe _toServer = new();
-        private readonly Pipe _toClient = new();
         private readonly List<string> _seen = [];
         private readonly List<(IRoslynEngine Engine, string[] SeenBefore)> _starts = [];
-        private readonly Dictionary<int, JsonElement> _responses = [];
         private readonly Lock _gate = new();
-        private ServiceProvider? _provider;
-        private CancellationTokenSource? _stop;
-        private Task? _server;
-        private StreamReader? _reader;
-
-        internal FakeRoslynEngine Engine { get; } = new();
 
         /// <summary>The method of every message received, in arrival order.</summary>
         internal IReadOnlyList<string> Seen
@@ -185,49 +173,16 @@ public class EagerStartTests
             }
         }
 
-        /// <summary>The client's ends of the pipes, for a test that connects a real client instead.</summary>
-        internal Stream ClientInput => _toServer.Writer.AsStream();
-
-        /// <inheritdoc cref="ClientInput"/>
-        internal Stream ClientOutput => _toClient.Reader.AsStream();
-
-        internal static Task<RawServer> StartAsync()
-        {
-            var server = new RawServer();
-            server.Run();
-            return Task.FromResult(server);
-        }
-
-        internal async Task SendAsync(string line)
-        {
-            await _toServer.Writer.WriteAsync(Encoding.UTF8.GetBytes(line + "\n"), CancellationToken);
-        }
-
-        internal async Task<JsonElement> ReadResponseAsync(int id)
-        {
-            _reader ??= new StreamReader(_toClient.Reader.AsStream(), Encoding.UTF8);
-
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken);
-            timeout.CancelAfter(TimeSpan.FromSeconds(10));
-
-            // Responses come back in completion order, not request order, so every one read is kept.
-            while (!_responses.ContainsKey(id) && await _reader.ReadLineAsync(timeout.Token) is { } line)
-            {
-                using var document = JsonDocument.Parse(line);
-
-                if (document.RootElement.TryGetProperty("id", out var value) && value.ValueKind == JsonValueKind.Number)
-                {
-                    _responses[value.GetInt32()] = document.RootElement.Clone();
-                }
-            }
-
-            if (_responses.TryGetValue(id, out var response))
-            {
-                return response;
-            }
-
-            throw new EndOfStreamException($"The server closed its output before answering request {id}.");
-        }
+        /// <summary>Starts the shared in-memory host with this recorder's filter and start.</summary>
+        /// <param name="connectClient">Whether to connect a client, or leave the wire to the test.</param>
+        /// <param name="clientOptions">The client's options, when one is connected.</param>
+        internal Task<InMemoryServer> StartAsync(bool connectClient, McpClientOptions? clientOptions = null) =>
+            InMemoryServer.StartAsync(
+                clientOptions: clientOptions,
+                configure: builder => builder.WithMessageFilters(filters => filters.AddIncomingFilter(Record)),
+                start: OnStart,
+                connectClient: connectClient,
+                cancellationToken: CancellationToken);
 
         internal async Task WaitForStartAsync()
         {
@@ -240,77 +195,31 @@ public class EagerStartTests
             }
         }
 
-        public async ValueTask DisposeAsync()
+        private McpMessageHandler Record(McpMessageHandler next) => (context, cancellationToken) =>
         {
-            await _stop!.CancelAsync();
-
-            try
+            var method = context.JsonRpcMessage switch
             {
-                await _server!;
-            }
-            catch (OperationCanceledException)
-            {
-                // The cancellation above is how the server is stopped.
-            }
+                JsonRpcRequest request => request.Method,
+                JsonRpcNotification notification => notification.Method,
+                _ => null,
+            };
 
-            await _toServer.Writer.CompleteAsync();
-            await _toClient.Writer.CompleteAsync();
-            _reader?.Dispose();
-            await _provider!.DisposeAsync();
-            _stop.Dispose();
-        }
-
-        private void Run()
-        {
-            var options = ClaudeRoslynLspOptions.FromEnvironment(static _ => null);
-
-            var services = new ServiceCollection();
-            services.AddLogging();
-            services.AddSingleton(options);
-            McpServerSetup.RegisterToolServices(services, options, _ => Engine);
-
-            var builder = services
-                .AddMcpServer(serverOptions => serverOptions.ServerInfo = new Implementation
-                {
-                    Name = "claude-roslyn-lsp",
-                    Version = "test",
-                })
-                .WithStreamServerTransport(_toServer.Reader.AsStream(), _toClient.Writer.AsStream())
-
-                // Registered first, so it is the outermost filter and sees each message first.
-                .WithMessageFilters(filters => filters.AddIncomingFilter(next => (context, cancellationToken) =>
-                {
-                    if (context.JsonRpcMessage is JsonRpcRequest { Method: var request })
-                    {
-                        Record(request);
-                    }
-                    else if (context.JsonRpcMessage is JsonRpcNotification { Method: var notification })
-                    {
-                        Record(notification);
-                    }
-
-                    return next(context, cancellationToken);
-                }));
-
-            McpServerSetup.RegisterTools(builder, ToolTestHost.SerializerOptions, options);
-            McpServerSetup.RegisterEagerStart(builder, engine =>
+            if (method is not null)
             {
                 lock (_gate)
                 {
-                    _starts.Add((engine, [.. _seen]));
+                    _seen.Add(method);
                 }
-            });
+            }
 
-            _provider = services.BuildServiceProvider();
-            _stop = new CancellationTokenSource();
-            _server = _provider.GetRequiredService<McpServer>().RunAsync(_stop.Token);
-        }
+            return next(context, cancellationToken);
+        };
 
-        private void Record(string method)
+        private void OnStart(IRoslynEngine engine)
         {
             lock (_gate)
             {
-                _seen.Add(method);
+                _starts.Add((engine, [.. _seen]));
             }
         }
     }

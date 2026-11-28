@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 using ClaudeRoslynLsp.Mcp.Engine;
 
 namespace ClaudeRoslynLsp.Mcp.Models;
@@ -96,12 +98,25 @@ internal sealed record SymbolResolveResult(
     string? Note = null);
 
 /// <summary>One member of a type.</summary>
-/// <param name="Name">The member's name.</param>
+/// <remarks>
+/// <c>Detail</c> is last, with a default, so that the output schema does not list it as required: it
+/// is left out when it only repeats the name, which for a member Roslyn reports is every time —
+/// <c>"name":"EnsureReadyAsync(CancellationToken) : Task&lt;WorkspaceState&gt;"</c> came with the same
+/// text again as its detail, and writing both doubled the result (D116). A client that validates
+/// structured content against the schema would otherwise refuse each such member. Its type is
+/// unchanged, and so is where it is written: the property order puts it after <c>kind</c>, as before.
+/// </remarks>
+/// <param name="Name">The member's name, which for Roslyn is its signature.</param>
 /// <param name="Kind">Its kind.</param>
-/// <param name="Detail">Roslyn's signature-ish detail text.</param>
 /// <param name="Line">The 1-based line it is declared on.</param>
 /// <param name="Column">The 1-based column.</param>
-internal sealed record TypeMember(string Name, string Kind, string? Detail, int Line, int Column);
+/// <param name="Detail">Roslyn's signature-ish detail text, when it says more than the name.</param>
+internal sealed record TypeMember(
+    string Name,
+    string Kind,
+    [property: JsonPropertyOrder(1)] int Line,
+    [property: JsonPropertyOrder(1)] int Column,
+    string? Detail = null);
 
 /// <summary>What <c>getTypeMembers</c> reports.</summary>
 /// <param name="Status">ok, loading or failed.</param>

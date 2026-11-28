@@ -1,16 +1,8 @@
-using System.IO.Pipelines;
 using System.Text.Json;
 
-using ClaudeRoslynLsp.Configuration;
-using ClaudeRoslynLsp.Mcp;
 using ClaudeRoslynLsp.Mcp.Tools;
-using ClaudeRoslynLsp.Tests.Mcp;
 
-using Microsoft.Extensions.DependencyInjection;
-
-using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
-using ModelContextProtocol.Server;
 
 using NUnit.Framework;
 
@@ -119,7 +111,7 @@ public class ToolArgumentNamesTests
     [Test]
     public async Task OverTheProtocolAMisCasedPreviewIsAToolErrorNamingTheRightSpelling()
     {
-        await using var session = await InMemorySession.StartAsync(TestContext.CurrentContext.CancellationToken);
+        await using var session = await InMemoryServer.StartAsync(cancellationToken: TestContext.CurrentContext.CancellationToken);
 
         var result = await session.Client.CallToolAsync(
             new CallToolRequestParams
@@ -138,7 +130,7 @@ public class ToolArgumentNamesTests
     [Test]
     public async Task OverTheProtocolACorrectlySpelledCallReachesTheTool()
     {
-        await using var session = await InMemorySession.StartAsync(TestContext.CurrentContext.CancellationToken);
+        await using var session = await InMemoryServer.StartAsync(cancellationToken: TestContext.CurrentContext.CancellationToken);
 
         var result = await session.Client.CallToolAsync(
             new CallToolRequestParams { Name = "getWorkspaceStatus" },
@@ -157,91 +149,5 @@ public class ToolArgumentNamesTests
                 _ => JsonSerializer.SerializeToElement((string)pair.Value, ToolTestHost.SerializerOptions),
             });
 
-    private static string Text(CallToolResult result) =>
-        string.Concat(result.Content.OfType<TextContentBlock>().Select(block => block.Text));
-
-    /// <summary>The production tool registration and a client, connected by two in-memory pipes.</summary>
-    private sealed class InMemorySession : IAsyncDisposable
-    {
-        private readonly Pipe _toServer;
-        private readonly Pipe _toClient;
-        private readonly ServiceProvider _provider;
-        private readonly CancellationTokenSource _stop;
-        private readonly Task _server;
-
-        private InMemorySession(
-            Pipe toServer,
-            Pipe toClient,
-            ServiceProvider provider,
-            CancellationTokenSource stop,
-            Task server,
-            McpClient client,
-            FakeRoslynEngine engine)
-        {
-            _toServer = toServer;
-            _toClient = toClient;
-            _provider = provider;
-            _stop = stop;
-            _server = server;
-            Client = client;
-            Engine = engine;
-        }
-
-        internal McpClient Client { get; }
-
-        internal FakeRoslynEngine Engine { get; }
-
-        internal static async Task<InMemorySession> StartAsync(CancellationToken cancellationToken)
-        {
-            var toServer = new Pipe();
-            var toClient = new Pipe();
-            var engine = new FakeRoslynEngine();
-            var options = ClaudeRoslynLspOptions.FromEnvironment(static _ => null);
-
-            var services = new ServiceCollection();
-            services.AddLogging();
-            services.AddSingleton(options);
-            McpServerSetup.RegisterToolServices(services, options, _ => engine);
-
-            var builder = services
-                .AddMcpServer(serverOptions => serverOptions.ServerInfo = new Implementation
-                {
-                    Name = "claude-roslyn-lsp",
-                    Version = "test",
-                })
-                .WithStreamServerTransport(toServer.Reader.AsStream(), toClient.Writer.AsStream());
-
-            McpServerSetup.RegisterTools(builder, ToolTestHost.SerializerOptions, options);
-
-            var provider = services.BuildServiceProvider();
-            var stop = new CancellationTokenSource();
-            var server = provider.GetRequiredService<McpServer>().RunAsync(stop.Token);
-
-            var client = await McpClient.CreateAsync(
-                new StreamClientTransport(toServer.Writer.AsStream(), toClient.Reader.AsStream()),
-                cancellationToken: cancellationToken);
-
-            return new InMemorySession(toServer, toClient, provider, stop, server, client, engine);
-        }
-
-        public async ValueTask DisposeAsync()
-        {
-            await Client.DisposeAsync();
-            await _stop.CancelAsync();
-
-            try
-            {
-                await _server;
-            }
-            catch (OperationCanceledException)
-            {
-                // The cancellation above is how the server is stopped.
-            }
-
-            await _toServer.Writer.CompleteAsync();
-            await _toClient.Writer.CompleteAsync();
-            await _provider.DisposeAsync();
-            _stop.Dispose();
-        }
-    }
+    private static string Text(CallToolResult result) => InMemoryServer.Text(result);
 }

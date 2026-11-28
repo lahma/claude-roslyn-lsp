@@ -1,18 +1,13 @@
-using System.IO.Pipelines;
 using System.Text;
 using System.Text.Json.Nodes;
 
 using ClaudeRoslynLsp.Configuration;
 using ClaudeRoslynLsp.Mcp;
-using ClaudeRoslynLsp.Tests.Mcp;
-
-using Microsoft.Extensions.DependencyInjection;
 
 using ModelContextProtocol;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Extensions.Skills;
 using ModelContextProtocol.Protocol;
-using ModelContextProtocol.Server;
 
 using NUnit.Framework;
 
@@ -24,7 +19,8 @@ namespace ClaudeRoslynLsp.Tests.Tools;
 /// <summary>
 /// D117: the shipped skill, served over MCP through the Skills extension — read the way a host reads
 /// it, by a real <see cref="McpClient"/> on the revision Claude Code loads MCP skills over, against
-/// the production registration (<see cref="McpServerSetup.RegisterTools"/>).
+/// the production registration (<see cref="McpServerSetup.RegisterTools"/>) in the shared
+/// <see cref="InMemoryServer"/>.
 /// </summary>
 /// <remarks>
 /// The repository file stays the reference: <see cref="AgentSkillTests"/> holds it to the tool
@@ -42,7 +38,7 @@ public class ServedSkillTests
     [Test]
     public async Task TheServerDeclaresTheSkillsExtensionAndResources()
     {
-        await using var server = await SkillServer.StartAsync(serveSkills: true);
+        await using var server = await StartAsync(serveSkills: true);
 
         Assert.That(server.Client.NegotiatedProtocolVersion, Is.EqualTo(SkillsProtocolVersion));
         Assert.That(server.Client.ServerCapabilities.SupportsSkills(), Is.True);
@@ -52,7 +48,7 @@ public class ServedSkillTests
     [Test]
     public async Task SkillsListReturnsExactlyTheShippedSkill()
     {
-        await using var server = await SkillServer.StartAsync(serveSkills: true);
+        await using var server = await StartAsync(serveSkills: true);
 
         var skills = await server.Client.ListSkillsAsync(cancellationToken: CancellationToken);
 
@@ -75,7 +71,7 @@ public class ServedSkillTests
     [Test]
     public async Task ResourcesReadServesTheRepositoryFileByteForByte()
     {
-        await using var server = await SkillServer.StartAsync(serveSkills: true);
+        await using var server = await StartAsync(serveSkills: true);
 
         var result = await server.Client.ReadResourceAsync(ServedSkill.Uri, cancellationToken: CancellationToken);
 
@@ -97,7 +93,7 @@ public class ServedSkillTests
     [Test]
     public async Task TheServedSkillPassesTheHostsVerification()
     {
-        await using var server = await SkillServer.StartAsync(serveSkills: true);
+        await using var server = await StartAsync(serveSkills: true);
 
         var listed = (await server.Client.ListSkillsAsync(cancellationToken: CancellationToken))[0];
         var fetched = await server.Client.GetSkillAsync(ServedSkill.Uri, cancellationToken: CancellationToken);
@@ -118,7 +114,7 @@ public class ServedSkillTests
     [Test]
     public async Task WithServingOffNoSkillIsListedAndNeitherTheExtensionNorResourcesIsDeclared()
     {
-        await using var server = await SkillServer.StartAsync(serveSkills: false);
+        await using var server = await StartAsync(serveSkills: false);
 
         var capabilities = server.Client.ServerCapabilities;
 
@@ -153,7 +149,7 @@ public class ServedSkillTests
     [Test]
     public async Task AnUnknownSkillOrFileIsInvalidParams()
     {
-        await using var server = await SkillServer.StartAsync(serveSkills: true);
+        await using var server = await StartAsync(serveSkills: true);
 
         var read = await Assert.ThrowsAsync<McpProtocolException>(async () =>
             await server.Client.ReadResourceAsync("skill://other/SKILL.md", cancellationToken: CancellationToken));
@@ -165,80 +161,12 @@ public class ServedSkillTests
     }
 
     /// <summary>
-    /// The production tool and skill registration, served over two in-memory pipes to a real client
-    /// that asks for the 2026-07-28 revision.
+    /// The shared in-memory host (<see cref="InMemoryServer"/>), with the switch as the test sets it and
+    /// a real client that asks for the 2026-07-28 revision.
     /// </summary>
-    private sealed class SkillServer : IAsyncDisposable
-    {
-        private readonly Pipe _toServer;
-        private readonly Pipe _toClient;
-        private readonly ServiceProvider _provider;
-        private readonly CancellationTokenSource _stop;
-        private readonly Task _server;
-
-        private SkillServer(Pipe toServer, Pipe toClient, ServiceProvider provider, CancellationTokenSource stop, Task server, McpClient client)
-        {
-            _toServer = toServer;
-            _toClient = toClient;
-            _provider = provider;
-            _stop = stop;
-            _server = server;
-            Client = client;
-        }
-
-        internal McpClient Client { get; }
-
-        internal static async Task<SkillServer> StartAsync(bool serveSkills)
-        {
-            var toServer = new Pipe();
-            var toClient = new Pipe();
-            var options = ClaudeRoslynLspOptions.FromEnvironment(static _ => null) with { ServeSkills = serveSkills };
-
-            var services = new ServiceCollection();
-            services.AddLogging();
-            services.AddSingleton(options);
-            McpServerSetup.RegisterToolServices(services, options, static _ => new FakeRoslynEngine());
-
-            var builder = services
-                .AddMcpServer(serverOptions => serverOptions.ServerInfo = new Implementation
-                {
-                    Name = "claude-roslyn-lsp",
-                    Version = "test",
-                })
-                .WithStreamServerTransport(toServer.Reader.AsStream(), toClient.Writer.AsStream());
-
-            McpServerSetup.RegisterTools(builder, ToolTestHost.SerializerOptions, options);
-
-            var provider = services.BuildServiceProvider();
-            var stop = new CancellationTokenSource();
-            var server = provider.GetRequiredService<McpServer>().RunAsync(stop.Token);
-
-            var client = await McpClient.CreateAsync(
-                new StreamClientTransport(toServer.Writer.AsStream(), toClient.Reader.AsStream()),
-                new McpClientOptions { ProtocolVersion = SkillsProtocolVersion },
-                cancellationToken: CancellationToken);
-
-            return new SkillServer(toServer, toClient, provider, stop, server, client);
-        }
-
-        public async ValueTask DisposeAsync()
-        {
-            await Client.DisposeAsync();
-            await _stop.CancelAsync();
-
-            try
-            {
-                await _server;
-            }
-            catch (OperationCanceledException)
-            {
-                // The cancellation above is how the server is stopped.
-            }
-
-            await _toServer.Writer.CompleteAsync();
-            await _toClient.Writer.CompleteAsync();
-            await _provider.DisposeAsync();
-            _stop.Dispose();
-        }
-    }
+    private static Task<InMemoryServer> StartAsync(bool serveSkills) =>
+        InMemoryServer.StartAsync(
+            options: ClaudeRoslynLspOptions.FromEnvironment(static _ => null) with { ServeSkills = serveSkills },
+            clientOptions: new McpClientOptions { ProtocolVersion = SkillsProtocolVersion },
+            cancellationToken: CancellationToken);
 }

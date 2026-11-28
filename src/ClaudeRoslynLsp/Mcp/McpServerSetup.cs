@@ -288,13 +288,28 @@ internal static class McpServerSetup
     /// because copying the SDK's options copies its chain too, and a duplicate entry ahead of ours
     /// would decide the tie.
     /// <para>
+    /// D115: the relaxed encoder, because these options write the text block of every result, and the
+    /// default encoder spells each <c>&lt;</c>, <c>&gt;</c>, <c>+</c>, <c>&amp;</c>, <c>'</c>,
+    /// <c>"</c> and non-ASCII character as a six-character escape that the model then reads — a C#
+    /// signature or a diff is full of them, and a rename preview came out 12% longer for it. The
+    /// default exists for JSON embedded in HTML, and this text never is: it travels as the value of a
+    /// JSON-RPC string, which the transport escapes again with its own options, and the client reads it
+    /// back as text. What JSON itself requires — the quote, the backslash and the control characters —
+    /// is still escaped, so the output is valid JSON either way. The schemas are generated with these
+    /// options too, and come out identical: an encoder changes how a string is spelled, not what it is.
+    /// </para>
+    /// <para>
     /// Factored out of <see cref="RunStdioAsync"/> so the tests can generate schemas with the exact
     /// options the server ships, rather than a hand-rolled copy that could drift out of step.
     /// </para>
     /// </remarks>
     internal static JsonSerializerOptions CreateToolSerializerOptions()
     {
-        var jsonOptions = new JsonSerializerOptions(McpJsonUtilities.DefaultOptions);
+        var jsonOptions = new JsonSerializerOptions(McpJsonUtilities.DefaultOptions)
+        {
+            Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        };
+
         jsonOptions.TypeInfoResolverChain.Clear();
         jsonOptions.TypeInfoResolverChain.Add(RoslynToolJsonContext.Default);
         jsonOptions.TypeInfoResolverChain.Add(McpJsonUtilities.DefaultOptions.TypeInfoResolver!);

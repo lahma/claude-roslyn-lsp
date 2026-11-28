@@ -69,7 +69,7 @@ internal interface IRoslynEngine
     /// position (D119).
     /// </summary>
     /// <remarks>
-    /// C68 is what the tool layer has to know about the answer: every location is a zero-length range
+    /// C69 is what the tool layer has to know about the answer: every location is a zero-length range
     /// at the start of a declaration's name, a partial type answers once per declaration — a
     /// source-generated one under a URI that is not a file — and a symbol nothing implements,
     /// overrides or derives from answers with its own declaration rather than with nothing.

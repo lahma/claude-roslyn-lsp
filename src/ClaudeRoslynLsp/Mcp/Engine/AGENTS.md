@@ -42,15 +42,22 @@ genuinely merge, and that is the seam worth cutting along. The three small helpe
 duplicated are shared instead: `Adapter/RoslynResponses` completes a response, reads an error code,
 and builds a `$/cancelRequest`.
 
-**D76 — The `mcp` verb starts Roslyn from `notifications/initialized`, not from the first tool
-call.** Every MCP client starts its servers when the session starts and may not call a tool for
-minutes, so launching at the handshake spends the 3-45 s load (C31, C53) during time the user is
-already spending; a first tool call then answers immediately instead of being the thing that pays. A
-session that never asks a C# question pays for a child process it did not need, and that is the
-trade taken deliberately: the alternative makes the *first* question the slow one, and the first
-question is the one that decides whether the model uses these tools again. Tools still gate on
-`EnsureReadyAsync(CLAUDE_ROSLYN_LSP_READY_TIMEOUT_SECONDS)` and answer `loading` rather than hanging
-(D66).
+**D76 — The `mcp` verb starts Roslyn as soon as a client shows up, not from the first tool call.**
+Every MCP client starts its servers when the session starts and may not call a tool for minutes, so
+launching then spends the 3-45 s load (C31, C53) during time the user is already spending; a first
+tool call then answers immediately instead of being the thing that pays. A session that never asks a
+C# question pays for a child process it did not need, and that is the trade taken deliberately: the
+alternative makes the *first* question the slow one, and the first question is the one that decides
+whether the model uses these tools again. *Shows up* depends on the revision. On 2025-06-18 it is
+`notifications/initialized`. 2026-07-28 has no handshake, so no such notification: 1.0.0 waited for
+one that never came, and every client on that revision paid the load on its first tool call
+(amended 2026-11-28). There it is the client's first request of any kind, `server/discover` or not.
+`Mcp/EagerStart` is an incoming message filter (`WithMessageFilters`, ModelContextProtocol 2.4.0)
+rather than a notification handler, which could only wait for the notification: it reads a
+request's revision from the `_meta` the SDK has already projected onto it, passes every message on
+unchanged, and fires once per process whatever follows. Tools still gate on
+`EnsureReadyAsync(CLAUDE_ROSLYN_LSP_READY_TIMEOUT_SECONDS)`, which starts the engine itself if
+nothing has, and answer `loading` rather than hanging (D66).
 
 ## Settings, status and the workspace pull
 

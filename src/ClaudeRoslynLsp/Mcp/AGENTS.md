@@ -52,7 +52,7 @@ on the declaration line `resolveSymbol` and `findReferences` already show, and s
 hierarchy, because `findReferences` answers who calls. The cost is `tools/list`: 1,970 characters,
 666 of them the description and input schema a model reads and the rest the output schema, so
 `ToolSchemaTests`' ceiling rose from 23,000 to 25,000 for this tool and nothing else. What the tool
-makes of Roslyn's answer follows C68. An empty range at a name is widened to the name, read off the
+makes of Roslyn's answer follows C69. An empty range at a name is widened to the name, read off the
 line that is read anyway. A location outside the workspace is dropped, as `findReferences` drops
 one, and an answer made only of those says so. An answer that is only the symbol's own declaration
 — Roslyn's answer when nothing implements, overrides or derives from it — says that too, because a
@@ -100,8 +100,8 @@ as a child, and `=none` registers `NotWiredRoslynEngine`. That last one used to 
 default, which made `SmokeTest`'s claim about D69 accidental; with the eager start (D76) it would
 also have become a 70 MB download on five release runners, so it is spelled out. `SmokeTest` now
 drives **two** MCP legs: `=none`, which proves the handshake and `tools/list` do not depend on a
-backend at all, and `--smoke`, which proves that starting one from the handshake puts no byte on
-stdout — the channel it would corrupt.
+backend at all, and `--smoke`, which proves on both revisions that one is started when the client
+arrives — stderr logs it — and puts no byte on stdout, the channel it would corrupt.
 
 ## Addressing, statuses and argument names
 
@@ -272,8 +272,8 @@ skill is the only thing that decides whether the question gets asked at all. The
 repository started from is behavioural — an agent reaching for `grep` and `sed` on C# — and no
 amount of correct `textDocument/references` fixes a model that never sends one.
 
-D70-D72 below are recorded here rather than among the other decisions, because each of them is
-about this file and would be read nowhere else; D73, the client configuration packs, is in
+D70-D72 and D117 below are recorded here rather than among the other decisions, because each of
+them is about this file and would be read nowhere else; D73, the client configuration packs, is in
 [`docs/AGENTS.md`](../../../docs/AGENTS.md).
 
 ### The budget of attention
@@ -308,10 +308,50 @@ are not shaped like this server's names.
 **D72 — one canonical copy, and a test that keeps it in step.** The file lives under
 `.claude/skills/`, which is what Claude Code loads from a checkout, what the plugin manifest points
 at, and what `npx skills add` and `gh skill install` read when installing into another agent. There
-is no second copy anywhere; every other tool is pointed at this path. `AgentSkillTests`
-cross-references it against the *reflected* tool inventory in both directions, which is what makes
-the skill one of the seven places a new tool has to be added — nothing loads this file at build
-time, so it is exactly the kind of document that would keep advertising a surface that has moved on.
+is no second copy anywhere; every other tool is pointed at this path, and the binary that serves it
+over MCP embeds this very file, linked from the project file rather than copied (D117).
+`AgentSkillTests` cross-references it against the *reflected* tool inventory in both directions,
+which is what makes the skill one of the seven places a new tool has to be added — the build embeds
+the file but nothing in it reads what the file says, so it is exactly the kind of document that would
+keep advertising a surface that has moved on.
 The scaffold's escape hatch, which let the "every tool is named" direction pass while the skill was
 an under-construction placeholder, was removed with WP6: naming no tool is no longer a state this
 repository has.
+
+### Serving it over MCP
+
+**D117 — The `mcp` server serves the skill over the MCP Skills extension, by hand;
+`CLAUDE_ROSLYN_LSP_SKILLS=off` stops it, and the Claude Code plugin sets that.** Until this decision a client reached the skill only
+through a second install — the plugin's `skills` path in Claude Code, `npx skills add` or
+`gh skill install` everywhere else (D4) — which most people pasting an MCP snippet never do. The
+Skills extension (`io.modelcontextprotocol/skills`, SEP-2640, Final) lets the server that owns the
+tools hand over the playbook for them: VS Code loads MCP skills by default since 1.147, and Claude
+Code since 2.1.331, over protocol 2026-07-28 only — the revision D118 drives on every shipped binary.
+`Mcp/ServedSkill` embeds `.claude/skills/claude-roslyn-lsp/SKILL.md` (a `Link` and a fixed
+`LogicalName` in the csproj, so D72's one copy stands) and serves it **by hand, through the core
+SDK's raw handlers**: `skills/list` and `skills/get` as two `McpServerOptions.RequestHandlers`
+entries answering the frontmatter and a one-file manifest whose sha256 digest and size are computed
+from the bytes served, `resources/list` and `resources/read` through `WithListResourcesHandler` and
+`WithReadResourceHandler`, and -32602 for a URI it does not serve. Never `McpServerResource.Create`
+and no URI template: the SDK's function-based resource path, which the Skills package goes through,
+cost the Native AOT binary 2.2 MB, against tens of kilobytes for these
+([*Package budget changes*](../../../build/AGENTS.md#package-budget-changes), 2026-11-28). The
+frontmatter reader takes only the two YAML forms the file uses and refuses anything else, and the
+tests hold it to the package's reader. A binary therefore always serves the playbook written for its
+own tools; it is listed as `claude-roslyn-lsp`, at `skill://claude-roslyn-lsp/SKILL.md`, in the
+shape bitbucket-mcp serves its own. The switch reads like every flag here — `0/false/no/off`, an
+unreadable value keeping the default, on — through the plugin-option layer. Off, `RegisterTools`
+registers nothing of it, so the server declares neither the extension nor the resources capability,
+which nothing else here uses. The plugin fixes `CLAUDE_PLUGIN_OPTION_CLAUDE_ROSLYN_LSP_SKILLS=off` in
+`mcpServers.roslyn` alone (the `lsp` verb speaks no MCP), because it installs the same file as a
+plugin skill and a client loading both would list it twice; the prefixed name is read first, so the
+fixed value wins over the user's environment, and `PluginManifestTests` names it in
+`FixedSettings`. The plugin keeps its `skills` path rather than leaning on the server: MCP skills
+are unavailable in `claude -p`, the Agent SDK, Bedrock and Vertex, API-key logins, and Team or
+Enterprise plans until an admin enables them. The raw `skills/*` handlers are experimental
+(MCPEXP002); the opt-in is one scoped `#pragma` at their one site in `ServedSkill.cs`, never a
+`NoWarn`. `ServedSkillTests` reads the skill through a real client on 2026-07-28 and the Skills
+package, which is test-only — listed with the file's frontmatter, served byte for byte, passing
+`SkillVerifier` and `ReadSkillResourceAsync`, -32602 for an unknown URI — and with the switch off
+finds no extension, no resources and no `skills/list`. A wrong digest fails the verification test,
+and a missing `skills/list` fails it and the listing test.

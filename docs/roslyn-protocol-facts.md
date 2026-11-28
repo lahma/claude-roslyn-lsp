@@ -153,7 +153,7 @@ multi-targeted), against **Quartz.NET** (`Quartz.slnx`, 30 projects) and against
 - **C26** Roslyn advertises `semanticTokensProvider`, `codeLensProvider`, `inlayHintProvider`
   and `_vs_onAutoInsertProvider` statically even when the client declared none; an adapter that
   authors its own capability document must filter what it forwards.
-- **C68** `textDocument/implementation` answers `Location[]` whatever `linkSupport` says, and every
+- **C69** `textDocument/implementation` answers `Location[]` whatever `linkSupport` says, and every
   location is a **zero-length** range at the start of a declaration's name: the handler navigates to
   a position rather than selecting the span (dotnet/roslyn#75418,
   `src/LanguageServer/Protocol/Handler/References/FindImplementationsHandler.cs`). An interface or an
@@ -196,6 +196,15 @@ multi-targeted), against **Quartz.NET** (`Quartz.slnx`, 30 projects) and against
   `--ignore-failed-sources`, `--no-http-cache`, `--interactive`, `-?`, `-h`, `--help` from the
   tool and prints its own usage to stdout on a parse error. Documentation must never suggest
   `dnx claude-roslyn-lsp@x --version`; use `doctor`.
+- **C68** (2026-11-28, SDK 10.0.404, package 1.0.0, Windows) **`dnx` loses the tool's exit code;
+  `dotnet dnx` keeps it.** Given an unknown verb, the binary itself exits 2, and so does
+  `dotnet dnx claude-roslyn-lsp@1.0.0 --yes nosuchverb`, with or without a `--` before the verb; the
+  same command through `dnx`, with or without `--`, exits **0**, and so does `cmd /c dnx …`. `dnx` is
+  `C:\Program Files\dotnet\dnx.cmd`, which runs `"%DOTNET%" exec "%SDK_PATH%" dnx %*` and then
+  `endlocal`, and the batch file's own status is what the caller sees. `dnx` does strip a `--`: the
+  tool reports "unknown argument 'nosuchverb'", not `--`. So on Windows `doctor`'s exit code — the
+  one that says whether Roslyn is runnable (D43) — is only visible through `dotnet dnx`; warming the
+  package cache needs no exit code and works through either. **Linux and macOS not verified.**
 
 ## Loading a real solution (WP4, 2026-09-10)
 

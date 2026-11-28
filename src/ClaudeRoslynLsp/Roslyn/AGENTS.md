@@ -170,7 +170,13 @@ answered `-32603` with a sentence naming `doctor` — because a process that exi
 leaves its client with a dead pipe and no channel to be told why (stdout **is** the channel). The
 client gets one `window/showMessage` (Error, once) and a `window/logMessage`: the first is what a
 client surfaces, the second is what it files where somebody looking for the reason will find it, and
-sending either on every subsequent failure would train the reader to dismiss them.
+sending either on every subsequent failure would train the reader to dismiss them. A download that
+times out is one of these too (amended 2026-11-28), though it arrives as a cancellation (C71): the
+downloader bounds the whole transfer with the client's `Timeout` — HttpClient's own clock stops at
+the headers — and reports a cancellation its caller did not ask for as a `RoslynAcquisitionException`
+saying so, and both owners treat a cancellation as one only when the token they started with is
+cancelled (`Adapter/BackendStartFailure`). Before that, `install` died of it and a session held every
+request until its readiness budget ran out.
 
 ## Which solution
 

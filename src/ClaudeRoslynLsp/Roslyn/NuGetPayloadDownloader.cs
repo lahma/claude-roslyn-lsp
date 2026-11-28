@@ -146,9 +146,9 @@ internal sealed partial class NuGetPayloadDownloader
     {
         var client = new HttpClient
         {
-            // 100 seconds — the default — is an API-call timeout, and this is a 70 MB body. The
-            // clock covers the content reads as well as the response, so it has to bound the whole
-            // transfer; cancellation is what stops it early.
+            // 100 seconds — the default — is an API-call timeout, and this is a 70 MB body. The value
+            // bounds the whole transfer, but HttpClient's own clock stops once the headers arrive
+            // (C71), so the downloader applies it to the body itself; cancellation stops it early.
             Timeout = TimeSpan.FromMinutes(20),
         };
 
@@ -172,6 +172,11 @@ internal sealed partial class NuGetPayloadDownloader
     /// <param name="progress">Receives a report every <see cref="ProgressIntervalBytes"/> bytes.</param>
     /// <param name="cancellationToken">Cancels the download or the wait for the lock.</param>
     /// <returns>The absolute path of the directory holding <c>Microsoft.CodeAnalysis.LanguageServer.dll</c>.</returns>
+    /// <exception cref="RoslynAcquisitionException">
+    /// The download failed, did not match the pin, or did not finish within the client's
+    /// <see cref="HttpClient.Timeout"/>; or another process held the lock for too long.
+    /// </exception>
+    /// <exception cref="OperationCanceledException">The caller cancelled; never a timeout.</exception>
     internal async Task<string> EnsureAsync(
         string runtimeIdentifier,
         string version,
@@ -379,11 +384,16 @@ internal sealed partial class NuGetPayloadDownloader
         var nupkg = Path.Combine(_paths.TempDirectory, Guid.NewGuid().ToString("N") + ".nupkg");
         var staging = _paths.ServerDirectory(version, runtimeIdentifier) + "." + Guid.NewGuid().ToString("N") + ".tmp";
 
+        // The client's timeout, over the whole transfer rather than only up to the headers (C71): a
+        // body that stalls half way would otherwise be read for as long as the connection stays open.
+        using var transfer = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        transfer.CancelAfter(_client.Timeout);
+
         try
         {
             Log.Downloading(_logger, runtimeIdentifier, version, url.AbsoluteUri);
 
-            var actual = await DownloadAsync(url, nupkg, runtimeIdentifier, version, progress, cancellationToken)
+            var actual = await DownloadAsync(url, nupkg, runtimeIdentifier, version, progress, transfer.Token)
                 .ConfigureAwait(false);
 
             if (expectedSha512 is not null && !string.Equals(actual, expectedSha512, StringComparison.Ordinal))
@@ -419,6 +429,17 @@ internal sealed partial class NuGetPayloadDownloader
             throw new RoslynAcquisitionException(
                 $"Could not download {RoslynServerManifest.PackageId(runtimeIdentifier)} {version} from nuget.org: " +
                 $"{exception.Message}", exception);
+        }
+        catch (OperationCanceledException exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            // Not the caller, so the clock: the transfer bound above, or HttpClient's own timeout, a
+            // TaskCanceledException whose own token reads cancelled (C71) — one number, whichever
+            // fires first. Left as a cancellation it was read as one — `install` died of it and a
+            // session waited out its whole readiness budget — where it is a failure to report (D51).
+            throw new RoslynAcquisitionException(
+                $"Downloading {RoslynServerManifest.PackageId(runtimeIdentifier)} {version} from nuget.org timed " +
+                $"out after {Describe(_client.Timeout)}; nothing was installed. A stalled connection or proxy ends " +
+                $"this way: check the network, then run `{ServerVersion.Name} install` to try again.", exception);
         }
         finally
         {
@@ -536,6 +557,12 @@ internal sealed partial class NuGetPayloadDownloader
             }
         }
     }
+
+    /// <summary>A timeout in the unit a person would state it in.</summary>
+    private static string Describe(TimeSpan timeout) =>
+        timeout.TotalMinutes >= 1
+            ? string.Create(CultureInfo.InvariantCulture, $"{timeout.TotalMinutes:0.#} minutes")
+            : string.Create(CultureInfo.InvariantCulture, $"{timeout.TotalSeconds:0.###} s");
 
     private static void TryDeleteFile(string path)
     {

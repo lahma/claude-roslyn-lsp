@@ -1,7 +1,7 @@
 # roslyn-language-server 5.12.0-1.26426.8: observed protocol facts
 
 Every entry below was observed on the wire against the pinned server (Windows 11, .NET SDK 10.0.401,
-2026-09-10) with a two-project fixture, not read from source. They are numbered C1..C70 and cited
+2026-09-10) with a two-project fixture, not read from source. They are numbered C1..C71 and cited
 from AGENTS.md, the code and the tests. Re-verify the ones marked (re-measure) on a real solution.
 
 C48-C54 were observed by WP4 against `tests/fixtures/HelloSolution` (three projects, one
@@ -549,3 +549,32 @@ rather than what the collector has not yet given back.
     URI from one Roslyn names nothing in the next.
   - **On the wire every `&` in the query is written as `\u0026`**, and `assemblyPath` is
     percent-encoded inside it.
+
+## A download that times out (2026-11-28)
+
+A host finding like C55, C56 and C62: a fact about the runtime this adapter runs on, kept here
+because it is cited from the same code and would be re-verified from nowhere else.
+
+- **C71** **A fired `HttpClient.Timeout` is a `TaskCanceledException` whose own token reads
+  cancelled, and under `ResponseHeadersRead` it stops at the headers.** Probed on 2026-11-28 on .NET
+  10.0.15 (and 11.0.0) against a loopback listener with `Timeout` at 2 s and the caller passing
+  `CancellationToken.None`:
+  - **A server that accepts and never answers** ends `GetAsync` with `TaskCanceledException` *"The
+    request was canceled due to the configured HttpClient.Timeout of 2 seconds elapsing."*, whose
+    `InnerException` is a `TimeoutException` and whose own `CancellationToken` reports
+    `IsCancellationRequested`. dotnet/runtime `src/libraries/System.Net.Http/src/System/Net/Http/HttpClient.cs`
+    (release/10.0, 5b9b8d3) builds it in `HandleFailure` with `oce.CancellationToken`, the token of
+    the linked source `PrepareCancellationTokenSource` armed with the timeout — so "is this
+    cancelled" can only be asked of the caller's own token, as bitbucket-mcp also found (079cd63). A
+    filter that lets every `OperationCanceledException` through as the caller's files a timeout as a
+    cancellation: `OwnedRoslynEngine` and `AdapterSession` let it escape a start nobody awaits, and
+    left the gate `Starting` until the readiness budget ran out, and `install` died of it unhandled.
+  - **A server that sends its headers and then stalls the body** was still being read 10 s later.
+    The same file's `SendAsync` returns as soon as the headers are in when the response is not
+    buffered (`ShouldBufferResponse`), and `FinishSend` then disposes the timed source: the clock
+    covers the request and the headers, never the body read after them.
+
+  So `NuGetPayloadDownloader` bounds the whole transfer with the client's own `Timeout` and turns a
+  cancellation the caller did not ask for into a `RoslynAcquisitionException` that says it timed out
+  (D51), and `Adapter/BackendStartFailure` makes both owners count a cancellation as one only when the
+  token they started it with says so.

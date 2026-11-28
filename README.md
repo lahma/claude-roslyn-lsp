@@ -255,6 +255,11 @@ dnx claude-roslyn-lsp@1.0.0 --yes doctor
 adapter. Pin the version rather than floating: a language server is something an agent runs on your
 behalf, and a pinned version is one you decided to run.
 
+**On Windows, `dnx` does not pass the tool's exit code on.** `dnx` there is `dnx.cmd`, and it ends 0
+whatever the adapter exited with; `dotnet dnx` passes it through. So where the answer matters — a
+script that checks `doctor` — run `dotnet dnx claude-roslyn-lsp@1.0.0 --yes doctor`. Linux and macOS
+have not been checked.
+
 **Never `dnx claude-roslyn-lsp@1.0.0 --version`.** `dnx` takes `--version` for itself, along with
 `-v`, `--verbosity`, `--prerelease`, `--source`, `--interactive`, `-h` and about eight others, and
 prints its own usage to stdout on a parse error. Use `doctor`, which reports the version along with
@@ -973,7 +978,8 @@ the exit code means the live thing and not the checklist.
 `doctor` never downloads — a diagnostic that quietly spends 70 MB of somebody's tethered connection
 is a diagnostic they will not run again. `install` is the same command with the download allowed
 (`doctor --fix` is a synonym). Through `dnx`, use `doctor` rather than `--version`; `dnx` takes
-`--version` for itself.
+`--version` for itself. On Windows the exit code only survives `dotnet dnx`, not `dnx` (see
+[NuGet package (dnx)](#nuget-package-dnx)).
 
 ## Agent skill
 

@@ -162,7 +162,7 @@ internal sealed class SymbolTools
         + "path:line:col to pick which one.")]
     public static async Task<TypeMembersResult> GetTypeMembersAsync(
         RoslynToolContext context,
-        [Description("A type name (Quartz.IScheduler) or a 1-based path:line:col.")]
+        [Description("A type name (IScheduler) or a 1-based path:line:col.")]
         string type,
         [Description("How many members to report. Default 200.")]
         int? maxResults = null,

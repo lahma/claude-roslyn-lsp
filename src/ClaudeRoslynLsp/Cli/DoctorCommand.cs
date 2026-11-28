@@ -166,6 +166,7 @@ internal static class DoctorCommand
         Item(text, "runtime identifier", report.Rid + (report.RidSupported ? "" : "  (no Roslyn payload is published for it)"));
         Item(text, "operating system", Environment.OSVersion.VersionString);
         Item(text, "home", report.Paths.Home + "  (from " + report.Paths.HomeSource + ")");
+        Item(text, "generated sources", report.Paths.GeneratedDocumentsDirectory + "  (what a generated location is opened from)");
         text.AppendLine();
 
         Section(text, ".NET host");
@@ -352,6 +353,7 @@ internal static class DoctorCommand
             writer.WriteString("home", report.Paths.Home);
             writer.WriteString("homeSource", report.Paths.HomeSource);
             writer.WriteString("cacheDirectory", report.Paths.RoslynCacheRoot);
+            writer.WriteString("generatedDocumentsDirectory", report.Paths.GeneratedDocumentsDirectory);
 
             if (report.FreeBytes is { } free)
             {

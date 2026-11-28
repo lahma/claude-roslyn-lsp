@@ -73,6 +73,7 @@ internal sealed partial class AdapterSession : IAdapterChannel, ISharedEngineHos
     private readonly DiagnosticsBridge? _diagnostics;
     private readonly FileWatchBridge? _watching;
     private readonly BackendRecycler _recycler;
+    private readonly GeneratedDocuments? _generated;
     private readonly bool _watchFiles;
 
     private TaskCompletionSource<byte[]> _handshake =
@@ -113,6 +114,12 @@ internal sealed partial class AdapterSession : IAdapterChannel, ISharedEngineHos
     /// tests pass a function, because a real Roslyn's memory is not something a test can arrange.
     /// </param>
     /// <param name="compactor">What asks the child to give memory back before a recycle (D101).</param>
+    /// <param name="generatedDocuments">
+    /// What turns a generated document a navigation answer names into a file the client can read
+    /// (D120), over <c>&lt;home&gt;/generated</c>. Null leaves such an answer as Roslyn gave it, which is
+    /// what the mediation's own tests drive the session with, so that none of them writes into a real
+    /// home.
+    /// </param>
     internal AdapterSession(
         Stream clientInput,
         Stream clientOutput,
@@ -123,7 +130,8 @@ internal sealed partial class AdapterSession : IAdapterChannel, ISharedEngineHos
         ILogger logger,
         Func<WorkspaceSelection>? selectWorkspace = null,
         Func<int, long?>? sampleMemory = null,
-        IBackendCompactor? compactor = null)
+        IBackendCompactor? compactor = null,
+        GeneratedDocuments? generatedDocuments = null)
     {
         ArgumentNullException.ThrowIfNull(factory);
         ArgumentNullException.ThrowIfNull(options);
@@ -142,6 +150,8 @@ internal sealed partial class AdapterSession : IAdapterChannel, ISharedEngineHos
         _registrations = new RegistrationTracker(logger);
         _progress = new ProgressTracker(logger);
         _supervisor = new RoslynSupervisor(time, logger);
+
+        _generated = generatedDocuments;
 
         if (options.Diagnostics)
         {
@@ -526,6 +536,16 @@ internal sealed partial class AdapterSession : IAdapterChannel, ISharedEngineHos
         // The body is kept with the pending entry: a backend that dies while this is in flight is
         // relaunched, and the request is then sent again under a fresh id rather than refused (D74).
         var outboundId = _serverBound.Forward(info.Id, info.IdToken(body), info.Method!, body);
+
+        // D120: a request about a materialised file names the generated document Roslyn knows. Mapped
+        // here, after the gate, rather than before it, so a replay maps the client's bytes afresh against
+        // whatever the relaunched backend has been asked about since.
+        if (_generated?.MapRequest(body) is { } mapped)
+        {
+            server.Post(LspMessageScanner.RewriteId(mapped, LspMessageScanner.Scan(mapped), IdMap.TokenFor(outboundId)));
+            return;
+        }
+
         server.Post(LspMessageScanner.RewriteId(body, info, IdMap.TokenFor(outboundId)));
     }
 
@@ -552,6 +572,15 @@ internal sealed partial class AdapterSession : IAdapterChannel, ISharedEngineHos
     /// </remarks>
     private void HandleDocumentNotification(byte[] body, string method)
     {
+        // D120: a materialised generated document is Roslyn's own text. Opening it would add a
+        // misc-files copy beside the generated one (C28), and an edit to it is an edit to a read-only
+        // copy nobody reads back; requests about it reach Roslyn under the generated URI instead.
+        if (_generated?.IsGeneratedDocumentNotification(body) == true)
+        {
+            Log.GeneratedDocumentNotification(_logger, method);
+            return;
+        }
+
         // Before anything reads the text: the mirror, Roslyn, and through a shared host every other
         // client all have to see one document, and the client's mark is not part of it (C67).
         body = DocumentMirror.WithoutByteOrderMark(body, method);
@@ -776,6 +805,9 @@ internal sealed partial class AdapterSession : IAdapterChannel, ISharedEngineHos
         // during its startup, which is the only set that is true.
         _registrations.Clear();
 
+        // D120: so is every generated document id the previous backend minted (C69).
+        _generated?.Forget();
+
         ServerEndpoint? retired;
 
         lock (_stateLock)
@@ -943,6 +975,16 @@ internal sealed partial class AdapterSession : IAdapterChannel, ISharedEngineHos
             return;
         }
 
+        if (info.Kind == LspMessageKind.Response
+            && _generated is { } generated
+            && GeneratedDocuments.Applies(pending.Method)
+            && GeneratedDocuments.Mentions(body))
+        {
+            // Not awaited: the text is fetched from Roslyn, and its answer arrives on this very loop.
+            _ = MaterializeThenPostAsync(generated, body, info, pending);
+            return;
+        }
+
         if (info.Kind == LspMessageKind.Response && CallHierarchyDeduplicator.Applies(pending.Method))
         {
             _client.Post(DeduplicateCallHierarchy(body, pending));
@@ -953,13 +995,57 @@ internal sealed partial class AdapterSession : IAdapterChannel, ISharedEngineHos
     }
 
     /// <summary>
+    /// Answers the client once every generated document a navigation answer names is a file it can
+    /// read (D120, C69).
+    /// </summary>
+    /// <remarks>
+    /// The second result this adapter rewrites, after call hierarchy's de-duplication (D58), and it
+    /// composes with it: the duplicates go first, so a document named once per framework is fetched
+    /// once. <b>The answer is always posted.</b> A failure the component expects costs a location inside
+    /// <see cref="GeneratedDocuments"/>; anything else — a writer or path bug, a session stopping under
+    /// it, an edit nobody has made yet — is caught here and the answer goes out as Roslyn sent it, after
+    /// the id rewrite. Nothing awaits this task, so an exception that escaped it would leave the client's
+    /// request unanswered for ever: a hang, which is worse than the unreadable location it was avoiding.
+    /// </remarks>
+    private async Task MaterializeThenPostAsync(
+        GeneratedDocuments generated,
+        byte[] body,
+        LspMessageInfo info,
+        PendingRequest pending)
+    {
+        var outbound = LspMessageScanner.RewriteId(body, info, pending.OriginalIdToken!);
+
+        try
+        {
+            if (CallHierarchyDeduplicator.Applies(pending.Method))
+            {
+                outbound = DeduplicateCallHierarchy(body, pending);
+            }
+
+            using var document = JsonDocument.Parse(outbound);
+
+            if (document.RootElement.TryGetProperty("result", out var result)
+                && await generated.MaterializeAsync(result, ((IAdapterChannel) this).AskAsync).ConfigureAwait(false) is { } rewritten)
+            {
+                outbound = JsonRpcErrors.RawResult(pending.OriginalIdToken!, rewritten);
+            }
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            Log.MaterializationFailed(_logger, pending.Method, exception);
+        }
+
+        _client.Post(outbound);
+    }
+
+    /// <summary>
     /// Rewrites a call-hierarchy answer without its per-target-framework duplicates (C24).
     /// </summary>
     /// <remarks>
-    /// The only place the adapter rewrites a <em>result</em> rather than an id, and it is worth the
-    /// exception. A multi-targeted project reports every call once per framework, which an agent
-    /// reads as several distinct call sites: it reports the wrong number of callers, and a walk down
-    /// the tree does every branch twice. Reserialisation is confined to the array itself — each
+    /// One of the two places the adapter rewrites a <em>result</em> rather than an id (D120 is the
+    /// other), and it is worth the exception. A multi-targeted project reports every call once per
+    /// framework, which an agent reads as several distinct call sites: it reports the wrong number of
+    /// callers, and a walk down the tree does every branch twice. Reserialisation is confined to the array itself — each
     /// surviving entry is copied verbatim, opaque <c>data</c> and all — and an answer with nothing to
     /// remove keeps its original bytes.
     /// </remarks>
@@ -1266,6 +1352,12 @@ internal sealed partial class AdapterSession : IAdapterChannel, ISharedEngineHos
         {
             replaced = _hostBackendProcessId is { } previous && previous != processId;
             _hostBackendProcessId = processId;
+        }
+
+        if (replaced)
+        {
+            // D120: a new Roslyn behind the host minted new document ids (C69).
+            _generated?.Forget();
         }
 
         if (replaced && _gate.IsOpen)
@@ -2039,6 +2131,18 @@ internal sealed partial class AdapterSession : IAdapterChannel, ISharedEngineHos
             Message = "De-duplicated the {Method} answer, which carried {Count} entries before the " +
                       "per-target-framework copies were removed (C24).")]
         internal static partial void Deduplicated(ILogger logger, string method, int count);
+
+        [LoggerMessage(
+            EventId = 135,
+            Level = LogLevel.Debug,
+            Message = "Kept a {Method} for a materialised generated document away from Roslyn, which owns that text (D120).")]
+        internal static partial void GeneratedDocumentNotification(ILogger logger, string method);
+
+        [LoggerMessage(
+            EventId = 136,
+            Level = LogLevel.Warning,
+            Message = "Materialising the generated documents a {Method} answer names failed; the answer was forwarded as Roslyn sent it (D120).")]
+        internal static partial void MaterializationFailed(ILogger logger, string method, Exception exception);
 
         [LoggerMessage(
             EventId = 122,

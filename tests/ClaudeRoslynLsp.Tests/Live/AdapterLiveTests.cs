@@ -87,6 +87,7 @@ public class AdapterLiveTests
         _output.WriteLine($"roslyn pid                      {session.RoslynProcessId?.ToString(CultureInfo.InvariantCulture) ?? "(unknown)"}");
 
         await NavigationPhaseAsync(session);
+        await GeneratedCodePhaseAsync(session);
         await DiagnosticsPhaseAsync(session);
         await WatcherPhaseAsync(session);
         await RecoveryPhaseAsync(session);
@@ -174,6 +175,57 @@ public class AdapterLiveTests
 
         Assert.That(hover.ValueKind, Is.EqualTo(JsonValueKind.Object));
         Assert.That(hover.TryGetProperty("contents", out _), Is.True, "hover carried no contents");
+    }
+
+    /// <summary>
+    /// D120 against the real server: navigation into a <c>[GeneratedRegex]</c> partial answers a file
+    /// the client can read, holding the generated member, and a request on that file is answered about
+    /// the generated document rather than about a misc file (C69, C28).
+    /// </summary>
+    private async Task GeneratedCodePhaseAsync(LiveAdapterSession session)
+    {
+        var patterns = session.Uri("Hello.App", "Patterns.cs");
+        await session.OpenAsync(patterns, Cancellation);
+
+        var digits = session.Locate(patterns, "public static partial Regex Digits();", "Digits");
+
+        var materialized = Stopwatch.StartNew();
+        var implementations = await session.RequestAsync(
+            "textDocument/implementation", Position(patterns, digits), AnswerBudget, Cancellation);
+        materialized.Stop();
+
+        _output.WriteLine($"implementation into generated   {materialized.Elapsed.TotalSeconds:F2} s");
+
+        var uris = implementations.EnumerateArray().Select(x => new Uri(x.GetProperty("uri").GetString()!)).ToArray();
+
+        Assert.That(uris, Is.Not.Empty, "implementation of a [GeneratedRegex] method answered nothing");
+        Assert.That(uris.Select(x => x.Scheme), Has.All.EqualTo(Uri.UriSchemeFile), "the client was handed a URI it cannot open");
+
+        var root = _fixture.Paths!.GeneratedDocumentsDirectory + Path.DirectorySeparatorChar;
+        var generated = implementations.EnumerateArray()
+            .Single(x => new Uri(x.GetProperty("uri").GetString()!).LocalPath.StartsWith(root, StringComparison.OrdinalIgnoreCase));
+
+        var fileUri = generated.GetProperty("uri").GetString()!;
+        var start = generated.GetProperty("range").GetProperty("start");
+        var lines = (await File.ReadAllTextAsync(new Uri(fileUri).LocalPath, Cancellation)).ReplaceLineEndings("\n").Split('\n');
+        var line = lines[start.GetProperty("line").GetInt32()];
+
+        // The range points into the file's own text, at the generated member's name — which is what
+        // "positions stay as they are, because the text is identical" means.
+        Assert.That(line, Contains.Substring("Regex Digits()").Using(StringComparison.Ordinal));
+        Assert.That(line[start.GetProperty("character").GetInt32()..], Does.StartWith("Digits").Using(StringComparison.Ordinal));
+
+        // The way back, the way Claude Code does it: open the file, then ask about a position in it.
+        await session.OpenAsync(fileUri, Cancellation);
+        var member = session.Locate(fileUri, "Regex Digits()", "Digits");
+
+        var hover = await session.RequestAsync(
+            "textDocument/hover", Position(fileUri, (member.Line, member.Character + 1)), AnswerBudget, Cancellation);
+
+        Assert.That(hover.ValueKind, Is.EqualTo(JsonValueKind.Object), "hover on the generated file answered nothing");
+        Assert.That(
+            hover.GetProperty("contents").GetProperty("value").GetString(),
+            Contains.Substring("Patterns.Digits()").Using(StringComparison.Ordinal));
     }
 
     /// <summary>

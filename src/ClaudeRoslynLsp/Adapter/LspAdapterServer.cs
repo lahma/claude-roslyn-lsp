@@ -83,7 +83,8 @@ internal static partial class LspAdapterServer
         // acquisition that downloads 70 MB has to be able to say so, and the only channel a client
         // renders is window/logMessage.
         var messages = new PendingClientMessages();
-        var factory = SelectFactory(smoke, options, logger, messages.Send, workspace, out var launched);
+        var paths = AdapterPaths.Resolve(options);
+        var factory = SelectFactory(smoke, options, paths, logger, messages.Send, workspace, out var launched);
 
         Log.Starting(logger, ServerVersion.Name, ServerVersion.Value, factory.Description);
 
@@ -99,7 +100,10 @@ internal static partial class LspAdapterServer
             // D101: only a Roslyn this process launched is asked to compact. The scripted backends
             // name a process id that is not theirs, and forcing a collection in whatever process
             // happens to have it would be a side effect on somebody else's program.
-            compactor: launched ? new DiagnosticsIpcCompactor(logger) : null);
+            compactor: launched ? new DiagnosticsIpcCompactor(logger) : null,
+            // D120: under the home, whichever backend this is, so a scripted one that names a generated
+            // document is materialised exactly as a real one would be.
+            generatedDocuments: new GeneratedDocuments(paths.GeneratedDocumentsDirectory, TimeProvider.System, logger));
 
         // The seam runs both ways by construction: the session takes the factory, and the factory
         // needs something to host with. Claimed here, before anything can connect (D92).
@@ -173,6 +177,7 @@ internal static partial class LspAdapterServer
     /// <summary>Picks the backend this run talks to.</summary>
     /// <param name="smoke">Whether <c>--smoke</c> was passed.</param>
     /// <param name="options">The environment configuration.</param>
+    /// <param name="paths">Where the adapter keeps its state (D27).</param>
     /// <param name="logger">The stderr log.</param>
     /// <param name="tellClient">Sends a message to the client, once there is a session to send it through.</param>
     /// <param name="workspace">What is being opened, for the shared engine's session key (D85).</param>
@@ -180,6 +185,7 @@ internal static partial class LspAdapterServer
     private static IRoslynConnectionFactory SelectFactory(
         bool smoke,
         ClaudeRoslynLspOptions options,
+        AdapterPaths paths,
         ILogger logger,
         Action<int, string> tellClient,
         Lazy<WorkspaceSelection> workspace,
@@ -202,7 +208,6 @@ internal static partial class LspAdapterServer
 
         launched = true;
 
-        var paths = AdapterPaths.Resolve(options);
         var launcher = new LaunchedRoslynFactory(options, paths, logger, tellClient);
 
         // Deliberately not wrapped around either fake. A scripted backend is per process by

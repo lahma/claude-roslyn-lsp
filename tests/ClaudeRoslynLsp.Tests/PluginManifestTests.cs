@@ -78,6 +78,9 @@ public class PluginManifestTests
 
     private const string Prefix = ClaudeRoslynLspOptions.PluginOptionPrefix;
 
+    /// <summary>The skill switch (D117), by its plain name: the one place this file spells it.</summary>
+    private const string SkillSwitch = "CLAUDE_ROSLYN_LSP_SKILLS";
+
     /// <summary>
     /// The settings the manifest fixes instead of prompting for — by server section, then by plain
     /// variable name, with the value — which are the one exception to "every prefixed entry is a
@@ -102,7 +105,7 @@ public class PluginManifestTests
 
         // D117: the plugin installs the skill as a plugin skill (its "skills" path), so the MCP server
         // must not also serve it over the Skills extension, or a client that loads both lists it twice.
-        ["mcpServers"] = new(StringComparer.Ordinal) { ["CLAUDE_ROSLYN_LSP_SKILLS"] = "off" },
+        ["mcpServers"] = new(StringComparer.Ordinal) { [SkillSwitch] = "off" },
     };
 
     /// <summary>
@@ -252,7 +255,7 @@ public class PluginManifestTests
 
         var mcp = EnvironmentPairs(Server(plugin, "mcpServers")).ToDictionary(pair => pair.Name, pair => pair.Value, StringComparer.Ordinal);
         var options = ClaudeRoslynLspOptions.FromEnvironment(name =>
-            mcp.TryGetValue(name, out var value) ? value : name == "CLAUDE_ROSLYN_LSP_SKILLS" ? "on" : null);
+            mcp.TryGetValue(name, out var value) ? value : name == SkillSwitch ? "on" : null);
 
         Assert.That(options.ServeSkills, Is.False, "The plugin's MCP server must not serve the skill it already installs.");
     }

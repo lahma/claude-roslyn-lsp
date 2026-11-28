@@ -373,7 +373,7 @@ partial class Build : FalloutBuild,
         Handshake(server, BackendStartLogged, ExpectedToolNames, arguments: "mcp --smoke", backendStarts: true);
         Discover(
             server,
-            new Dictionary<string, string>(BackendStartLogged) { ["CLAUDE_PLUGIN_OPTION_CLAUDE_ROSLYN_LSP_SKILLS"] = "off" },
+            new Dictionary<string, string>(BackendStartLogged) { [PluginSkillSwitch] = "off" },
             ExpectedToolNames,
             arguments: "mcp --smoke",
             skillServed: false,
@@ -1264,7 +1264,7 @@ partial class Build : FalloutBuild,
     static readonly Dictionary<string, string> BackendStartLogged = new()
     {
         ["CLAUDE_ROSLYN_LSP_LOG_LEVEL"] = "Information",
-        ["CLAUDE_PLUGIN_OPTION_CLAUDE_ROSLYN_LSP_LOG_LEVEL"] = "Information",
+        [PluginOptionPrefix + "CLAUDE_ROSLYN_LSP_LOG_LEVEL"] = "Information",
     };
 
     /// <summary>Asserts the <c>resultType</c> every 2026-07-28 result carries.</summary>
@@ -1306,11 +1306,16 @@ partial class Build : FalloutBuild,
     /// of every MCP exchange's environment unless the leg sets it, so the default leg tests what a
     /// user who sets nothing gets, not what this machine happens to say.
     /// </summary>
-    static readonly string[] SkillSwitchVariables =
-    [
-        "CLAUDE_ROSLYN_LSP_SKILLS",
-        "CLAUDE_PLUGIN_OPTION_CLAUDE_ROSLYN_LSP_SKILLS",
-    ];
+    static readonly string[] SkillSwitchVariables = [SkillSwitch, PluginSkillSwitch];
+
+    /// <summary>The skill switch (D117): the one place this file spells it.</summary>
+    const string SkillSwitch = "CLAUDE_ROSLYN_LSP_SKILLS";
+
+    /// <summary>The name the Claude Code plugin writes the switch under, which is read first.</summary>
+    const string PluginSkillSwitch = PluginOptionPrefix + SkillSwitch;
+
+    /// <summary>The prefix of a value the Claude Code plugin launcher hands the server.</summary>
+    const string PluginOptionPrefix = "CLAUDE_PLUGIN_OPTION_";
 
     const int InitializeId = 1;
     const int ToolsListId = 2;

@@ -554,20 +554,32 @@ public class ToolResultSizeTests
         Assert.That(status.Note, Contains.Substring("Cut to 1 of 1 load errors, its text cut to").Using(StringComparison.Ordinal));
     }
 
-    /// <summary>A text is cut between characters, never inside a surrogate pair.</summary>
+    /// <summary>
+    /// A text is cut between characters, never inside a surrogate pair. Whether the longest prefix
+    /// that fits would end inside one depends on how much room is left, modulo what a pair costs once
+    /// escaped, so the cut is made against two dozen budgets in a row: every remainder comes up.
+    /// </summary>
     [Test]
     public void ACutNeverSplitsASurrogatePair()
     {
         IReadOnlyList<SymbolMatch> items = [Match(0) with { Signature = string.Concat(Enumerable.Repeat("😀", 30_000)) }];
         var result = new SymbolResolveResult(ToolStatus.Ok, "Run0", 1, items);
 
-        var bounded = ResultBudget.Fit(result, result.Matches, Signature, (cut, kept) => cut with { Matches = kept.Items });
+        for (var budget = 30_000; budget < 30_024; budget++)
+        {
+            var bounded = ResultBudget.Fit(
+                result,
+                result.Matches,
+                Signature,
+                (cut, kept) => cut with { Matches = kept.Items },
+                budget);
 
-        var signature = bounded.Matches![0].Signature!;
-        Assert.That(signature, Does.EndWith("…").Using(StringComparison.Ordinal));
-        Assert.That(signature.Length % 2, Is.EqualTo(1), "an even number of UTF-16 units of pairs, then the ellipsis");
-        Assert.That(char.IsHighSurrogate(signature[^2]), Is.False);
-        Assert.That(ResultBudget.Measure(bounded), Is.LessThanOrEqualTo(ResultBudget.MaxCharacters));
+            var signature = bounded.Matches![0].Signature!;
+            Assert.That(signature, Does.EndWith("…").Using(StringComparison.Ordinal), $"budget {budget}");
+            Assert.That(signature.Length % 2, Is.EqualTo(1), $"budget {budget}: whole pairs, then the ellipsis");
+            Assert.That(char.IsHighSurrogate(signature[^2]), Is.False, $"budget {budget}");
+            Assert.That(ResultBudget.Measure(bounded), Is.LessThanOrEqualTo(budget), $"budget {budget}");
+        }
     }
 
     /// <summary>

@@ -37,6 +37,24 @@ internal sealed class SymbolTools
     /// <summary>How much of a reference's source line is reported (D116).</summary>
     private const int MaximumLineText = 500;
 
+    /// <summary>What is cut of a match that alone is over the result budget: its hover signature (D116).</summary>
+    private static readonly ItemText<SymbolMatch> MatchSignature =
+        new("signature", match => match.Signature, (match, text) => match with { Signature = text });
+
+    /// <summary>What is cut of a member that alone is over the result budget: its detail, or its name when it has none.</summary>
+    private static readonly ItemText<TypeMember> MemberSignature = new(
+        "signature",
+        member => member.Detail ?? member.Name,
+        (member, text) => member.Detail is null ? member with { Name = text } : member with { Detail = text });
+
+    /// <summary>What is cut of a reference that alone is over the result budget: its source line.</summary>
+    private static readonly ItemText<ReferenceMatch> ReferenceLine =
+        new("lineText", reference => reference.LineText, (reference, text) => reference with { LineText = text });
+
+    /// <summary>What is cut of a file summary that alone is over its share of the budget: its path.</summary>
+    private static readonly ItemText<ReferenceFileSummary> SummaryPath =
+        new("path", summary => summary.Path, (summary, text) => summary with { Path = text });
+
     private SymbolTools()
     {
     }
@@ -63,7 +81,7 @@ internal sealed class SymbolTools
         + "have (src/Core/Calculator.cs:7:15). Ambiguous names return every candidate rather than guessing.")]
     public static async Task<SymbolResolveResult> ResolveSymbolAsync(
         RoslynToolContext context,
-        [Description("A name (IScheduler.Start) or a 1-based path:line:col.")]
+        [Description(ParameterDescriptions.Symbol)]
         string symbol,
         [Description("Only return symbols of this kind: class, interface, struct, enum, method, property, field, event, constructor, namespace.")]
         string? kind = null,
@@ -111,14 +129,15 @@ internal sealed class SymbolTools
 
             // D116: a match with its container and hover signature is about 300 characters, and
             // maxResults allows 500 of them.
-            return ResultBudget.Fit(result, result.Matches, (cut, kept) => cut with
+            return ResultBudget.Fit(result, result.Matches, MatchSignature, (cut, kept) => cut with
             {
-                Matches = kept,
+                Matches = kept.Items,
                 HasMore = true,
                 Note = ResultBudget.Note(
                     cut.Note,
                     string.Create(CultureInfo.InvariantCulture, $"Cut to {kept.Count} of {cut.TotalCount} matches"),
-                    "qualify the name (IScheduler.Start) or pass kind to narrow it"),
+                    "qualify the name (IScheduler.Start) or pass kind to narrow it",
+                    kept.Shortened),
             });
         }).ConfigureAwait(false);
     }
@@ -199,9 +218,9 @@ internal sealed class SymbolTools
 
             // D116: getTypeMembers takes no offset, and its members come in declaration order, so the
             // note says where the ones that were cut begin.
-            return ResultBudget.Fit(result, result.Members, (cut, kept) => cut with
+            return ResultBudget.Fit(result, result.Members, MemberSignature, (cut, kept) => cut with
             {
-                Members = kept,
+                Members = kept.Items,
                 HasMore = true,
                 Note = ResultBudget.Note(
                     cut.Note,
@@ -209,8 +228,9 @@ internal sealed class SymbolTools
                     kept.Count > 0
                         ? string.Create(
                             CultureInfo.InvariantCulture,
-                            $"the rest are declared after line {kept[^1].Line} of {resolved.Match.Path}")
-                        : $"they are declared in {resolved.Match.Path}"),
+                            $"the rest are declared after line {kept.Items[^1].Line} of {resolved.Match.Path}")
+                        : $"they are declared in {resolved.Match.Path}",
+                    kept.Shortened),
             });
         }).ConfigureAwait(false);
     }
@@ -237,7 +257,7 @@ internal sealed class SymbolTools
         + "project, and paged — read byFile first to decide whether you need every page.")]
     public static async Task<ReferencesResult> FindReferencesAsync(
         RoslynToolContext context,
-        [Description("A name (IScheduler.Start) or a 1-based path:line:col.")]
+        [Description(ParameterDescriptions.Symbol)]
         string symbol,
         [Description("Include the declaration itself in the results. Default true.")]
         bool includeDeclaration = true,
@@ -368,30 +388,32 @@ internal sealed class SymbolTools
     {
         if (result.ByFile is { Count: > 0 } byFile && ResultBudget.Measure(result) > ResultBudget.MaxCharacters)
         {
-            var files = ResultBudget.CountThatFits(byFile, ResultBudget.MaxCharacters / 2);
+            var files = ResultBudget.Take(byFile, ResultBudget.MaxCharacters / 2, SummaryPath);
 
-            if (files < byFile.Count)
+            if (files.Count < byFile.Count || files.Shortened is not null)
             {
                 result = result with
                 {
-                    ByFile = [.. byFile.Take(files)],
+                    ByFile = files.Items,
                     Note = ResultBudget.Note(
                         result.Note,
                         string.Create(
                             CultureInfo.InvariantCulture,
-                            $"byFile lists {files} of the {byFile.Count} files, those with the most references,")),
+                            $"byFile lists {files.Count} of the {byFile.Count} files, those with the most references"),
+                        shortened: files.Shortened),
                 };
             }
         }
 
-        return ResultBudget.Fit(result, result.References, (cut, kept) => cut with
+        return ResultBudget.Fit(result, result.References, ReferenceLine, (cut, kept) => cut with
         {
-            References = kept,
+            References = kept.Items,
             HasMore = true,
             Note = ResultBudget.Note(
                 cut.Note,
                 string.Create(CultureInfo.InvariantCulture, $"This page was cut to {kept.Count} references"),
-                string.Create(CultureInfo.InvariantCulture, $"call again with offset: {skip + kept.Count} for the next page")),
+                string.Create(CultureInfo.InvariantCulture, $"call again with offset: {skip + kept.Count} for the next page"),
+                kept.Shortened),
         });
     }
 

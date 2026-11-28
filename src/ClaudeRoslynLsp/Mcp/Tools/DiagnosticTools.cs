@@ -17,6 +17,10 @@ internal sealed class DiagnosticTools
     /// <summary>How many diagnostics one call reports by default.</summary>
     private const int DefaultMaxResults = 100;
 
+    /// <summary>What is cut of a diagnostic that alone is over the result budget: its message (D116).</summary>
+    private static readonly ItemText<DiagnosticEntry> DiagnosticMessage =
+        new("message", entry => entry.Message, (entry, text) => entry with { Message = text });
+
     private DiagnosticTools()
     {
     }
@@ -50,11 +54,11 @@ internal sealed class DiagnosticTools
         + "project scope after an edit and keep solution scope for when you actually need the whole picture.")]
     public static async Task<DiagnosticsResult> GetDiagnosticsAsync(
         RoslynToolContext context,
-        [Description("How much to look at: file (default, needs path), project (needs project, or path to infer it), or solution.")]
+        [Description("How much to look at: " + ParameterDescriptions.Scope)]
         string? scope = null,
-        [Description("The workspace-relative file (src/A.cs). Required for scope: file.")]
+        [Description(ParameterDescriptions.ScopedFile)]
         string? path = null,
-        [Description("The project to check, by name (Quartz.Core) or by workspace-relative .csproj path. Required for scope: project unless path is given.")]
+        [Description(ParameterDescriptions.ScopedProject)]
         string? project = null,
         [Description("The lowest severity to report: error, warning (default), information or hint.")]
         string? minSeverity = null,
@@ -134,14 +138,15 @@ internal sealed class DiagnosticTools
 
             // D116: a diagnostic is about 300 characters and an analyzer message can be several times
             // that, so the cap alone does not bound the result. The design-time caveat stays first.
-            return ResultBudget.Fit(result, result.Diagnostics, (cut, kept) => cut with
+            return ResultBudget.Fit(result, result.Diagnostics, DiagnosticMessage, (cut, kept) => cut with
             {
-                Diagnostics = kept,
+                Diagnostics = kept.Items,
                 HasMore = true,
                 Note = ResultBudget.Note(
                     cut.Note,
                     string.Create(CultureInfo.InvariantCulture, $"Cut to {kept.Count} of {cut.TotalCount} diagnostics"),
-                    "narrow it with ids, minSeverity or a smaller scope"),
+                    "narrow it with ids, minSeverity or a smaller scope",
+                    kept.Shortened),
             });
         }).ConfigureAwait(false);
     }

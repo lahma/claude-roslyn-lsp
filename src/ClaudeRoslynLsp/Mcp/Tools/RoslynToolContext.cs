@@ -26,6 +26,10 @@ namespace ClaudeRoslynLsp.Mcp.Tools;
 /// </remarks>
 internal sealed class RoslynToolContext
 {
+    /// <summary>What is cut of a file row that alone is over the result budget: its path (D116).</summary>
+    private static readonly ItemText<EditedFile> EditedFilePath =
+        new("path", file => file.Path, (file, text) => file with { Path = text });
+
     /// <summary>Creates the context.</summary>
     /// <param name="engine">The Roslyn session.</param>
     /// <param name="options">The process's configuration.</param>
@@ -208,13 +212,14 @@ internal sealed class RoslynToolContext
     /// </remarks>
     /// <param name="result">The answer, with every file listed.</param>
     private static EditResult Bound(EditResult result) =>
-        ResultBudget.Fit(result, result.Files, (cut, kept) => cut with
+        ResultBudget.Fit(result, result.Files, EditedFilePath, (cut, kept) => cut with
         {
-            Files = kept,
+            Files = kept.Items,
             Note = ResultBudget.Note(
                 cut.Note,
-                string.Create(CultureInfo.InvariantCulture, $"files lists {kept.Count} of the {cut.FilesChanged} files changed,"),
-                "filesChanged counts them all"),
+                string.Create(CultureInfo.InvariantCulture, $"files lists {kept.Count} of the {cut.FilesChanged} files changed"),
+                "filesChanged counts them all",
+                kept.Shortened),
         });
 
     /// <summary>

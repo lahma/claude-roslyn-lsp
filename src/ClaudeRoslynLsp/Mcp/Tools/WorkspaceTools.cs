@@ -18,6 +18,13 @@ namespace ClaudeRoslynLsp.Mcp.Tools;
 [McpServerToolType]
 internal sealed class WorkspaceTools
 {
+    /// <summary>What is cut of a load error that alone is over its share of the budget: its text (D116).</summary>
+    private static readonly ItemText<string> LoadErrorText = new("text", error => error, (_, text) => text);
+
+    /// <summary>What is cut of a project that alone is over the result budget: its path.</summary>
+    private static readonly ItemText<ProjectSummary> ProjectPath =
+        new("path", project => project.Path, (project, text) => project with { Path = text });
+
     private WorkspaceTools()
     {
     }
@@ -101,29 +108,31 @@ internal sealed class WorkspaceTools
     {
         if (result.LoadErrors is { Count: > 0 } errors && ResultBudget.Measure(result) > ResultBudget.MaxCharacters)
         {
-            var kept = ResultBudget.CountThatFits(errors, ResultBudget.MaxCharacters / 2);
+            var kept = ResultBudget.Take(errors, ResultBudget.MaxCharacters / 2, LoadErrorText);
 
-            if (kept < errors.Count)
+            if (kept.Count < errors.Count || kept.Shortened is not null)
             {
                 result = result with
                 {
-                    LoadErrors = [.. errors.Take(kept)],
+                    LoadErrors = kept.Items,
                     Note = ResultBudget.Note(
                         result.Note,
-                        string.Create(CultureInfo.InvariantCulture, $"Cut to {kept} of {errors.Count} load errors")),
+                        string.Create(CultureInfo.InvariantCulture, $"Cut to {kept.Count} of {errors.Count} load errors"),
+                        shortened: kept.Shortened),
                 };
             }
         }
 
         var projects = result.Projects?.Count ?? 0;
 
-        return ResultBudget.Fit(result, result.Projects, (cut, kept) => cut with
+        return ResultBudget.Fit(result, result.Projects, ProjectPath, (cut, kept) => cut with
         {
-            Projects = kept,
+            Projects = kept.Items,
             Note = ResultBudget.Note(
                 cut.Note,
                 string.Create(CultureInfo.InvariantCulture, $"Cut to {kept.Count} of {projects} projects"),
-                "projectsTotal counts them all"),
+                "projectsTotal counts them all",
+                kept.Shortened),
         });
     }
 }

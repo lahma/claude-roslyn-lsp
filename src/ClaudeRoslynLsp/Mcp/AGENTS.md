@@ -153,7 +153,7 @@ prefix of the list that fits, measured with the note the cut adds, so a count of
 item cannot drift from what is sent. 40,000 is a fifth below the limit, for a client that renders the
 structured content and spells a string differently, and for token-dense text: it stays under 25,000
 tokens down to 1.6 characters a token. A cut sets `hasMore` where the result has it and appends one
-sentence to the note — *Cut to k of n … to fit a client's limit on the size of one tool result;* and
+sentence to the note — *Cut to k of n …, to fit a client's limit on the size of one tool result;* and
 how to get the rest: `offset` for `findReferences`, a qualified name or `kind` for `resolveSymbol`,
 where the rest are declared for `getTypeMembers`, `ids`, `minSeverity` or a smaller scope for
 `getDiagnostics`, `kind` for `getCodeActions`. Two lists that cannot be paged are bounded on their
@@ -163,8 +163,16 @@ are why other answers are missing things. A reference's `lineText` is cut at 500
 same reason. The edit tools' file list is cut the same way, after D62's fixed sentence, and
 `Edits/UnifiedDiff` is budgeted in characters (16,000) as well as lines, with no hunk exempt — a
 file's first hunk used to be printed whole, so a file reformatted top to bottom put every line in
-the answer. The limit is not raised with `_meta["anthropic/maxResultSizeChars"]`: a bigger result is
-a bigger bill for the context it lands in. In the same spirit `getTypeMembers` leaves a member's
+the answer. **A list never comes back empty for want of room**: when its first item alone is over,
+the item is kept with one text cut to fit — a diagnostic's message, a match's or a member's
+signature, an action's title, a load error, a path — and the note says so (*its message cut to
+39,512 of 120,000 characters*), because an empty list tells a model there was nothing there. That is
+why `Fit` takes the item text to cut as a parameter rather than an option. The cut is found by
+bisection over measured candidates, since an escaped character takes up to six in the text, and it
+never splits a surrogate pair; the one case it declines is a result whose other members already fill
+the budget, where cutting the item would lose it for nothing. The limit is not raised with
+`_meta["anthropic/maxResultSizeChars"]`: a bigger result is a bigger bill for the context it lands
+in, and that key (at most 500,000) is for a tool that is over by design, which none of these is. In the same spirit `getTypeMembers` leaves a member's
 `detail` out when it repeats the name, which for Roslyn is every member: `detail` is optional in its
 output schema now, with its type unchanged, so a client that validates structured content does not
 refuse the shorter form.
@@ -246,7 +254,7 @@ caller never sees.
 | Surface | Paid by | What belongs there |
 |---|---|---|
 | `Mcp/ServerInstructions.cs` | **every session** that attaches the MCP server, whether or not any C# work happens | Only what a caller needs *before* the first call and cannot learn from a schema: what the server is, what it costs to start, and the conventions that span all ten tools. Roughly ten lines, and it has to stay that way. |
-| A tool's `[Description]`, and each parameter's | the client, per tool, when it renders or calls one — `tools/list` is sent to every session, and `ToolSchemaTests` holds it under a ceiling | Everything true of *that* tool: what its arguments mean, what its defaults are, what it returns. A parameter's description is the short form of a convention the instructions state for every tool (*A name (IScheduler.Start) or a 1-based path:line:col.*), short but still standing alone, because some clients drop the instructions. |
+| A tool's `[Description]`, and each parameter's | the client, per tool, when it renders or calls one — `tools/list` is sent to every session, and `ToolSchemaTests` holds it under a ceiling | Everything true of *that* tool: what its arguments mean, what its defaults are, what it returns. A parameter's description is the short form of a convention the instructions state for every tool (*A name (IScheduler.Start) or a 1-based path:line:col.*), short but still standing alone, because some clients drop the instructions; one two tools share is a constant in `Mcp/Tools/ParameterDescriptions.cs`, written once, and `ToolSchemaTests` fails on a copy. |
 | `SKILL.md` body | only a session that actually starts C# work — the frontmatter description is the only always-loaded part | The order the calls go in, and what to reach for *instead of* what. |
 
 **D70 — the skill holds order and substitution, because a schema structurally cannot.** Every schema

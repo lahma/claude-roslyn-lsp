@@ -40,6 +40,10 @@ public class ToolResultSizeTests
     /// </summary>
     private const string Awkward = "Task<IReadOnlyList<int>> + a & b — 'single' and \"double\" …";
 
+    /// <summary>The text the helper tests cut: a match's hover signature, as resolveSymbol names it.</summary>
+    private static readonly ItemText<SymbolMatch> Signature =
+        new("signature", match => match.Signature, (match, text) => match with { Signature = text });
+
     private static CancellationToken Cancellation => TestContext.CurrentContext.CancellationToken;
 
     // ------------------------------------------------------------------ D115, over the protocol
@@ -206,7 +210,7 @@ public class ToolResultSizeTests
         Assert.That(result.Note, Does.StartWith(DiagnosticQuery.DesignTimeNote).Using(StringComparison.Ordinal));
         Assert.That(
             result.Note,
-            Contains.Substring($"Cut to {result.Diagnostics!.Count} of 1000 diagnostics to fit").Using(StringComparison.Ordinal));
+            Contains.Substring($"Cut to {result.Diagnostics!.Count} of 1000 diagnostics, to fit").Using(StringComparison.Ordinal));
         Assert.That(result.Note, Contains.Substring("ids").Using(StringComparison.Ordinal));
     }
 
@@ -238,7 +242,7 @@ public class ToolResultSizeTests
         Assert.That(result.HasMore, Is.True);
         Assert.That(
             result.Note,
-            Contains.Substring($"Cut to {result.Matches!.Count} of 500 matches to fit").Using(StringComparison.Ordinal));
+            Contains.Substring($"Cut to {result.Matches!.Count} of 500 matches, to fit").Using(StringComparison.Ordinal));
     }
 
     /// <summary>
@@ -299,7 +303,7 @@ public class ToolResultSizeTests
         Assert.That(result.Actions!, Has.Count.InRange(1, 599));
         Assert.That(
             result.Note,
-            Contains.Substring($"Cut to {result.Actions!.Count} of 600 actions to fit").Using(StringComparison.Ordinal));
+            Contains.Substring($"Cut to {result.Actions!.Count} of 600 actions, to fit").Using(StringComparison.Ordinal));
         Assert.That(result.Note, Contains.Substring("kind").Using(StringComparison.Ordinal));
     }
 
@@ -426,6 +430,162 @@ public class ToolResultSizeTests
         Assert.That(result.StructuredContent!.Value.GetProperty("hasMore").GetBoolean(), Is.True);
     }
 
+    // ------------------------------------------------------------------ D116, never empty for want of room
+
+    /// <summary>
+    /// One analyzer message longer than the whole budget used to leave an empty list, which reads as
+    /// "nothing is wrong". The diagnostic is kept, its message cut, and the note says by how much.
+    /// </summary>
+    [Test]
+    public async Task ADiagnosticLongerThanTheBudgetIsKeptWithItsMessageCut()
+    {
+        using var workspace = TempWorkspace.Create("size-one-diagnostic");
+        var file = workspace.File_("a.cs", "class A;\n");
+        var (context, engine) = ToolTestHost.CreateContext(workspace);
+
+        var message = "Source generator 'Quartz.Generators' produced: " + string.Concat(Enumerable.Repeat("x <T> & 'y' ", 10_000));
+
+        engine.DocumentDiagnostics[WorkspacePathGuard.ToUri(file)] = new DocumentDiagnosticReport
+        {
+            Items =
+            [
+                Diagnostic("CS8785", severity: 1, message, line: 0),
+                .. Enumerable.Range(1, 10).Select(index => Diagnostic("CS0168", severity: 2, "The variable 'x' is declared but never used", index)),
+            ],
+        };
+
+        var result = await DiagnosticTools.GetDiagnosticsAsync(context, "file", "a.cs", cancellationToken: Cancellation);
+
+        AssertWithinBudget(result);
+        Assert.That(result.TotalCount, Is.EqualTo(11));
+        Assert.That(result.Diagnostics!, Has.Count.EqualTo(1));
+
+        var kept = result.Diagnostics![0];
+        Assert.That(kept.Id, Is.EqualTo("CS8785"));
+        Assert.That(kept.Message.Length, Is.InRange(ResultBudget.MaxCharacters / 2, message.Length - 1));
+        Assert.That(message, Does.StartWith(kept.Message[..^1]).Using(StringComparison.Ordinal));
+        Assert.That(kept.Message, Does.EndWith("…").Using(StringComparison.Ordinal));
+        Assert.That(
+            result.Note,
+            Contains.Substring(
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"Cut to 1 of 11 diagnostics, its message cut to {kept.Message.Length - 1:N0} of {message.Length:N0} characters, to fit"))
+                .Using(StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// A reference's source line stops at 500 characters, so that one long generated line cannot
+    /// crowd a page down to a single reference.
+    /// </summary>
+    [Test]
+    public async Task AReferencesSourceLineStopsAtFiveHundredCharacters()
+    {
+        using var workspace = TempWorkspace.Create("size-line-text");
+        var file = workspace.File_("Core/Generated.cs", "static readonly int[] Table = [" + string.Join(", ", Enumerable.Range(0, 5_000)) + "];\n");
+        var (context, engine) = ToolTestHost.CreateContext(workspace);
+
+        engine.Symbols.Add(Symbol("Table", 8, file, line: 0, character: 22));
+        engine.References.Add(Location(file, 0, 22));
+
+        var result = await SymbolTools.FindReferencesAsync(context, "Table", cancellationToken: Cancellation);
+
+        var line = result.References!.Single().LineText!;
+        Assert.That(line, Has.Length.EqualTo(501));
+        Assert.That(line, Does.StartWith("static readonly int[] Table = [0, 1, 2").Using(StringComparison.Ordinal));
+        Assert.That(line, Does.EndWith("…").Using(StringComparison.Ordinal));
+    }
+
+    /// <summary>The same rule for every list, through the one helper: each names the text that is cut.</summary>
+    [Test]
+    public async Task EveryListKeepsAnItemLongerThanTheBudget()
+    {
+        using var workspace = TempWorkspace.Create("size-one-item");
+        var file = workspace.File_("Core/Calculator.cs", "class Calculator\n{\n}\n");
+        var huge = string.Concat(Enumerable.Repeat("IReadOnlyList<KeyValuePair<string, Task<int>>> ", 2_000));
+
+        var (context, engine) = ToolTestHost.CreateContext(workspace);
+
+        // resolveSymbol: the hover signature.
+        engine.Symbols.Add(Symbol("Compute", 6, file, line: 1, character: 8));
+        engine.Hover = huge;
+
+        var resolved = await SymbolTools.ResolveSymbolAsync(context, "Compute", cancellationToken: Cancellation);
+
+        AssertWithinBudget(resolved);
+        Assert.That(resolved.Matches!, Has.Count.EqualTo(1));
+        Assert.That(resolved.Matches![0].Signature, Does.EndWith("…").Using(StringComparison.Ordinal));
+        Assert.That(resolved.Note, Contains.Substring("Cut to 1 of 1 matches, its signature cut to").Using(StringComparison.Ordinal));
+
+        // getTypeMembers: the member's signature, which Roslyn reports as its name.
+        engine.Symbols.Clear();
+        DeclareType(engine, file, [Member(huge, huge, line: 1)]);
+
+        var members = await SymbolTools.GetTypeMembersAsync(context, "Calculator", cancellationToken: Cancellation);
+
+        AssertWithinBudget(members);
+        Assert.That(members.Members!, Has.Count.EqualTo(1));
+        Assert.That(members.Members![0].Name, Does.EndWith("…").Using(StringComparison.Ordinal));
+        Assert.That(members.Note, Contains.Substring("Cut to 1 of 1 members, its signature cut to").Using(StringComparison.Ordinal));
+
+        // getCodeActions: the title.
+        engine.CodeActions.Add(new RawCodeAction
+        {
+            Title = huge,
+            Kind = "refactor",
+            Data = JsonDocument.Parse("""{"UniqueIdentifier":"Huge","CodeActionPath":["Huge"]}""").RootElement.Clone(),
+        });
+
+        var actions = await CodeActionTools.GetCodeActionsAsync(context, "Core/Calculator.cs", 1, 1, cancellationToken: Cancellation);
+
+        AssertWithinBudget(actions);
+        Assert.That(actions.Actions!, Has.Count.EqualTo(1));
+        Assert.That(actions.Actions![0].Title, Does.EndWith("…").Using(StringComparison.Ordinal));
+        Assert.That(actions.Note, Contains.Substring("Cut to 1 of 1 actions, its title cut to").Using(StringComparison.Ordinal));
+
+        // getWorkspaceStatus: a load error longer than its half of the budget.
+        engine.State = engine.State with { LoadErrors = [huge] };
+
+        var status = await WorkspaceTools.GetWorkspaceStatusAsync(context, Cancellation);
+
+        AssertWithinBudget(status);
+        Assert.That(status.LoadErrors!, Has.Count.EqualTo(1));
+        Assert.That(ResultBudget.Measure(status.LoadErrors!), Is.LessThanOrEqualTo(ResultBudget.MaxCharacters / 2));
+        Assert.That(status.Note, Contains.Substring("Cut to 1 of 1 load errors, its text cut to").Using(StringComparison.Ordinal));
+    }
+
+    /// <summary>A text is cut between characters, never inside a surrogate pair.</summary>
+    [Test]
+    public void ACutNeverSplitsASurrogatePair()
+    {
+        IReadOnlyList<SymbolMatch> items = [Match(0) with { Signature = string.Concat(Enumerable.Repeat("😀", 30_000)) }];
+        var result = new SymbolResolveResult(ToolStatus.Ok, "Run0", 1, items);
+
+        var bounded = ResultBudget.Fit(result, result.Matches, Signature, (cut, kept) => cut with { Matches = kept.Items });
+
+        var signature = bounded.Matches![0].Signature!;
+        Assert.That(signature, Does.EndWith("…").Using(StringComparison.Ordinal));
+        Assert.That(signature.Length % 2, Is.EqualTo(1), "an even number of UTF-16 units of pairs, then the ellipsis");
+        Assert.That(char.IsHighSurrogate(signature[^2]), Is.False);
+        Assert.That(ResultBudget.Measure(bounded), Is.LessThanOrEqualTo(ResultBudget.MaxCharacters));
+    }
+
+    /// <summary>
+    /// When the rest of the result fills the budget on its own, cutting the item would lose it for
+    /// nothing, so it is kept whole.
+    /// </summary>
+    [Test]
+    public void AnItemIsNotCutForNothingWhenTheRestOfTheResultIsOver()
+    {
+        IReadOnlyList<SymbolMatch> items = [Match(0) with { Signature = new string('s', 100) }, Match(1)];
+        var result = new SymbolResolveResult(ToolStatus.Ok, new string('q', ResultBudget.MaxCharacters), 2, items);
+
+        var bounded = ResultBudget.Fit(result, result.Matches, Signature, (cut, kept) => cut with { Matches = kept.Items });
+
+        Assert.That(bounded.Matches!, Has.Count.EqualTo(1));
+        Assert.That(bounded.Matches![0], Is.EqualTo(items[0]));
+    }
+
     // ------------------------------------------------------------------ the helper itself
 
     /// <summary>A result that already fits is returned as it is — the same instance, no note added.</summary>
@@ -437,7 +597,8 @@ public class ToolResultSizeTests
         var bounded = ResultBudget.Fit(
             result,
             result.Matches,
-            (cut, kept) => cut with { Matches = kept, Note = "cut" });
+            Signature,
+            (cut, kept) => cut with { Matches = kept.Items, Note = "cut" });
 
         Assert.That(bounded, Is.SameAs(result));
     }

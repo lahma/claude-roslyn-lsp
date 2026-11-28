@@ -4,6 +4,7 @@ using System.Text.Json;
 
 using ClaudeRoslynLsp.Mcp;
 using ClaudeRoslynLsp.Mcp.Models;
+using ClaudeRoslynLsp.Mcp.Tools;
 
 using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
@@ -102,6 +103,41 @@ public class ToolSchemaTests
         Assert.That(
             items.GetProperty("properties").GetProperty("detail").GetProperty("type").EnumerateArray().Select(type => type.GetString()),
             Is.EqualTo(["string", "null"]));
+    }
+
+    /// <summary>
+    /// A description two parameters share is written once, in <see cref="ParameterDescriptions"/>,
+    /// so that shortening it is one edit and the copies cannot drift apart. A constant is inlined at
+    /// compile time, so this sees text rather than references: it fails on a repeated description
+    /// that is not one of the constants, which is a copy written beside them.
+    /// </summary>
+    [Test]
+    public void EveryRepeatedParameterDescriptionIsWrittenOnce()
+    {
+        var shared = typeof(ParameterDescriptions)
+            .GetFields(BindingFlags.Static | BindingFlags.NonPublic)
+            .Where(field => field.IsLiteral)
+            .Select(field => (string)field.GetRawConstantValue()!)
+            .ToHashSet(StringComparer.Ordinal);
+
+        var repeated = ToolTestHost.Tools
+            .Where(tool => tool.ProtocolTool.InputSchema.TryGetProperty("properties", out _))
+            .SelectMany(tool => tool.ProtocolTool.InputSchema.GetProperty("properties").EnumerateObject())
+            .Select(property => property.Value.GetProperty("description").GetString()!)
+            .GroupBy(description => description, StringComparer.Ordinal)
+            .Where(group => group.Count() > 1)
+            .Select(group => group.Key)
+            .ToArray();
+
+        Assert.That(repeated, Is.Not.Empty, "the tools share descriptions; finding none means the scan is broken");
+
+        foreach (var description in repeated)
+        {
+            Assert.That(
+                shared,
+                Does.Contain(description),
+                $"\"{description}\" is written more than once; make it a ParameterDescriptions constant.");
+        }
     }
 
     /// <summary>

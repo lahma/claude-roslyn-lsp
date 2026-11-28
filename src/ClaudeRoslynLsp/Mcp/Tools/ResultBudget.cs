@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 
@@ -40,6 +41,9 @@ internal static class ResultBudget
 
     /// <summary>The sentence every cut ends with, after what was cut and before how to get the rest.</summary>
     private const string Reason = "to fit a client's limit on the size of one tool result";
+
+    /// <summary>What marks the end of a text that was cut.</summary>
+    private const string Ellipsis = "…";
 
     /// <summary>
     /// The options a result is measured with: the shipped ones, built by the same factory the server
@@ -90,24 +94,35 @@ internal static class ResultBudget
     /// it already fits.
     /// </summary>
     /// <remarks>
-    /// <paramref name="cut"/> builds the cut result from the items kept, and is where the tool sets
+    /// <para>
+    /// <paramref name="cut"/> builds the cut result from what was kept, and is where the tool sets
     /// <c>hasMore</c> and appends its note — so the room the note takes is measured as part of the
-    /// result rather than guessed. Whatever else the result carries is not cut here: a result whose
-    /// other members already fill the budget comes back with an empty list, and is still as small as
-    /// this list can make it.
+    /// result rather than guessed.
+    /// </para>
+    /// <para>
+    /// <b>Never an empty list for want of room.</b> When the first item alone is over the budget, it
+    /// is kept with its <paramref name="text"/> cut to what is left, and
+    /// <see cref="Kept{TItem}.Shortened"/> says so for the note: a model always gets something to act
+    /// on, where an empty list would tell it there was nothing there. That is why every list names the
+    /// text that can be cut. The one case this cannot help is a result whose other members already
+    /// fill the budget, where cutting the item would lose it for nothing; the item is then kept whole.
+    /// </para>
     /// </remarks>
     /// <typeparam name="TResult">The result record.</typeparam>
     /// <typeparam name="TItem">The list's item type.</typeparam>
     /// <param name="result">The result, with the list in full.</param>
     /// <param name="items">The list, as the result carries it.</param>
-    /// <param name="cut">Builds the result from a shorter list.</param>
+    /// <param name="text">The text of an item that is cut when the first item alone is over.</param>
+    /// <param name="cut">Builds the result from what was kept.</param>
     /// <param name="budget">The characters the whole result may take.</param>
     internal static TResult Fit<TResult, TItem>(
         TResult result,
         IReadOnlyList<TItem>? items,
-        Func<TResult, IReadOnlyList<TItem>, TResult> cut,
+        ItemText<TItem> text,
+        Func<TResult, Kept<TItem>, TResult> cut,
         int budget = MaxCharacters)
     {
+        ArgumentNullException.ThrowIfNull(text);
         ArgumentNullException.ThrowIfNull(cut);
 
         if (items is not { Count: > 0 } || Measure(result) <= budget)
@@ -117,19 +132,57 @@ internal static class ResultBudget
 
         // The rest of the result, measured with the note the cut adds: an empty list is "[]", which is
         // exactly the brackets CountThatFits counts, so they are added back.
-        var rest = Measure(cut(result, [])) - 2;
+        var rest = Measure(cut(result, new Kept<TItem>([]))) - 2;
         var count = CountThatFits(items, budget - rest);
-        var bounded = cut(result, Take(items, count));
+        var bounded = cut(result, new Kept<TItem>(Take(items, count)));
 
         // The note counts what was kept, and a count has more digits than the zero measured above:
         // one item fewer until the whole result fits, which is at most a step or two.
-        while (count > 0 && Measure(bounded) > budget)
+        while (count > 1 && Measure(bounded) > budget)
         {
             count--;
-            bounded = cut(result, Take(items, count));
+            bounded = cut(result, new Kept<TItem>(Take(items, count)));
         }
 
-        return bounded;
+        if (count > 0 && Measure(bounded) <= budget)
+        {
+            return bounded;
+        }
+
+        var (first, shortened) = Shorten(
+            items[0],
+            text,
+            (candidate, clause) => Measure(cut(result, new Kept<TItem>([candidate], clause))) - budget);
+
+        return cut(result, new Kept<TItem>([first], shortened));
+    }
+
+    /// <summary>
+    /// The leading items of a list that fit, as a JSON array, in a number of characters — for a list
+    /// a tool bounds on its own, apart from the rest of its result.
+    /// </summary>
+    /// <remarks>
+    /// The same rule as <see cref="Fit"/>: when the first item alone is over, it is kept with its text
+    /// cut, rather than the list coming back empty.
+    /// </remarks>
+    /// <typeparam name="TItem">The item type.</typeparam>
+    /// <param name="items">The list, in the order the tool ranks it.</param>
+    /// <param name="available">The characters the array may take, brackets included.</param>
+    /// <param name="text">The text of an item that is cut when the first item alone is over.</param>
+    internal static Kept<TItem> Take<TItem>(IReadOnlyList<TItem> items, int available, ItemText<TItem> text)
+    {
+        ArgumentNullException.ThrowIfNull(items);
+        ArgumentNullException.ThrowIfNull(text);
+
+        var count = CountThatFits(items, available);
+
+        if (count > 0 || items.Count == 0)
+        {
+            return new Kept<TItem>(Take(items, count));
+        }
+
+        var (first, shortened) = Shorten(items[0], text, (candidate, _) => Measure(candidate) + 2 - available);
+        return new Kept<TItem>([first], shortened);
     }
 
     /// <summary>
@@ -142,13 +195,70 @@ internal static class ResultBudget
     /// <param name="note">The note the result already carries, if any; the sentence goes after it.</param>
     /// <param name="what">What was cut: <c>Cut to 130 of 1000 diagnostics</c>.</param>
     /// <param name="rest">How to get the rest, as a clause after a semicolon, or nothing.</param>
-    internal static string Note(string? note, string what, string? rest = null)
+    /// <param name="shortened">What was cut of the one item kept, from <see cref="Kept{TItem}.Shortened"/>.</param>
+    internal static string Note(string? note, string what, string? rest = null, string? shortened = null)
     {
         ArgumentNullException.ThrowIfNull(what);
 
-        var sentence = rest is null ? $"{what} {Reason}." : $"{what} {Reason}; {rest}.";
+        var cut = shortened is null ? what : $"{what}, {shortened}";
+        var sentence = rest is null ? $"{cut}, {Reason}." : $"{cut}, {Reason}; {rest}.";
         return note is { Length: > 0 } ? note + " " + sentence : sentence;
     }
+
+    /// <summary>
+    /// Cuts one item's text to the longest prefix with which the item fits, and says what was cut.
+    /// </summary>
+    /// <remarks>
+    /// Found by bisection over the prefix length, measuring each candidate, rather than computed from
+    /// how far over the item is: a character takes one to six in the text block once escaped, and a
+    /// surrogate pair twelve, so the overshoot in serialized characters says little about how many
+    /// characters of text to drop. Seventeen measures cover a hundred thousand characters. A cut never
+    /// splits a surrogate pair. When even an empty text would not fit, the rest of the result is what is
+    /// over, and the item is returned whole.
+    /// </remarks>
+    /// <param name="item">The item that does not fit.</param>
+    /// <param name="text">Its text that can be cut.</param>
+    /// <param name="overBy">How many characters a candidate, with its note clause, is over by.</param>
+    private static (TItem Item, string? Shortened) Shorten<TItem>(
+        TItem item,
+        ItemText<TItem> text,
+        Func<TItem, string?, int> overBy)
+    {
+        var whole = text.Get(item) ?? string.Empty;
+
+        if (overBy(Candidate(0), Clause(text, 0, whole.Length)) > 0)
+        {
+            return (item, null);
+        }
+
+        // The longest prefix that fits lies in [low, high]: an empty one fits, the whole text does not.
+        var low = 0;
+        var high = whole.Length - 1;
+
+        while (low < high)
+        {
+            var middle = Unsplit(low + ((high - low + 1) / 2));
+
+            if (middle > low && overBy(Candidate(middle), Clause(text, middle, whole.Length)) <= 0)
+            {
+                low = middle;
+            }
+            else
+            {
+                high = low + ((high - low + 1) / 2) - 1;
+            }
+        }
+
+        return (Candidate(low), Clause(text, low, whole.Length));
+
+        // A prefix length that does not end between the two halves of a surrogate pair.
+        int Unsplit(int length) => length > 0 && char.IsHighSurrogate(whole[length - 1]) ? length - 1 : length;
+
+        TItem Candidate(int length) => text.Set(item, string.Concat(whole.AsSpan(0, length), Ellipsis));
+    }
+
+    private static string Clause<TItem>(ItemText<TItem> text, int kept, int total) =>
+        string.Create(CultureInfo.InvariantCulture, $"its {text.Name} cut to {kept:N0} of {total:N0} characters");
 
     private static IReadOnlyList<T> Take<T>(IReadOnlyList<T> items, int count) =>
         count >= items.Count ? items : [.. items.Take(count)];
@@ -159,4 +269,26 @@ internal static class ResultBudget
     /// rather than falling back to reflection after an AOT publish (D6).
     /// </summary>
     private static JsonTypeInfo<T> TypeInfo<T>() => (JsonTypeInfo<T>)Options.GetTypeInfo(typeof(T));
+}
+
+/// <summary>
+/// The one text of a list's items that is cut when the first item alone is over the budget (D116).
+/// </summary>
+/// <typeparam name="TItem">The item type.</typeparam>
+/// <param name="Name">The text as the note names it: <c>message</c>, <c>signature</c>.</param>
+/// <param name="Get">Reads the text from an item.</param>
+/// <param name="Set">Builds the item with a shorter text.</param>
+internal sealed record ItemText<TItem>(string Name, Func<TItem, string?> Get, Func<TItem, string, TItem> Set);
+
+/// <summary>What the budget kept of a list (D116).</summary>
+/// <typeparam name="TItem">The item type.</typeparam>
+/// <param name="Items">The items kept, in the order the tool ranked them.</param>
+/// <param name="Shortened">
+/// When the first item alone was over the budget and is kept with its text cut, what was cut —
+/// <c>its message cut to 39,512 of 120,000 characters</c> — for the note; otherwise null.
+/// </param>
+internal sealed record Kept<TItem>(IReadOnlyList<TItem> Items, string? Shortened = null)
+{
+    /// <summary>How many items were kept.</summary>
+    internal int Count => Items.Count;
 }

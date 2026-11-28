@@ -121,7 +121,11 @@ as ambiguous with its own constructor, and the constructor stays reachable as `E
 by position, or with `kind: constructor`, which matches a method named after its declaring type.
 `getTypeMembers` considers only the kinds a type arrives as. LSP counts from zero and
 every editor, compiler error and stack trace in the C# world counts from one, so the conversion
-happens here and in the result mapping, and nowhere else.
+happens here and in the result mapping, and nowhere else. A `resolveSymbol` candidate whose hover
+Roslyn refuses is kept without its signature, with a note to resolve again, rather than failing the
+call or being dropped as stale — on 2026-11-28 `workspace/symbol` listed a just-moved type at a line
+its old file no longer had — because an index that is behind catches up, and a list silently
+shorter than it would read as the answer.
 
 **D66 — A workspace that is not ready produces a `status`, never a hang and never an error.** Every
 result record carries `status` and `note` in the same place, so "is this a real answer" is one

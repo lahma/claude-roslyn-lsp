@@ -80,7 +80,10 @@ processes at the same instant (D23 has not landed), and on a first run both woul
 MB. A named mutex is the obvious answer and the wrong one: its name is per-session on Windows and it
 does not exist at all across containers sharing a mounted cache. `<cache>/<version>/<rid>.lock`
 opened `FileShare.None` is understood by every platform that can host the cache; the loser polls
-every 250 ms for up to ten minutes, then re-checks the cache and finds it warm.
+every 250 ms for up to ten minutes, then re-checks the cache and finds it warm. Any `IOException` on
+the lock file counts as held, on purpose: a sharing violation and a disk error share that type, and
+misreading one would fail the very start this lock exists for; a real disk error is still reported,
+after the wait.
 
 **D30 — Everything under `tools/net10.0/<rid>/`, and nothing outside it.** 163 top-level files plus
 `BuildHost-net472/`, `BuildHost-netcore/`, `Targets/` and thirteen satellite-resource folders (C1).
@@ -163,10 +166,11 @@ host is resolved once (D31); and download progress goes to the client as a `wind
 nothing shows a server that hung.
 
 **D51 — Acquisition failure is a live state with two messages, never a crash.** Offline, no .NET 10
-runtime, a proxy serving HTML where a nupkg should be, a hash that does not match the pin: all
-ordinary, and all arriving as a `RoslynAcquisitionException` that the session turns into
-`ReadinessState.Failed`. The adapter *stays alive* — the handshake stands and every request is
-answered `-32603` with a sentence naming `doctor` — because a process that exits during startup
+runtime, a proxy serving HTML where a nupkg should be, a hash that does not match the pin, a
+connection reset or a full disk part way (an `IOException`, which `EnsureAsync` wraps since
+2026-11-28 where `install` and `doctor` crashed on it before): all ordinary, and all arriving as a
+`RoslynAcquisitionException` that the session turns into `ReadinessState.Failed`. The adapter
+*stays alive* — the handshake stands and every request is answered `-32603` with a sentence naming `doctor` — because a process that exits during startup
 leaves its client with a dead pipe and no channel to be told why (stdout **is** the channel). The
 client gets one `window/showMessage` (Error, once) and a `window/logMessage`: the first is what a
 client surfaces, the second is what it files where somebody looking for the reason will find it, and

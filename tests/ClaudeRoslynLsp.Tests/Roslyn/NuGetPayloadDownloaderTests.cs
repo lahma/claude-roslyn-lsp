@@ -332,6 +332,105 @@ public class NuGetPayloadDownloaderTests
         Assert.That(Directory.GetFiles(paths.TempDirectory, "*.nupkg"), Is.Empty);
     }
 
+    /// <summary>
+    /// A connection that drops while the body is read ends the read with an <see cref="IOException"/>
+    /// — the <see cref="HttpIOException"/> HttpClient reports a body cut short with is one. That is an
+    /// acquisition failure like a 404 (D51), not an exception for <c>install</c> and <c>doctor</c> to
+    /// die of, and it says which package it was, that nothing was installed, and what to run next.
+    /// </summary>
+    [Test]
+    public async Task AConnectionResetPartWayIsAnAcquisitionFailureThatInstallsNothing()
+    {
+        using var temp = TempWorkspace.Create("download-reset");
+        var (paths, handler, downloader) = Arrange(temp);
+        var body = new ResettingBody();
+        handler.Enqueue(_ => new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StreamContent(body) });
+
+        var exception = await Assert.ThrowsAsync<RoslynAcquisitionException>(
+            () => downloader.EnsureAsync(Rid, Version, expectedSha512: null, progress: null, cancellationToken: Ct));
+
+        // The headers arrived and so did the first bytes: it was the body that broke, part way.
+        Assert.That(body.Reads, Is.EqualTo(2));
+        Assert.That(
+            exception!.Message,
+            Contains.Substring($"{RoslynServerManifest.PackageId(Rid)} {Version}").Using(StringComparison.Ordinal));
+        Assert.That(exception.Message, Contains.Substring("Nothing was installed").Using(StringComparison.Ordinal));
+        Assert.That(exception.Message, Contains.Substring($"`{ServerVersion.Name} install`").Using(StringComparison.Ordinal));
+        Assert.That(exception.InnerException, Is.InstanceOf<HttpIOException>());
+
+        AssertNothingLeftBehind(paths);
+    }
+
+    /// <summary>
+    /// The same holds on the disk side: a write the filesystem refuses part way through extraction — a
+    /// full disk, a file another process holds open — is an acquisition failure, and neither the staging
+    /// directory nor the package survives it. A file standing where the payload needs a directory is the
+    /// refusal a test can provoke on every platform without filling a disk; the other way round, a
+    /// directory standing where it needs a file, it arrives as an <see cref="UnauthorizedAccessException"/>.
+    /// </summary>
+    /// <param name="first">The entry extracted first, under the payload prefix.</param>
+    /// <param name="second">The entry whose write the first one makes impossible.</param>
+    /// <param name="refusal">What the filesystem throws for it.</param>
+    [TestCase("collides", "collides/inner.dll", typeof(IOException))]
+    [TestCase("collides/inner.dll", "collides", typeof(UnauthorizedAccessException))]
+    public async Task AWriteRefusedDuringExtractionIsAnAcquisitionFailureThatLeavesNothingBehind(
+        string first,
+        string second,
+        Type refusal)
+    {
+        using var temp = TempWorkspace.Create("download-disk-refused");
+        var (paths, handler, downloader) = Arrange(temp);
+
+        var package = BuildPackage(
+            ($"tools/net10.0/{Rid}/{ServerAssembly}", "server"),
+            ($"tools/net10.0/{Rid}/{first}", "first"),
+            ($"tools/net10.0/{Rid}/{second}", "second"));
+
+        handler.EnqueueBytes(package);
+
+        var exception = await Assert.ThrowsAsync<RoslynAcquisitionException>(
+            () => downloader.EnsureAsync(Rid, Version, Sha512(package), progress: null, cancellationToken: Ct));
+
+        Assert.That(exception!.InnerException, Is.InstanceOf(refusal));
+        Assert.That(exception.Message, Contains.Substring("Nothing was installed").Using(StringComparison.Ordinal));
+        Assert.That(exception.Message, Contains.Substring($"`{ServerVersion.Name} install`").Using(StringComparison.Ordinal));
+
+        AssertNothingLeftBehind(paths);
+    }
+
+    /// <summary>
+    /// One level up, which is where <c>install</c> and <c>doctor</c> meet it: the locator turns the
+    /// failure into a rejected nuget.org step and the sentence they print, rather than an exception
+    /// neither of them catches.
+    /// </summary>
+    [Test]
+    public async Task TheLocatorReportsAConnectionResetAsARejectedStepRatherThanThrowing()
+    {
+        using var temp = TempWorkspace.Create("download-reset-locator");
+        var (paths, handler, downloader) = Arrange(temp);
+        handler.Enqueue(_ => new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+        {
+            Content = new StreamContent(new ResettingBody()),
+        });
+
+        var locator = new RoslynServerLocator(
+            new ClaudeRoslynLspOptions { Home = temp.Root },
+            paths,
+            NullLogger.Instance,
+            runtimeIdentifier: Rid,
+            toolStoreRoot: temp.Path_("no-store"),
+            downloaderFactory: () => downloader);
+
+        var result = await locator.ResolveAsync(allowDownload: true, cancellationToken: Ct);
+
+        Assert.That(result.IsResolved, Is.False);
+        Assert.That(result.Failure, Contains.Substring("Nothing was installed").Using(StringComparison.Ordinal));
+
+        var step = result.Chain.Single(x => x.Source == "nuget.org");
+        Assert.That(step.Outcome, Is.EqualTo(RoslynResolutionStepOutcome.Rejected));
+        Assert.That(step.Detail, Is.EqualTo(result.Failure));
+    }
+
     [Test]
     public async Task ProgressIsReportedAtLeastOnceForEveryDownload()
     {
@@ -397,6 +496,73 @@ public class NuGetPayloadDownloaderTests
     }
 
     private static string Sha512(byte[] content) => Convert.ToBase64String(SHA512.HashData(content));
+
+    /// <summary>
+    /// A failure leaves the cache with nothing for this version and RID — no payload, no staging
+    /// directory beside it, no package in the temporary directory — so the next attempt starts clean (D28).
+    /// </summary>
+    private static void AssertNothingLeftBehind(AdapterPaths paths)
+    {
+        var target = paths.ServerDirectory(Version, Rid);
+
+        Assert.That(Directory.Exists(target), Is.False);
+        Assert.That(Directory.GetDirectories(Path.GetDirectoryName(target)!, Rid + ".*.tmp"), Is.Empty);
+        Assert.That(Directory.GetFiles(paths.TempDirectory, "*.nupkg"), Is.Empty);
+    }
+
+    /// <summary>
+    /// A body that hands over its first bytes and then breaks, the way a connection reset part way
+    /// through a 70 MB download ends: HttpClient reports a body cut short as an
+    /// <see cref="HttpIOException"/>, which is an <see cref="IOException"/>.
+    /// </summary>
+    private sealed class ResettingBody : Stream
+    {
+        private int _reads;
+
+        /// <summary>How many reads were asked for, the one that broke included.</summary>
+        internal int Reads => Volatile.Read(ref _reads);
+
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override void Flush()
+        {
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Increment(ref _reads) == 1)
+            {
+                buffer.Span[0] = (byte) 'P';
+                return ValueTask.FromResult(1);
+            }
+
+            return ValueTask.FromException<int>(
+                new HttpIOException(HttpRequestError.ResponseEnded, "The response ended prematurely."));
+        }
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+            ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
 
     /// <summary>
     /// A server that stalls — before its headers, which HttpClient's own timeout covers, or after them

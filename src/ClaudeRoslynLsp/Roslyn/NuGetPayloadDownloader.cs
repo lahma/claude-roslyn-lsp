@@ -174,7 +174,8 @@ internal sealed partial class NuGetPayloadDownloader
     /// <returns>The absolute path of the directory holding <c>Microsoft.CodeAnalysis.LanguageServer.dll</c>.</returns>
     /// <exception cref="RoslynAcquisitionException">
     /// The download failed, did not match the pin, or did not finish within the client's
-    /// <see cref="HttpClient.Timeout"/>; or another process held the lock for too long.
+    /// <see cref="HttpClient.Timeout"/>; a read or a write broke part way, as a connection reset or a
+    /// full disk does; or another process held the lock for too long.
     /// </exception>
     /// <exception cref="OperationCanceledException">The caller cancelled; never a timeout.</exception>
     internal async Task<string> EnsureAsync(
@@ -194,23 +195,39 @@ internal sealed partial class NuGetPayloadDownloader
             return target;
         }
 
-        Directory.CreateDirectory(Path.Combine(_paths.RoslynCacheRoot, version));
-
-        using var acquisitionLock = await AcquireLockAsync(version, runtimeIdentifier, cancellationToken)
-            .ConfigureAwait(false);
-
-        // Re-check under the lock: the process we queued behind was almost certainly downloading the
-        // very thing we are about to download.
-        if (IsComplete(version, runtimeIdentifier, expectedSha512))
+        try
         {
-            Log.CacheWarmedByAnotherProcess(_logger, runtimeIdentifier, version);
+            Directory.CreateDirectory(Path.Combine(_paths.RoslynCacheRoot, version));
+
+            using var acquisitionLock = await AcquireLockAsync(version, runtimeIdentifier, cancellationToken)
+                .ConfigureAwait(false);
+
+            // Re-check under the lock: the process we queued behind was almost certainly downloading the
+            // very thing we are about to download.
+            if (IsComplete(version, runtimeIdentifier, expectedSha512))
+            {
+                Log.CacheWarmedByAnotherProcess(_logger, runtimeIdentifier, version);
+                return target;
+            }
+
+            await DownloadAndExtractAsync(runtimeIdentifier, version, expectedSha512, target, progress, cancellationToken)
+                .ConfigureAwait(false);
+
             return target;
         }
-
-        await DownloadAndExtractAsync(runtimeIdentifier, version, expectedSha512, target, progress, cancellationToken)
-            .ConfigureAwait(false);
-
-        return target;
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // A connection reset while the body is read is an IOException — HttpClient's HttpIOException
+            // is one — and so is a disk that fills up or refuses a write: the cache directory, the lock,
+            // the package, the staging directory. The locator catches only this type, so either one
+            // crashed `install` and `doctor` where it is a failure to report like any other (D51). The
+            // download's own cleanup has run by now, and Promote's lost race never gets this far.
+            throw new RoslynAcquisitionException(
+                $"Could not download and install {RoslynServerManifest.PackageId(runtimeIdentifier)} {version}: " +
+                $"{exception.Message.TrimEnd('.')}. Nothing was installed. A dropped connection, a full disk or a " +
+                $"cache directory this user cannot write ('{_paths.RoslynCacheRoot}') ends this way: check them, " +
+                $"then run `{ServerVersion.Name} install` to try again.", exception);
+        }
     }
 
     /// <summary>

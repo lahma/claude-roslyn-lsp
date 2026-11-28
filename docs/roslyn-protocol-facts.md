@@ -1,7 +1,7 @@
 # roslyn-language-server 5.12.0-1.26426.8: observed protocol facts
 
 Every entry below was observed on the wire against the pinned server (Windows 11, .NET SDK 10.0.401,
-2026-09-10) with a two-project fixture, not read from source. They are numbered C1..C67 and cited
+2026-09-10) with a two-project fixture, not read from source. They are numbered C1..C69 and cited
 from AGENTS.md, the code and the tests. Re-verify the ones marked (re-measure) on a real solution.
 
 C48-C54 were observed by WP4 against `tests/fixtures/HelloSolution` (three projects, one
@@ -489,3 +489,40 @@ rather than what the collector has not yet given back.
   the adapter's strip switched off: the attached LSP half opened a formatted CRLF file with the mark
   as its first character, and the hosting MCP engine's `formatCode` answered one edit whose diff
   was `-using System;` / `+sing System;`. With the strip in place (D111) it finds nothing to change.
+
+## Source-generated documents (2026-11-28)
+
+- **C69** **A source-generated document is named
+  `roslyn-source-generated://<project id>/<hint name>?documentId=…&hintName=…&assemblyName=…&assemblyVersion=…&typeName=…[&assemblyPath=…]`,
+  and its text is served by LSP 3.18 `workspace/textDocumentContent`, `{uri}` → `{text}`.** The
+  scheme is defined in dotnet/roslyn `src/LanguageServer/Protocol/Extensions/SourceGeneratedDocumentUri.cs`
+  (read at e164690), and the handler is `Handler/TextDocumentContent/TextDocumentContentHandler.cs`,
+  with `SourceGenerators/SourceGeneratedDocumentContentProvider.cs` behind it for this scheme, since
+  "Refactor SG documents to use LSP textDocumentContent" (a26b299962, 2026-04-15). The pinned build's
+  `Microsoft.CodeAnalysis.LanguageServer.Protocol.dll` contains `workspace/textDocumentContent` and
+  `roslyn-source-generated`, and not the older `sourceGeneratedDocument/_roslyn_getText`. It was
+  first seen through Claude Code's `LSP` tool: `goToImplementation` on an `IRoslynEngine` member
+  answered three files and the partial that the logging generator emits for `OwnedRoslynEngine`.
+  Observed live on 2026-11-28 against `Hello.App/Patterns.cs`, a `[GeneratedRegex]` partial, through
+  an adapter that declares no `workspace.textDocumentContent`:
+  - **The text is served anyway.** There is no static capability (`capabilities.workspace` is `{}`)
+    and no dynamic registration (the methods registered were `textDocument/diagnostic`,
+    `textDocument/documentColor`, `workspace/didChangeConfiguration` and
+    `workspace/didChangeWatchedFiles`), yet the request answers with the generated text, CRLF line
+    endings as the generator wrote them. `sourceGeneratedDocument/_roslyn_getText` answers `-32601`.
+  - **Which answers carry the scheme.** Implementation of the partial method, from its declaration
+    or a call site, answers the generated half alone. Implementation of the partial class answers the
+    real file and the generated half. References with the declaration included answer the
+    implementing half. `workspace/symbol` answers the class's generated part, the method and the
+    generator's own `Digits_0` types. `prepareCallHierarchy` and `outgoingCalls` on generated code
+    answer generated items, whose opaque `data.TextDocument.uri` repeats the URI. Definition from user
+    code went to the declaring half in the real file; definition *on* generated code answers
+    generated URIs. With `linkSupport: false` (D14), every one of them is a `Location`.
+  - **The URI round-trips unopened.** Hover, definition and `documentSymbol` whose
+    `textDocument.uri` is the generated URI, with no `didOpen` for it, answer semantically: hover
+    gives `Regex Patterns.Digits()` with the generator's own remarks.
+  - **The ids are per load.** Two launches against the same fixture named the project
+    `7cc1c999-…` and then `9aa46fd9-…`, and the document `cfcd4d32-…` and then `c8cc47f6-…`, so a
+    URI from one Roslyn names nothing in the next.
+  - **On the wire every `&` in the query is written as `\u0026`**, and `assemblyPath` is
+    percent-encoded inside it.

@@ -111,7 +111,8 @@ home so that the acquisition path is itself under test. `RoslynLaunchLiveTests` 
 that the layout inside the real package, the real command line and both transports are what this
 repository believes they are. `AdapterLiveTests` covers the *mediation* — one session over in-memory
 pipes with a really launched Roslyn, run in phases (D59), asserting definition, references,
-implementations, workspaceSymbol, call hierarchy and hover; a real CS0029 pushed after `didOpen` and
+implementations, workspaceSymbol, call hierarchy and hover; implementation into a
+`[GeneratedRegex]` partial answered as a readable file, and a hover on it (D121); a real CS0029 pushed after `didOpen` and
 gone after the `didChange` that fixes it; a file written with `File.WriteAllText` found by
 `workspace/symbol`; Roslyn killed mid-session and the next question still answered; and a shutdown
 inside its budget. Every phase prints its timing, and the run ends with the child's peak working set,

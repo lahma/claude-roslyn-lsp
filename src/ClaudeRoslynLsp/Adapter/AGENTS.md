@@ -226,16 +226,27 @@ because every request this adapter forwards is a *read*: the v1 LSP half writes 
 edits in the MCP half), so replaying one cannot apply anything twice. Found by CI on Linux, where
 the kill lands after the forward far more often than on Windows (C56).
 
-**D58 — Call-hierarchy answers are de-duplicated; it is the only result the adapter rewrites.** A
-multi-targeted project reports every call once per target framework (C24), which `workspace/symbol`
-and `rename` collapse themselves and call hierarchy does not. For an agent that is not cosmetic: a
-model asked "who calls this" reports twice the number, and a walk down the tree does every branch
-twice — eight times the work for a three-level hierarchy over two frameworks. The key is (uri,
-selectionRange), because `selectionRange` is the identifier itself and `data` is precisely what
-differs; survivors are copied verbatim so the opaque payload the next request must round-trip is
-untouched; an entry whose key cannot be read is kept, because dropping something this code did not
-understand would turn a shape change in Roslyn into a silently shorter answer; and an answer with
-nothing to remove keeps its original bytes.
+**D58 — Call-hierarchy answers are de-duplicated.** A multi-targeted project reports every call once
+per target framework (C24), which `workspace/symbol` and `rename` collapse themselves and call
+hierarchy does not. For an agent that is not cosmetic: "who calls this" gets twice the number, and a
+walk down the tree does every branch twice — eight times the work over three levels and two
+frameworks. The key is (uri, selectionRange), because `selectionRange` is the identifier and `data`
+is what differs; survivors are copied verbatim, so the opaque payload the next request must
+round-trip is untouched; an entry whose key cannot be read is kept, because dropping what this code
+did not understand would turn a shape change in Roslyn into a silently shorter answer; and an answer
+with nothing to remove keeps its bytes. D121 is the one other result the adapter rewrites.
+
+**D121 — A generated document a navigation answer names becomes a file, not a dropped location
+(C69).** No client here can open `roslyn-source-generated:`, and dropping is wrong when that half
+is the whole answer (`[GeneratedRegex]`, `[LibraryImport]`): "nothing found" is worse than a
+location. So, as Roslyn does for metadata (C25), `Adapter/GeneratedDocuments` fetches each named
+document once per answer (`workspace/textDocumentContent`), writes it atomically and read-only to
+`<home>/generated/<documentId>/<hint name>` — never the workspace, whose globs would compile it; by
+document id, as hint names can collide — and rewrites each `uri` outside `data` to it. A failed
+fetch drops the location unless it is all there is. A request on such a file is mapped back by path
+(Roslyn answers it unopened, C69), and document notifications for files there are dropped: Roslyn
+owns that text (C28). The map dies with the backend, as ids are per load; week-old files are swept.
+An attached session does all of it itself, through the host (D88).
 
 ## The idle recycle
 

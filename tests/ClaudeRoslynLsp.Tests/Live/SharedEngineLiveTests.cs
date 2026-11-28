@@ -329,7 +329,12 @@ public class SharedEngineLiveTests
         var attachFactory = Sharing(attachLauncher, registry, "lsp-attached");
 
         var attaching = Stopwatch.StartNew();
-        await using var attached = LspHost.Start(attachFactory, _options, SolutionPath, Logger("lsp-attached"));
+        await using var attached = LspHost.Start(
+            attachFactory,
+            _options,
+            SolutionPath,
+            Logger("lsp-attached"),
+            generatedDocuments: _paths!.GeneratedDocumentsDirectory);
 
         await attached.HandshakeAsync(RootUri);
         await WaitUntilAsync(
@@ -347,10 +352,45 @@ public class SharedEngineLiveTests
 
         Assert.That(definition.GetProperty("result").EnumerateArray(), Is.Not.Empty);
 
+        await GeneratedDocumentOverThePipeAsync(attached);
+
         await ByteOrderMarkSurvivesFormattingAsync(engine, attached);
 
         await attached.DisposeAsync();
         await hostFactory.StopHostingAsync();
+    }
+
+    /// <summary>
+    /// D121 over the pipe: the attached LSP half fetches a generated document's text through the MCP
+    /// host's Roslyn — <c>workspace/textDocumentContent</c> is forwarded like any other request (D88) —
+    /// and its client is answered with a file, and a request on that file comes back about the
+    /// generated document.
+    /// </summary>
+    private async Task GeneratedDocumentOverThePipeAsync(LspHost attached)
+    {
+        var implementation = await attached.RequestAsync(
+            "textDocument/implementation",
+            Position("Hello.App/Patterns.cs", "public static partial Regex Digits();", offset: 28));
+
+        var locations = implementation.GetProperty("result").EnumerateArray().ToArray();
+
+        Assert.That(locations, Is.Not.Empty, "implementation of a [GeneratedRegex] method answered nothing");
+
+        var file = new Uri(locations.Single().GetProperty("uri").GetString()!);
+
+        Assert.That(file.IsFile, Is.True, $"the attached client was handed {file}");
+        Assert.That(File.ReadAllText(file.LocalPath), Contains.Substring("Regex Digits()").Using(StringComparison.Ordinal));
+
+        var start = locations[0].GetProperty("range").GetProperty("start");
+        var hover = await attached.RequestAsync(
+            "textDocument/hover",
+            $$$"""{"textDocument":{"uri":"{{{file.AbsoluteUri}}}"},"position":{"line":{{{start.GetProperty("line").GetInt32()}}},"character":{{{start.GetProperty("character").GetInt32() + 1}}}}}""");
+
+        Assert.That(
+            hover.GetProperty("result").GetProperty("contents").GetProperty("value").GetString(),
+            Contains.Substring("Patterns.Digits()").Using(StringComparison.Ordinal));
+
+        _output.WriteLine($"attached generated document     {file.LocalPath}");
     }
 
     /// <summary>
@@ -565,7 +605,8 @@ public class SharedEngineLiveTests
             IRoslynConnectionFactory factory,
             ClaudeRoslynLspOptions options,
             string solutionPath,
-            ILogger logger)
+            ILogger logger,
+            string? generatedDocuments)
         {
             var (sessionEnd, clientEnd) = DuplexStreamPair.Create();
 
@@ -580,7 +621,8 @@ public class SharedEngineLiveTests
                 options,
                 () => solutionPath,
                 TimeProvider.System,
-                logger);
+                logger,
+                generatedDocumentsRoot: generatedDocuments);
 
             (factory as SharingRoslynFactory)?.Own(Session);
 
@@ -594,8 +636,9 @@ public class SharedEngineLiveTests
             IRoslynConnectionFactory factory,
             ClaudeRoslynLspOptions options,
             string solutionPath,
-            ILogger logger) =>
-            new(factory, options, solutionPath, logger);
+            ILogger logger,
+            string? generatedDocuments = null) =>
+            new(factory, options, solutionPath, logger, generatedDocuments);
 
         /// <summary>
         /// Sends <c>initialize</c> with a real <c>rootUri</c>, then <c>initialized</c>.

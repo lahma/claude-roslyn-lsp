@@ -75,7 +75,9 @@ internal sealed class LiveAdapterSession : IAsyncDisposable
             fixture.Options,
             () => fixture.SolutionPath,
             TimeProvider.System,
-            logger);
+            logger,
+            // The directory the lsp verb passes (D121), under the fixture's own home.
+            generatedDocumentsRoot: fixture.Paths!.GeneratedDocumentsDirectory);
 
         RunTask = Task.Run(() => Session.RunAsync(_stopping.Token));
         _reading = Task.Run(ReadLoopAsync);

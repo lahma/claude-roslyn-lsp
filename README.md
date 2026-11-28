@@ -1007,6 +1007,35 @@ for you, because it installs the skill itself — and it keeps installing it, be
 available in `claude -p`, the Agent SDK, Bedrock or Vertex, API-key logins, or Team and Enterprise
 plans until an admin enables them.
 
+**Adding the server to Claude Code by hand, through `dnx`, needs one warm-up command.** Claude Code's
+v2 MCP runtime asks a stdio server whether it supports protocol revision 2026-07-28, which MCP skills
+need. With `MCP_PROTOCOL_NEGOTIATION` unset it "can skip asking a stdio server for 7 days, for
+example after the server exits when asked", and its troubleshooting table says a stdio server that
+takes over 3 seconds to start does not get that revision
+([Claude Code's MCP documentation](https://code.claude.com/docs/en/mcp), read 2026-11-28). The
+binary starts in milliseconds, but the first `dnx` start after an install or an upgrade downloads the
+package, and that can take longer. The server then runs on the earlier
+handshake for up to a week: every tool works, and the skill is not offered over MCP. So fill the
+package cache once, before the first start and again after every upgrade, with the version your
+configuration names:
+
+```bash
+dnx claude-roslyn-lsp@1.0.0 --yes doctor
+claude mcp add --transport stdio roslyn -- dnx claude-roslyn-lsp@1.0.0 --yes mcp
+```
+
+Whatever `doctor` reports, its exit code does not matter here: the run leaves the package in the
+cache. Do not use `--version` or `--help` for it, because `dnx` takes those for itself (see
+[NuGet package (dnx)](#nuget-package-dnx)). The skill is then listed as `roslyn:claude-roslyn-lsp`. If
+it still does not appear — the server's page in `/mcp` has no **Protocol** row — set
+`MCP_PROTOCOL_NEGOTIATION=auto` in Claude Code's environment and select **Reconnect** on the server in
+`/mcp`. Pointing the server at the [Native AOT binary](#native-aot-binary) instead of `dnx` takes the
+download out of its start altogether.
+
+**Plugin users are not affected.** The plugin turns MCP skills off and installs the skill itself, and
+this release adds nothing else that needs 2026-07-28 — no MCP tasks — so on the earlier handshake
+every tool works as it does on the newer one.
+
 ### Any other tool
 
 ```bash
@@ -1075,6 +1104,13 @@ solution load on the next request. See [Memory, and idle sessions](#memory-and-i
 **A call after a quiet spell is as slow as the first one.** The language server was recycled while
 the session was idle, and that call reloaded it. `getWorkspaceStatus` says so: `recycles` counts how
 often it has happened and `lastRecycleAt` says when.
+
+**A server you added to Claude Code by hand, through `dnx`, offers no skill.** Its first start after
+an install or an upgrade was a package download, slow enough for Claude Code to keep it on the earlier
+protocol, which has no MCP skills, for up to seven days. Run `dnx claude-roslyn-lsp@1.0.0 --yes doctor`
+once, set `MCP_PROTOCOL_NEGOTIATION=auto`, and select **Reconnect** on the server in `/mcp` — see
+[From the MCP server itself](#from-the-mcp-server-itself). Plugin users are not affected: the plugin
+installs the skill itself.
 
 **You want to see what it is actually doing.** All logging goes to stderr — stdout is the protocol
 channel — and Claude Code shows it with `claude --debug`. `CLAUDE_ROSLYN_LSP_LOG_LEVEL=Debug` for the

@@ -45,11 +45,11 @@ internal sealed class EditTools
         + "first to see the diff; the apply that follows reuses exactly the edit you previewed.")]
     public static async Task<EditResult> RenameSymbolAsync(
         RoslynToolContext context,
-        [Description("The symbol to rename: a simple or partially qualified name (IScheduler.Start), or a position as path:line:col with 1-based numbers.")]
+        [Description(ParameterDescriptions.Symbol)]
         string symbol,
         [Description("The new name, without any namespace or type qualification.")]
         string newName,
-        [Description("Report the diff without writing anything. Default false.")]
+        [Description(ParameterDescriptions.Preview)]
         bool preview = false,
         CancellationToken cancellationToken = default)
     {
@@ -130,13 +130,13 @@ internal sealed class EditTools
         + "preview: true first to see the diff.")]
     public static async Task<EditResult> FormatCodeAsync(
         RoslynToolContext context,
-        [Description("The files to format, workspace-relative with forward slashes.")]
+        [Description("The workspace-relative files (src/A.cs).")]
         string[]? paths = null,
-        [Description("A project, by name or by workspace-relative .csproj path, whose C# files should all be formatted. Ignored when paths is given.")]
+        [Description(ParameterDescriptions.Project + " All its C# files are formatted. Ignored when paths is given.")]
         string? project = null,
         [Description("Also sort using directives and remove unnecessary ones. Default false, because it changes more lines than formatting alone.")]
         bool organizeUsings = false,
-        [Description("Report the diff without writing anything. Default false.")]
+        [Description(ParameterDescriptions.Preview)]
         bool preview = false,
         CancellationToken cancellationToken = default)
     {

@@ -1,3 +1,5 @@
+using System.Globalization;
+
 using ClaudeRoslynLsp.Configuration;
 using ClaudeRoslynLsp.Edits;
 using ClaudeRoslynLsp.Mcp.Engine;
@@ -24,6 +26,10 @@ namespace ClaudeRoslynLsp.Mcp.Tools;
 /// </remarks>
 internal sealed class RoslynToolContext
 {
+    /// <summary>What is cut of a file row that alone is over the result budget: its path (D116).</summary>
+    private static readonly ItemText<EditedFile> EditedFilePath =
+        new("path", file => file.Path, (file, text) => file with { Path = text });
+
     /// <summary>Creates the context.</summary>
     /// <param name="engine">The Roslyn session.</param>
     /// <param name="options">The process's configuration.</param>
@@ -167,14 +173,14 @@ internal sealed class RoslynToolContext
         {
             Cache.Store(cacheKey, edit!, plan);
 
-            return new EditResult(
+            return Bound(new EditResult(
                 ToolStatus.Ok,
                 Applied: false,
                 changed.Count,
                 plan.TotalEditCount,
                 files,
                 diff,
-                EditResult.PreviewNote);
+                EditResult.PreviewNote));
         }
 
         WorkspaceEditApplier.Apply(plan);
@@ -184,15 +190,37 @@ internal sealed class RoslynToolContext
 
         await Engine.NotifyFilesChangedAsync(FileChangesOf(changed), cancellationToken).ConfigureAwait(false);
 
-        return new EditResult(
+        return Bound(new EditResult(
             ToolStatus.Ok,
             Applied: true,
             changed.Count,
             plan.TotalEditCount,
             files,
             diff,
-            EditResult.AppliedNote);
+            EditResult.AppliedNote));
     }
+
+    /// <summary>
+    /// Keeps an edit's answer inside the result budget (D116).
+    /// </summary>
+    /// <remarks>
+    /// A rename or a fix-all across a solution can touch a thousand files, and <c>formatCode</c> takes
+    /// five hundred, at about a hundred characters a row; the diff beside them is budgeted by
+    /// <see cref="UnifiedDiff"/> in lines and in characters. So the file list is what is cut, from the
+    /// end, and the fixed sentence D62 promises still opens the note: <c>filesChanged</c> counts every
+    /// file whether or not it is listed.
+    /// </remarks>
+    /// <param name="result">The answer, with every file listed.</param>
+    private static EditResult Bound(EditResult result) =>
+        ResultBudget.Fit(result, result.Files, EditedFilePath, (cut, kept) => cut with
+        {
+            Files = kept.Items,
+            Note = ResultBudget.Note(
+                cut.Note,
+                string.Create(CultureInfo.InvariantCulture, $"files lists {kept.Count} of the {cut.FilesChanged} files changed"),
+                "filesChanged counts them all",
+                kept.Shortened),
+        });
 
     /// <summary>
     /// Refuses a plan whose edits Roslyn computed against text that is not the file on disk (D112).

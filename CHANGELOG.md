@@ -1,3 +1,57 @@
+# 1.1.0
+
+- The 1.0 surface is kept whole: every tool, argument, environment variable, verb and plugin option
+  of 1.0.0 works as it did. This release adds one tool, `findImplementations`, and one variable,
+  `CLAUDE_ROSLYN_LSP_SKILLS`.
+- `findImplementations` finds what implements, overrides or derives from an interface, a class or a
+  member, by name or by `path:line:col`, each with its declaration line, once across target
+  frameworks and paged like `findReferences`. It is the list to work through before changing an
+  interface or a virtual member, and it gives clients without an LSP tool (Codex, Gemini CLI,
+  Cursor) the answer Claude Code's `LSP` tool gives. The skill teaches it in that order.
+- The `mcp` server serves its C# workflow skill over the MCP Skills extension, as
+  `claude-roslyn-lsp`, to clients that load skills from MCP servers: VS Code by default, and Claude
+  Code from 2.1.331 on protocol 2026-07-28. It is served through the MCP SDK's own handlers and adds
+  34 KB to the binary. `CLAUDE_ROSLYN_LSP_SKILLS=off` turns it off; the Claude Code plugin sets
+  that, because it installs the skill itself.
+- If you add the `mcp` server to Claude Code by hand through `dnx`, run
+  `dnx claude-roslyn-lsp@1.1.0 --yes doctor` once after installing or upgrading: a first start that
+  has to download the package can leave Claude Code on the older protocol, without MCP skills, for
+  up to a week. On Windows `dnx` reports 0 whatever the tool exits with, so use `dotnet dnx` when
+  `doctor`'s exit code matters.
+- On protocol 2026-07-28 the `mcp` server starts loading the solution as soon as the client
+  connects, as it already did on 2025-06-18; until now the first tool call paid the whole load.
+  Every release binary is now smoke-tested on both protocol revisions.
+- Tool results are smaller, and none goes over 40,000 characters, below the 50,000 at which Claude
+  Code moves a result to a file. A list that is cut says so in `note` and says how to get the rest;
+  an item too long on its own comes back with its text cut and the cut named, never as an empty
+  list. A diff is limited in characters as well as lines, so a fully reformatted file no longer
+  prints every line. `getTypeMembers` no longer repeats each member's signature as its `detail`,
+  and the text block no longer escapes `<`, `>`, `+`, `&`, quotes or non-ASCII characters for the
+  clients that read it (Claude Code reads the structured result).
+- Navigation into source-generated code over LSP answers a file the agent can read. A
+  `[GeneratedRegex]` method, a `[LibraryImport]` stub or a logging partial used to come back as a
+  `roslyn-source-generated:` location nothing could open; the adapter now writes the generated text
+  under its home directory (`doctor` says where), and a request on that file is answered about the
+  generated code.
+- Fixed: a class addressed by its name is the class. `getTypeMembers`, `findReferences` and
+  `renameSymbol` refused every class with an explicit constructor as ambiguous with that
+  constructor, and `resolveSymbol`'s `kind: constructor` matched nothing, because Roslyn reports a
+  constructor as a method. `getTypeMembers` by name now considers only types.
+- Fixed: `resolveSymbol` failed outright when Roslyn refused to hover one of its candidates, as it
+  can right after an edit moves a declaration and its symbol index lags behind. That candidate is
+  now listed without a signature, and the note says to resolve again.
+- Fixed: a Roslyn download or start that timed out was swallowed as a cancellation, so the MCP tools
+  kept answering `loading` and the LSP server kept waiting until the readiness budget ran out. Both
+  now fail with a reason that says it timed out, and `install` and `doctor` report a timed-out
+  download instead of crashing. The download is also bounded as a whole, as it was meant to be: a
+  body that stalled part way through used to wait forever.
+- Fixed: `install` and `doctor` crashed on a Roslyn download that broke part way, from a connection
+  reset, a full disk or a cache directory that cannot be written. They now report it as a failed
+  step of the resolution chain that says nothing was installed and to run
+  `claude-roslyn-lsp install` again.
+- `findReferences` reads each file of a page once, where it read it once per reference. Roslyn stays
+  pinned at 5.12.0-1.26426.8.
+
 # 1.0.0
 
 - 1.0.0: the ten MCP tools, their arguments, the environment variables, the verbs and the plugin are

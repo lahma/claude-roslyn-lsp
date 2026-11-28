@@ -377,7 +377,13 @@ would be re-verified from, so they share the numbering.
   failed on three runs out of three under WSL and had never failed on Windows. The fix is
   `TestTimeProvider.WaitForTimerAsync`, which waits for the timer to exist before the clock moves; a
   longer sleep would only have changed the odds. Anything else in this repository that advances the
-  test clock after triggering asynchronous work has the same shape and the same fix.
+  test clock after triggering asynchronous work has the same shape and the same fix. A message that
+  has been sent and not yet read is the same race with no timer to wait for (2026-11-28): the shared
+  host counts an attached client's unanswered `initialized` at whatever the clock says when its pipe
+  reader gets to it, which on one CPU is after every minute the test moves synchronously, so
+  `SharedRecycleTests.AnAttachedDiagnosticPullDoesNotCountAsActivity` failed 18 runs in 20 under
+  `taskset -c 0` in WSL with the handshake counted at minute 11, behind the pull it was meant to
+  precede — and the fix there is a request sent behind the message that the host answers itself.
 - **C56** **A backend killed mid-request is ordered differently on Linux and on Windows.** The live
   recovery phase kills Roslyn and asks a question. On Windows the process exit is observed before
   the next request is forwarded almost every time, so the request is held by the readiness gate and

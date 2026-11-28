@@ -351,11 +351,18 @@ dotnet fallout Publish --skip                      # must fail with "GitHub OIDC
 That last failure is the success signal: it proves the tagged path routed all the way to the token
 exchange. Clear the three variables afterwards.
 
-After a push, nuget.org serves each package on its own schedule: on the sibling repositories the
-README and `any` came within minutes and the native packages took 14-25 minutes, and `dnx` resolves
-through the registration index, which trails the flat container. `PublishMcpRegistry` waits for all
-of them (D110). Do not trust the target summary for the push itself — `--skip-duplicate` once masked
-a 409 as success; the log has one `PUT … Created` line per package. The proof a release reached
+A push counts only when nuget.org answers `Created` or `Accepted`, the push protocol's two
+successes, read from the status line `dotnet nuget push` prints (`  Created https://www.nuget.org/api/v2/package/ 1012ms`:
+an `HttpStatusCode` name, never localized). `--skip-duplicate`, which makes re-running a
+half-finished push safe, passes every 409 with exit code 0 and the same "already exists" line, both
+the one for a version nuget.org has and the one for an id under a prefix another owner reserved,
+which it never takes (that is how a sibling's first push once looked fine). So `Publish` holds any
+other answer to the flat container serving that package, the runtime packages' before the pointer
+is pushed; replaces a key older than ten minutes before pushing the pointer, since a key lives
+15-60; and its summary names what was already there. nuget.org then serves each package on its own
+schedule: on the sibling repositories the README and `any` came within minutes and the native
+packages took 14-25 minutes, and `dnx` resolves through the registration index, which trails the
+flat container. `PublishMcpRegistry` waits for all of them (D110). The proof a release reached
 users is a real `dnx claude-roslyn-lsp@<version> --yes doctor` that leaves
 `claude-roslyn-lsp.<rid>` in the NuGet package cache.
 

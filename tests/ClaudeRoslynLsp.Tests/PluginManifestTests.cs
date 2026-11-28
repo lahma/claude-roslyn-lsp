@@ -26,7 +26,8 @@ namespace ClaudeRoslynLsp.Tests;
 /// with a different final argument, so their environment blocks have to be the same block: a
 /// configuration option that reaches the MCP half and not the LSP half produces an adapter whose two
 /// faces disagree about which solution they are looking at, and the symptom is answers that are
-/// merely wrong.
+/// merely wrong. The one kind of entry allowed to differ is a fixed setting, and the only ones
+/// allowed are those <see cref="FixedSettings"/> names, in the section it names them for.
 /// </para>
 /// <para>
 /// Read with <see cref="JsonDocument"/> rather than deserialized, because the test project runs with
@@ -74,6 +75,38 @@ public class PluginManifestTests
 
     /// <inheritdoc cref="PluginDataVariable"/>
     private const string PluginDataPlaceholder = "${CLAUDE_PLUGIN_DATA}";
+
+    private const string Prefix = ClaudeRoslynLspOptions.PluginOptionPrefix;
+
+    /// <summary>The skill switch (D117), by its plain name: the one place this file spells it.</summary>
+    private const string SkillSwitch = "CLAUDE_ROSLYN_LSP_SKILLS";
+
+    /// <summary>
+    /// The settings the manifest fixes instead of prompting for — by server section, then by plain
+    /// variable name, with the value — which are the one exception to "every prefixed entry is a
+    /// <c>${user_config.…}</c> placeholder".
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Named here so that the exception cannot grow unnoticed: a fixed value is a value every install
+    /// shares and no user is asked about. Each one still carries the plugin-option prefix, so every
+    /// key but the data directory does, and the prefixed name is read first — so a fixed value wins
+    /// over the user's environment, which is the point of fixing it. Unlike a prompt, it is never
+    /// blank, so it cannot shadow anything the way an unfilled option does.
+    /// </para>
+    /// <para>
+    /// Per section because the one there is today belongs to one verb: only <c>mcp</c> speaks MCP, so
+    /// only its entry is told not to serve the skill over it.
+    /// </para>
+    /// </remarks>
+    private static readonly Dictionary<string, Dictionary<string, string>> FixedSettings = new(StringComparer.Ordinal)
+    {
+        ["lspServers"] = new(StringComparer.Ordinal),
+
+        // D117: the plugin installs the skill as a plugin skill (its "skills" path), so the MCP server
+        // must not also serve it over the Skills extension, or a client that loads both lists it twice.
+        ["mcpServers"] = new(StringComparer.Ordinal) { [SkillSwitch] = "off" },
+    };
 
     /// <summary>
     /// The plugin's source is the repository root, which is what lets the manifest point at the one
@@ -161,21 +194,70 @@ public class PluginManifestTests
     }
 
     /// <summary>
-    /// The two servers are one binary, so they get one environment. Compared as an ordered sequence
-    /// of pairs, which is as close to "the same block" as a parsed document can express.
+    /// The two servers are one binary, so they get one environment: every prompted value and the data
+    /// directory, in the same order. Compared as an ordered sequence of pairs, which is as close to
+    /// "the same block" as a parsed document can express. What each entry fixes for its own verb is
+    /// held to <see cref="FixedSettings"/> by <see cref="ThePluginFixesExactlyTheSettingsItNames"/>.
     /// </summary>
     [Test]
-    public void BothServersAreGivenTheIdenticalEnvironmentBlock()
+    public void BothServersAreGivenTheIdenticalEnvironmentBlockBesideTheirFixedSettings()
     {
         var root = FindRepositoryRoot();
 
         using var plugin = Read(root, PluginPath);
 
-        var lsp = EnvironmentPairs(Server(plugin, "lspServers"));
-        var mcp = EnvironmentPairs(Server(plugin, "mcpServers"));
+        var lsp = SharedPairs(plugin, "lspServers");
+        var mcp = SharedPairs(plugin, "mcpServers");
 
         Assert.That(mcp, Is.EqualTo(lsp));
         Assert.That(lsp, Is.Not.Empty);
+    }
+
+    /// <summary>
+    /// Every literal in an environment block other than the data directory is a fixed setting the
+    /// test names, under the plugin-option prefix and in the section it is named for — and nothing
+    /// the test names is missing.
+    /// </summary>
+    /// <remarks>
+    /// Then D117 end to end: the MCP block as the plugin hands it over turns serving the skill off,
+    /// even against an environment that turns it on, because the prefixed name is read first.
+    /// </remarks>
+    [Test]
+    public void ThePluginFixesExactlyTheSettingsItNames()
+    {
+        var root = FindRepositoryRoot();
+
+        using var plugin = Read(root, PluginPath);
+
+        foreach (var (section, expected) in FixedSettings)
+        {
+            var literals = new Dictionary<string, string>(StringComparer.Ordinal);
+
+            foreach (var (name, value) in EnvironmentPairs(Server(plugin, section)))
+            {
+                if (name == PluginDataVariable || value.StartsWith("${user_config.", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                Assert.That(
+                    name, Does.StartWith(Prefix).Using(StringComparison.Ordinal),
+                    $"{section} fixes '{name}' under its plain name; a fixed value goes under {Prefix}{name}, which is read first.");
+
+                literals.Add(name[Prefix.Length..], value);
+            }
+
+            Assert.That(
+                literals, Is.EquivalentTo(expected),
+                $"{section} fixes values the test does not name, or misses one it does. A literal is shared by every "
+                + "install: state the exception in FixedSettings, or prompt for it.");
+        }
+
+        var mcp = EnvironmentPairs(Server(plugin, "mcpServers")).ToDictionary(pair => pair.Name, pair => pair.Value, StringComparer.Ordinal);
+        var options = ClaudeRoslynLspOptions.FromEnvironment(name =>
+            mcp.TryGetValue(name, out var value) ? value : name == SkillSwitch ? "on" : null);
+
+        Assert.That(options.ServeSkills, Is.False, "The plugin's MCP server must not serve the skill it already installs.");
     }
 
     /// <summary>
@@ -241,8 +323,9 @@ public class PluginManifestTests
     /// <c>"${user_config.solutoin}"</c> and treats it as a path. An option nothing references is the
     /// mirror image — a prompt whose answer is discarded.
     /// </remarks>
-    [Test]
-    public void EveryUserConfigOptionIsReferencedByExactlyOneEnvironmentEntry()
+    [TestCase("lspServers")]
+    [TestCase("mcpServers")]
+    public void EveryUserConfigOptionIsReferencedByExactlyOneEnvironmentEntry(string section)
     {
         var root = FindRepositoryRoot();
 
@@ -255,10 +338,9 @@ public class PluginManifestTests
 
         Assert.That(options, Is.Not.Empty);
 
-        // The two blocks are identical (asserted separately), so one of them describes both.
         var referenced = new List<string>();
 
-        foreach (var (name, value) in EnvironmentPairs(Server(plugin, "lspServers")))
+        foreach (var (name, value) in SharedPairs(plugin, section))
         {
             if (name == PluginDataVariable)
             {
@@ -267,7 +349,8 @@ public class PluginManifestTests
 
             Assert.That(
                 value.StartsWith("${user_config.", StringComparison.Ordinal) && value.EndsWith('}'), Is.True,
-                $"{name} is passed as '{value}', which is a literal, not a configured value.");
+                $"{section} passes {name} as '{value}', which is a literal, not a configured value, and not a fixed "
+                + "setting FixedSettings names.");
 
             referenced.Add(value["${user_config.".Length..^1]);
         }
@@ -380,6 +463,17 @@ public class PluginManifestTests
 
         return entry.Value;
     }
+
+    /// <summary>
+    /// One server's environment block without the settings <see cref="FixedSettings"/> names for its
+    /// section — the part both servers must agree on — in declaration order.
+    /// </summary>
+    private static List<(string Name, string Value)> SharedPairs(JsonDocument plugin, string section) =>
+        EnvironmentPairs(Server(plugin, section))
+            .Where(pair => !(pair.Name.StartsWith(Prefix, StringComparison.Ordinal)
+                && FixedSettings[section].TryGetValue(pair.Name[Prefix.Length..], out var fixedValue)
+                && fixedValue == pair.Value))
+            .ToList();
 
     /// <summary>One server's environment block, in declaration order.</summary>
     private static List<(string Name, string Value)> EnvironmentPairs(JsonElement server) =>

@@ -56,10 +56,10 @@ by scanning the repository. Do not delete one to make a change pass:
 - **`PluginManifestTests`** asserts that the marketplace lists this repository as its one plugin with
   `source: "./"`, that the declared skill path still has a `SKILL.md` behind it, that both server
   entries run the same `dnx` pin with only their verb differing, that their environment blocks are
-  identical, that every value is written under the plugin-option prefix except
-  `CLAUDE_ROSLYN_LSP_HOME`, that every `userConfig` option is referenced by exactly one entry, and
-  that the LSP entry still maps `.cs` to `csharp` — without which the server is configuration nothing
-  ever launches.
+  identical beside the fixed settings its `FixedSettings` names for each (D117), that every value is
+  written under the plugin-option prefix except `CLAUDE_ROSLYN_LSP_HOME`, that every `userConfig`
+  option is referenced by exactly one entry of each block, and that the LSP entry still maps `.cs` to
+  `csharp` — without which the server is configuration nothing ever launches.
 - **`McpServerManifestTests`** reads `.mcp/server.json`, `CHANGELOG.md` and the server csproj and
   asserts the manifest's version and its NuGet entry's version both equal the changelog's, that its
   `identifier` equals `<PackageId>`, and that it passes `mcp` as a positional argument. Nothing in

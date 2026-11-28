@@ -55,7 +55,9 @@ src/ClaudeRoslynLsp/        One production project; AssemblyName claude-roslyn-l
                             the acquisition chain meet in, and DiagnosticsIpcCompactor (D101), which
                             asks the launched child's runtime for a compacting collection
   Mcp/                      McpServerSetup (D5), McpBackendSelection (D80), ServerInstructions,
-                            SymbolAddress (D63) and CodeActionCatalog (D64)
+                            SymbolAddress (D63), CodeActionCatalog (D64), EagerStart (the backend
+                            started as a client arrives, D76) and ServedSkill (the embedded
+                            SKILL.md over the MCP Skills extension, D117)
   Mcp/Engine/               IRoslynEngine — the LSP-level seam the tools run against (D60) — its
                             wire shapes, the outbound request shapes, RoslynEngineJsonContext, and
                             NotWiredRoslynEngine (D69). OwnedRoslynEngine (D75) is the real one:
@@ -127,6 +129,15 @@ The one exception is `CLAUDE_ROSLYN_LSP_HOME`, which the manifest sets directly 
 `${CLAUDE_PLUGIN_DATA}`. It is not a user option at all: Claude Code substitutes a real directory it
 owns, so there is no blank case to guard against and no plain variable underneath to shadow. The test
 asserts that it is the *only* exception.
+
+A **fixed setting** is the other kind of entry, and it is not an exception to the prefix: a value
+the manifest states rather than prompts for, written under the plugin-option name like every option,
+so that it is read first and wins over the user's environment — which is why it is fixed. It is never
+blank, so it shadows nothing by accident. There is one, in the MCP entry only:
+`CLAUDE_PLUGIN_OPTION_CLAUDE_ROSLYN_LSP_SKILLS=off`, because the plugin installs the skill itself and
+the server must not serve it a second time (D117). `PluginManifestTests` names every fixed setting
+in `FixedSettings`, by section, and fails on a literal it does not name — a fixed value is shared by
+every install, so the list must not grow unnoticed; both entries' blocks must otherwise be identical.
 
 ### Naming reconciliations
 

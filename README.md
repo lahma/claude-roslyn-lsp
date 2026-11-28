@@ -203,7 +203,8 @@ claude --settings '{"enabledPlugins":{"csharp-lsp@claude-plugins-official":false
 ```
 
 A local plugin directory cannot carry the skill, because a plugin may not reference files outside its
-own root. Install it separately — see [Agent skill](#agent-skill) — or work inside a checkout of this
+own root. Its MCP server serves the skill instead, to a Claude Code that loads skills from MCP servers
+(see [Agent skill](#agent-skill)); elsewhere install it separately, or work inside a checkout of this
 repository, where `.claude/skills/` is loaded as a project skill automatically.
 
 ### Native AOT binary
@@ -253,6 +254,11 @@ dnx claude-roslyn-lsp@1.0.0 --yes doctor
 `--yes` accepts the download prompt and is consumed by `dnx` itself; everything after it reaches the
 adapter. Pin the version rather than floating: a language server is something an agent runs on your
 behalf, and a pinned version is one you decided to run.
+
+**On Windows, `dnx` does not pass the tool's exit code on.** `dnx` there is `dnx.cmd`, and it ends 0
+whatever the adapter exited with; `dotnet dnx` passes it through. So where the answer matters — a
+script that checks `doctor` — run `dotnet dnx claude-roslyn-lsp@1.0.0 --yes doctor`. Linux and macOS
+have not been checked.
 
 **Never `dnx claude-roslyn-lsp@1.0.0 --version`.** `dnx` takes `--version` for itself, along with
 `-v`, `--verbosity`, `--prerelease`, `--source`, `--interactive`, `-h` and about eight others, and
@@ -914,6 +920,7 @@ what is actually in effect and is the authority when this table and the binary d
 | `CLAUDE_ROSLYN_LSP_WORKSPACE_DIAGNOSTICS` | off | Opt-in workspace-wide diagnostics for files that are not open. Needs a full-solution compiler scope, which is the expensive setting. |
 | `CLAUDE_ROSLYN_LSP_FILE_WATCHER` | `1` | The file-watch bridge. Without it, a file created by a shell command or by git never joins its project and every later answer is silently stale. `lsp` only: the `mcp` half always watches, because it has no editor telling it what changed and because a repository that needs a restore does not finish loading without it. |
 | `CLAUDE_ROSLYN_LSP_SHARE` | `1` | Whether the `lsp` and `mcp` servers share one Roslyn per solution. Off makes each of them launch one of its own, which loads the solution twice and pays for it twice in memory. `getWorkspaceStatus` reports `engine: "owned"` or `"attached"`, so which of the two happened is never a guess. |
+| `CLAUDE_ROSLYN_LSP_SKILLS` | `1` | Whether the `mcp` server serves the workflow skill over the MCP Skills extension, to clients that load skills from MCP servers. Turn it off where the skill is installed another way, so a client does not list it twice; the Claude Code plugin turns it off for you. `mcp` only. |
 | `CLAUDE_ROSLYN_LSP_GC` | `workstation` | Which garbage collector the Roslyn child runs with: `workstation` or `server`. Workstation peaks around 577 MB on a 239-project solution where server peaks around 2 GB, and costs about eight seconds of load time. An explicit `DOTNET_gcServer` or `COMPlus_gcServer` in the environment wins over this and is left alone. |
 | `CLAUDE_ROSLYN_LSP_GC_CONSERVE` | `7` | The `DOTNET_GCConserveMemory` level, 0–9, the Roslyn child runs with: it caps how far the child's heap may grow past its live data, so less free space stays committed after a compacting collection. `0` sets nothing. An explicit `DOTNET_GCConserveMemory` or `COMPlus_GCConserveMemory` in the environment wins and is left alone. |
 | `CLAUDE_ROSLYN_LSP_IDLE_RECYCLE_MINUTES` | `20` | How long a session has to be idle before a Roslyn child that has grown past its threshold is shut down to give its memory back; the next request relaunches it. 0–10080; `0` is off. See [Memory](#memory-and-idle-sessions). |
@@ -934,7 +941,9 @@ which is a real bug a sibling project shipped and had reported. You never set th
 plugin launcher does, and `doctor` reports which variable a value actually came from.
 `CLAUDE_ROSLYN_LSP_HOME` is the single exception: the manifest sets it directly to
 `${CLAUDE_PLUGIN_DATA}`, which is a real directory Claude Code owns and has no blank case to guard
-against.
+against. The manifest also fixes one value instead of asking for it — `CLAUDE_ROSLYN_LSP_SKILLS=off`,
+under the prefixed name and in its MCP entry only, because the plugin installs the skill itself — and
+being read first, that value wins over your environment.
 
 ## doctor
 
@@ -969,7 +978,8 @@ the exit code means the live thing and not the checklist.
 `doctor` never downloads — a diagnostic that quietly spends 70 MB of somebody's tethered connection
 is a diagnostic they will not run again. `install` is the same command with the download allowed
 (`doctor --fix` is a synonym). Through `dnx`, use `doctor` rather than `--version`; `dnx` takes
-`--version` for itself.
+`--version` for itself. On Windows the exit code only survives `dotnet dnx`, not `dnx` (see
+[NuGet package (dnx)](#nuget-package-dnx)).
 
 ## Agent skill
 
@@ -990,6 +1000,48 @@ never greps for a line number first.
 The chosen solution and its score are logged **and** sent to the client once, because "which
 solution did it open" is the first question of any report about a repository with more than one.
 
+### From the MCP server itself
+
+The `mcp` server serves the skill too, over the MCP
+[Skills extension](https://modelcontextprotocol.io/extensions/skills/overview)
+(`io.modelcontextprotocol/skills`), as `claude-roslyn-lsp`: a client that loads skills from MCP servers
+gets the playbook with the tools and needs no second install. VS Code does so by default, and Claude
+Code from 2.1.331, over protocol revision 2026-07-28. The binary serves the copy it was built with, so
+the skill always describes the tools beside it. Where the same skill is installed another way, set
+`CLAUDE_ROSLYN_LSP_SKILLS=off` so the client does not list it twice. The Claude Code plugin does that
+for you, because it installs the skill itself — and it keeps installing it, because MCP skills are not
+available in `claude -p`, the Agent SDK, Bedrock or Vertex, API-key logins, or Team and Enterprise
+plans until an admin enables them.
+
+**Adding the server to Claude Code by hand, through `dnx`, needs one warm-up command.** Claude Code's
+v2 MCP runtime asks a stdio server whether it supports protocol revision 2026-07-28, which MCP skills
+need. With `MCP_PROTOCOL_NEGOTIATION` unset it "can skip asking a stdio server for 7 days, for
+example after the server exits when asked", and its troubleshooting table says a stdio server that
+takes over 3 seconds to start does not get that revision
+([Claude Code's MCP documentation](https://code.claude.com/docs/en/mcp), read 2026-11-28). The
+binary starts in milliseconds, but the first `dnx` start after an install or an upgrade downloads the
+package, and that can take longer. The server then runs on the earlier
+handshake for up to a week: every tool works, and the skill is not offered over MCP. So fill the
+package cache once, before the first start and again after every upgrade, with the version your
+configuration names:
+
+```bash
+dnx claude-roslyn-lsp@1.0.0 --yes doctor
+claude mcp add --transport stdio roslyn -- dnx claude-roslyn-lsp@1.0.0 --yes mcp
+```
+
+Whatever `doctor` reports, its exit code does not matter here: the run leaves the package in the
+cache. Do not use `--version` or `--help` for it, because `dnx` takes those for itself (see
+[NuGet package (dnx)](#nuget-package-dnx)). The skill is then listed as `roslyn:claude-roslyn-lsp`. If
+it still does not appear — the server's page in `/mcp` has no **Protocol** row — set
+`MCP_PROTOCOL_NEGOTIATION=auto` in Claude Code's environment and select **Reconnect** on the server in
+`/mcp`. Pointing the server at the [Native AOT binary](#native-aot-binary) instead of `dnx` takes the
+download out of its start altogether.
+
+**Plugin users are not affected.** The plugin turns MCP skills off and installs the skill itself, and
+this release adds nothing else that needs 2026-07-28 — no MCP tasks — so on the earlier handshake
+every tool works as it does on the newer one.
+
 ### Any other tool
 
 ```bash
@@ -1006,7 +1058,8 @@ cross-references every tool the skill names against the real, reflected tool inv
 directions, so the skill can neither name a tool that does not exist nor quietly omit one that does;
 another asserts that the plugin's skill path still resolves, that its version is the one in
 `CHANGELOG.md`, that both server entries run the same pinned package with only their verb differing,
-and that the `.cs` mapping that actually launches the LSP server is still there.
+and that the `.cs` mapping that actually launches the LSP server is still there; a third reads the
+served skill back through a real MCP client and requires the repository file, byte for byte.
 
 ## Troubleshooting
 
@@ -1057,6 +1110,13 @@ solution load on the next request. See [Memory, and idle sessions](#memory-and-i
 **A call after a quiet spell is as slow as the first one.** The language server was recycled while
 the session was idle, and that call reloaded it. `getWorkspaceStatus` says so: `recycles` counts how
 often it has happened and `lastRecycleAt` says when.
+
+**A server you added to Claude Code by hand, through `dnx`, offers no skill.** Its first start after
+an install or an upgrade was a package download, slow enough for Claude Code to keep it on the earlier
+protocol, which has no MCP skills, for up to seven days. Run `dnx claude-roslyn-lsp@1.0.0 --yes doctor`
+once, set `MCP_PROTOCOL_NEGOTIATION=auto`, and select **Reconnect** on the server in `/mcp` — see
+[From the MCP server itself](#from-the-mcp-server-itself). Plugin users are not affected: the plugin
+installs the skill itself.
 
 **You want to see what it is actually doing.** All logging goes to stderr — stdout is the protocol
 channel — and Claude Code shows it with `claude --debug`. `CLAUDE_ROSLYN_LSP_LOG_LEVEL=Debug` for the

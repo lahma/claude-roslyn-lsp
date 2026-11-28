@@ -409,7 +409,7 @@ public class ToolResultSizeTests
             engine.References.Add(Location(file, index, 28 + Digits(index)));
         }
 
-        await using var server = await InMemoryServer.StartAsync(engine, workspace.Root, Cancellation);
+        await using var server = await InMemoryServer.StartAsync(engine, workspace.Root, cancellationToken: Cancellation);
 
         var result = await server.Client.CallToolAsync(
             new CallToolRequestParams

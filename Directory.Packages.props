@@ -19,6 +19,10 @@
   <ItemGroup Label="Test">
     <PackageVersion Include="NUnit" Version="5.0.0" />
     <PackageVersion Include="NUnit3TestAdapter" Version="6.3.1" />
+    <!-- D117: the SDK's Skills client and verifier, which check the skill the server serves with the
+         core SDK's handlers. Test-only; pinned exactly like the SDK it extends, whose version it
+         depends on and nothing else. -->
+    <PackageVersion Include="ModelContextProtocol.Extensions.Skills" Version="[2.4.0]" />
   </ItemGroup>
 
 </Project>

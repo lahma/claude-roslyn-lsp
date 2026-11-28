@@ -40,6 +40,11 @@
 - Fixed: `resolveSymbol` failed outright when Roslyn refused to hover one of its candidates, as it
   can right after an edit moves a declaration and its symbol index lags behind. That candidate is
   now listed without a signature, and the note says to resolve again.
+- Fixed: a Roslyn download or start that timed out was swallowed as a cancellation, so the MCP tools
+  kept answering `loading` and the LSP server kept waiting until the readiness budget ran out. Both
+  now fail with a reason that says it timed out, and `install` and `doctor` report a timed-out
+  download instead of crashing. The download is also bounded as a whole, as it was meant to be: a
+  body that stalled part way through used to wait forever.
 - `findReferences` reads each file of a page once, where it read it once per reference. Roslyn stays
   pinned at 5.12.0-1.26426.8.
 

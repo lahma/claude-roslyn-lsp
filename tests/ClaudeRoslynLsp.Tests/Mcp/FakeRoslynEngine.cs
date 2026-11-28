@@ -96,6 +96,15 @@ internal sealed class FakeRoslynEngine : IRoslynEngine
     /// <summary>The new name the last <c>rename</c> asked for.</summary>
     internal string? RequestedNewName { get; private set; }
 
+    /// <summary>
+    /// Where the last <c>textDocument/references</c> asked, which is how a test tells which of two
+    /// symbols of one name the tool resolved.
+    /// </summary>
+    internal LspLocation? ReferencesAt { get; private set; }
+
+    /// <summary>Where the last <c>textDocument/rename</c> asked.</summary>
+    internal LspLocation? RenameAt { get; private set; }
+
     /// <summary>How many times the workspace pull ran, so a test can prove a cache hit skipped it.</summary>
     internal int WorkspaceDiagnosticCalls { get; private set; }
 
@@ -121,6 +130,7 @@ internal sealed class FakeRoslynEngine : IRoslynEngine
         CancellationToken cancellationToken)
     {
         Calls.Add(nameof(ReferencesAsync));
+        ReferencesAt = new LspLocation { Uri = uri, Range = LspRange.At(position) };
         return Task.FromResult<IReadOnlyList<LspLocation>>(References);
     }
 
@@ -140,6 +150,7 @@ internal sealed class FakeRoslynEngine : IRoslynEngine
     {
         Calls.Add(nameof(RenameAsync));
         RequestedNewName = newName;
+        RenameAt = new LspLocation { Uri = uri, Range = LspRange.At(position) };
         return Task.FromResult(RenameEdit);
     }
 

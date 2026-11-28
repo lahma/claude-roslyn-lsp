@@ -147,7 +147,7 @@ internal sealed class SymbolTools
             }
 
             var resolved = await ToolLookup
-                .FindOneAsync(context, "getTypeMembers", address, kind: null, cancellationToken)
+                .FindOneTypeAsync(context, "getTypeMembers", address, cancellationToken)
                 .ConfigureAwait(false);
 
             var symbols = await context.Engine

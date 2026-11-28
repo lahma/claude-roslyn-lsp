@@ -403,7 +403,7 @@ internal sealed class SymbolTools
     /// </summary>
     /// <remarks>
     /// Roslyn answers a symbol that nothing implements, overrides or derives from with the symbol
-    /// itself (C69) — an override in a sealed class, a class nobody derives from, an interface nobody
+    /// itself (C70) — an override in a sealed class, a class nobody derives from, an interface nobody
     /// implements yet — so a list of one that is the declaration the argument resolved to is that
     /// answer, and saying so is what stops a model reading it as one implementation. A partial type's
     /// own answer lists each of its declarations and is not recognised; the resolved symbol beside the

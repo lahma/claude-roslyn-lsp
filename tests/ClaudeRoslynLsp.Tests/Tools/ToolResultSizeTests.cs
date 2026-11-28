@@ -159,7 +159,7 @@ public class ToolResultSizeTests
 
         engine.Symbols.Add(Symbol("IShape", 11, shape, line: 0, character: 17, "project Core (net10.0)"));
 
-        // As Roslyn sends an implementation: a zero-length range at the start of the name (C69).
+        // As Roslyn sends an implementation: a zero-length range at the start of the name (C70).
         for (var index = 0; index < 1000; index++)
         {
             engine.Implementations.Add(new LspLocation { Uri = WorkspacePathGuard.ToUri(file), Range = Range(index, 20, index, 20) });

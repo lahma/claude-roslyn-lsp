@@ -231,7 +231,7 @@ public class McpToolsLiveTests : IDisposable
     /// </summary>
     /// <remarks>
     /// Exactly two answers, once each although <c>Hello.Core</c> is multi-targeted (C24), each with the
-    /// base list on its line and a range that covers the name Roslyn sent as an empty one (C69); the
+    /// base list on its line and a range that covers the name Roslyn sent as an empty one (C70); the
     /// interface member's two implementations the same way; and a sealed class nothing derives from,
     /// which Roslyn answers with the class itself.
     /// </remarks>

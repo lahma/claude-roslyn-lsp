@@ -52,7 +52,7 @@ on the declaration line `resolveSymbol` and `findReferences` already show, and s
 hierarchy, because `findReferences` answers who calls. The cost is `tools/list`: 1,970 characters,
 666 of them the description and input schema a model reads and the rest the output schema, so
 `ToolSchemaTests`' ceiling rose from 23,000 to 25,000 for this tool and nothing else. What the tool
-makes of Roslyn's answer follows C69. An empty range at a name is widened to the name, read off the
+makes of Roslyn's answer follows C70. An empty range at a name is widened to the name, read off the
 line that is read anyway. A location outside the workspace is dropped, as `findReferences` drops
 one, and an answer made only of those says so. An answer that is only the symbol's own declaration
 — Roslyn's answer when nothing implements, overrides or derives from it — says that too, because a

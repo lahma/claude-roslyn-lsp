@@ -153,7 +153,7 @@ multi-targeted), against **Quartz.NET** (`Quartz.slnx`, 30 projects) and against
 - **C26** Roslyn advertises `semanticTokensProvider`, `codeLensProvider`, `inlayHintProvider`
   and `_vs_onAutoInsertProvider` statically even when the client declared none; an adapter that
   authors its own capability document must filter what it forwards.
-- **C69** `textDocument/implementation` answers `Location[]` whatever `linkSupport` says, and every
+- **C70** `textDocument/implementation` answers `Location[]` whatever `linkSupport` says, and every
   location is a **zero-length** range at the start of a declaration's name: the handler navigates to
   a position rather than selecting the span (dotnet/roslyn#75418,
   `src/LanguageServer/Protocol/Handler/References/FindImplementationsHandler.cs`). An interface or an

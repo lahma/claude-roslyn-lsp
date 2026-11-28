@@ -17,7 +17,7 @@ namespace ClaudeRoslynLsp.Tests.Tools;
 /// range at the start of each declaration's name, one location per declaration of a partial type, a
 /// source-generated part under a URI that is not a file at all, one copy per target framework of a
 /// multi-targeted project, and — when nothing implements, overrides or derives from the symbol — the
-/// symbol's own declaration instead of an empty list (C69, read off <c>FindImplementationsHandler.cs</c>
+/// symbol's own declaration instead of an empty list (C70, read off <c>FindImplementationsHandler.cs</c>
 /// and <c>AbstractFindUsagesService_FindImplementations.cs</c> in <c>dotnet/roslyn</c>).
 /// </para>
 /// <para>

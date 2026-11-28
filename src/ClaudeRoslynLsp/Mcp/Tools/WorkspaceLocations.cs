@@ -28,7 +28,7 @@ namespace ClaudeRoslynLsp.Mcp.Tools;
 /// <para>
 /// <b>A zero-length range is widened to the name that starts there.</b> Roslyn answers
 /// <c>textDocument/implementation</c> with an empty range at the start of each declaration's name,
-/// because its handler navigates to a position rather than selecting a span (C69), where every other
+/// because its handler navigates to a position rather than selecting a span (C70), where every other
 /// answer here covers the name. Reading the end off the line, which is being read anyway, gives both
 /// tools one shape. A reference's range is never empty, so <c>findReferences</c> reports what it
 /// reported before.

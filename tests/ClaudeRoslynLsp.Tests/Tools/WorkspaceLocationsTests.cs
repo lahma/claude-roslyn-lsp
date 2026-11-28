@@ -52,7 +52,7 @@ public class WorkspaceLocationsTests
 
     /// <summary>
     /// Roslyn sends an implementation as a zero-length range at the start of the declaration's name
-    /// (C69), so the end is read off the line: the name that starts there, a verbatim one included.
+    /// (C70), so the end is read off the line: the name that starts there, a verbatim one included.
     /// Where no name starts at the position the range is left as Roslyn sent it.
     /// </summary>
     [Test]

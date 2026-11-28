@@ -41,7 +41,7 @@ internal sealed class SessionHarness : IAsyncDisposable
     /// <param name="sampleMemory">The idle policy's memory sampler; the real process when null.</param>
     /// <param name="solution">What the session opens.</param>
     /// <param name="compactor">What the idle policy asks to give memory back; nothing when null.</param>
-    /// <param name="generatedDocuments">Where generated documents are written (D121); nowhere when null.</param>
+    /// <param name="generatedDocuments">Where generated documents are written (D120); nowhere when null.</param>
     internal SessionHarness(
         IRoslynConnectionFactory factory,
         TimeProvider? time = null,

@@ -101,7 +101,7 @@ internal static partial class LspAdapterServer
             // name a process id that is not theirs, and forcing a collection in whatever process
             // happens to have it would be a side effect on somebody else's program.
             compactor: launched ? new DiagnosticsIpcCompactor(logger) : null,
-            // D121: under the home, whichever backend this is, so a scripted one that names a generated
+            // D120: under the home, whichever backend this is, so a scripted one that names a generated
             // document is materialised exactly as a real one would be.
             generatedDocumentsRoot: paths.GeneratedDocumentsDirectory);
 

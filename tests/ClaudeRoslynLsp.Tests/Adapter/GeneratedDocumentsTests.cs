@@ -12,7 +12,7 @@ using NUnit.Framework;
 namespace ClaudeRoslynLsp.Tests.Adapter;
 
 /// <summary>
-/// D121: a navigation answer never hands the client a <c>roslyn-source-generated:</c> URI it cannot
+/// D120: a navigation answer never hands the client a <c>roslyn-source-generated:</c> URI it cannot
 /// open (C69).
 /// </summary>
 /// <remarks>

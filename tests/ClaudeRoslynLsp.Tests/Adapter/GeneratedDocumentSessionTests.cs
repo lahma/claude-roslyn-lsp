@@ -11,7 +11,7 @@ using NUnit.Framework;
 namespace ClaudeRoslynLsp.Tests.Adapter;
 
 /// <summary>
-/// D121 through a whole session: what the client is answered, what Roslyn is asked, and what it is
+/// D120 through a whole session: what the client is answered, what Roslyn is asked, and what it is
 /// never told.
 /// </summary>
 /// <remarks>
@@ -196,7 +196,7 @@ public class GeneratedDocumentSessionTests
             Is.EqualTo(GeneratedDocumentsTests.GeneratedUri));
     }
 
-    /// <summary>A session with nowhere to write passes the answer on exactly as before D121.</summary>
+    /// <summary>A session with nowhere to write passes the answer on exactly as before D120.</summary>
     [Test]
     public async Task ASessionWithNowhereToWriteForwardsTheAnswerAsItWas()
     {

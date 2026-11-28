@@ -115,7 +115,7 @@ internal sealed partial class AdapterSession : IAdapterChannel, ISharedEngineHos
     /// </param>
     /// <param name="compactor">What asks the child to give memory back before a recycle (D101).</param>
     /// <param name="generatedDocumentsRoot">
-    /// Where a generated document a navigation answer names is written for the client to read (D121):
+    /// Where a generated document a navigation answer names is written for the client to read (D120):
     /// <c>&lt;home&gt;/generated</c>. Null leaves such an answer as Roslyn gave it, which is what the
     /// mediation's own tests drive the session with, so that none of them writes into a real home.
     /// </param>
@@ -539,7 +539,7 @@ internal sealed partial class AdapterSession : IAdapterChannel, ISharedEngineHos
         // relaunched, and the request is then sent again under a fresh id rather than refused (D74).
         var outboundId = _serverBound.Forward(info.Id, info.IdToken(body), info.Method!, body);
 
-        // D121: a request about a materialised file names the generated document Roslyn knows. Mapped
+        // D120: a request about a materialised file names the generated document Roslyn knows. Mapped
         // here, after the gate, rather than before it, so a replay maps the client's bytes afresh against
         // whatever the relaunched backend has been asked about since.
         if (_generated?.MapRequest(body) is { } mapped)
@@ -574,7 +574,7 @@ internal sealed partial class AdapterSession : IAdapterChannel, ISharedEngineHos
     /// </remarks>
     private void HandleDocumentNotification(byte[] body, string method)
     {
-        // D121: a materialised generated document is Roslyn's own text. Opening it would add a
+        // D120: a materialised generated document is Roslyn's own text. Opening it would add a
         // misc-files copy beside the generated one (C28), and an edit to it is an edit to a read-only
         // copy nobody reads back; requests about it reach Roslyn under the generated URI instead.
         if (_generated?.IsGeneratedDocumentNotification(body) == true)
@@ -807,7 +807,7 @@ internal sealed partial class AdapterSession : IAdapterChannel, ISharedEngineHos
         // during its startup, which is the only set that is true.
         _registrations.Clear();
 
-        // D121: so is every generated document id the previous backend minted (C69).
+        // D120: so is every generated document id the previous backend minted (C69).
         _generated?.Forget();
 
         ServerEndpoint? retired;
@@ -998,7 +998,7 @@ internal sealed partial class AdapterSession : IAdapterChannel, ISharedEngineHos
 
     /// <summary>
     /// Answers the client once every generated document a navigation answer names is a file it can
-    /// read (D121, C69).
+    /// read (D120, C69).
     /// </summary>
     /// <remarks>
     /// The second result this adapter rewrites, after call hierarchy's de-duplication (D58), and it
@@ -1038,7 +1038,7 @@ internal sealed partial class AdapterSession : IAdapterChannel, ISharedEngineHos
     /// Rewrites a call-hierarchy answer without its per-target-framework duplicates (C24).
     /// </summary>
     /// <remarks>
-    /// One of the two places the adapter rewrites a <em>result</em> rather than an id (D121 is the
+    /// One of the two places the adapter rewrites a <em>result</em> rather than an id (D120 is the
     /// other), and it is worth the exception. A multi-targeted project reports every call once per
     /// framework, which an agent reads as several distinct call sites: it reports the wrong number of
     /// callers, and a walk down the tree does every branch twice. Reserialisation is confined to the array itself — each
@@ -1352,7 +1352,7 @@ internal sealed partial class AdapterSession : IAdapterChannel, ISharedEngineHos
 
         if (replaced)
         {
-            // D121: a new Roslyn behind the host minted new document ids (C69).
+            // D120: a new Roslyn behind the host minted new document ids (C69).
             _generated?.Forget();
         }
 
@@ -2131,7 +2131,7 @@ internal sealed partial class AdapterSession : IAdapterChannel, ISharedEngineHos
         [LoggerMessage(
             EventId = 135,
             Level = LogLevel.Debug,
-            Message = "Kept a {Method} for a materialised generated document away from Roslyn, which owns that text (D121).")]
+            Message = "Kept a {Method} for a materialised generated document away from Roslyn, which owns that text (D120).")]
         internal static partial void GeneratedDocumentNotification(ILogger logger, string method);
 
         [LoggerMessage(

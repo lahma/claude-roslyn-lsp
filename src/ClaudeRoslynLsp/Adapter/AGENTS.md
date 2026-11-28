@@ -234,9 +234,9 @@ frameworks. The key is (uri, selectionRange), because `selectionRange` is the id
 is what differs; survivors are copied verbatim, so the opaque payload the next request must
 round-trip is untouched; an entry whose key cannot be read is kept, because dropping what this code
 did not understand would turn a shape change in Roslyn into a silently shorter answer; and an answer
-with nothing to remove keeps its bytes. D121 is the one other result the adapter rewrites.
+with nothing to remove keeps its bytes. D120 is the one other result the adapter rewrites.
 
-**D121 — A generated document a navigation answer names becomes a file, not a dropped location
+**D120 — A generated document a navigation answer names becomes a file, not a dropped location
 (C69).** No client here can open `roslyn-source-generated:`, and dropping is wrong when that half
 is the whole answer (`[GeneratedRegex]`, `[LibraryImport]`): "nothing found" is worse than a
 location. So, as Roslyn does for metadata (C25), `Adapter/GeneratedDocuments` fetches each named

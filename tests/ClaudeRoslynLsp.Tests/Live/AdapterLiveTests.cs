@@ -178,7 +178,7 @@ public class AdapterLiveTests
     }
 
     /// <summary>
-    /// D121 against the real server: navigation into a <c>[GeneratedRegex]</c> partial answers a file
+    /// D120 against the real server: navigation into a <c>[GeneratedRegex]</c> partial answers a file
     /// the client can read, holding the generated member, and a request on that file is answered about
     /// the generated document rather than about a misc file (C69, C28).
     /// </summary>

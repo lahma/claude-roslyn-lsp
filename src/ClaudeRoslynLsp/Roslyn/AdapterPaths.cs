@@ -61,7 +61,7 @@ internal sealed record AdapterPaths
     /// </remarks>
     internal string RoslynLogDirectory => Path.Combine(Home, "logs", "roslyn");
 
-    /// <summary>Where the text of a source-generated document is written for a client to read (D121).</summary>
+    /// <summary>Where the text of a source-generated document is written for a client to read (D120).</summary>
     /// <remarks>
     /// Under <see cref="Home"/> and never inside the workspace: these are copies of what Roslyn holds
     /// in memory, and a copy beside the sources would be picked up by the project's own globs as a

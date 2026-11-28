@@ -9,7 +9,7 @@ namespace ClaudeRoslynLsp.Adapter;
 
 /// <summary>
 /// Turns the <c>roslyn-source-generated:</c> locations in a navigation answer into files a client can
-/// read, and maps a request about one of those files back to the document Roslyn knows (D121, C69).
+/// read, and maps a request about one of those files back to the document Roslyn knows (D120, C69).
 /// </summary>
 /// <remarks>
 /// <para>
@@ -244,7 +244,7 @@ internal sealed partial class GeneratedDocuments
 
     /// <summary>
     /// Whether a document notification is about a file under this directory, which Roslyn must never
-    /// be told about (D121).
+    /// be told about (D120).
     /// </summary>
     /// <remarks>
     /// By where the file is rather than by whether this process wrote it: a file a previous process

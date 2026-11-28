@@ -80,7 +80,10 @@ processes at the same instant (D23 has not landed), and on a first run both woul
 MB. A named mutex is the obvious answer and the wrong one: its name is per-session on Windows and it
 does not exist at all across containers sharing a mounted cache. `<cache>/<version>/<rid>.lock`
 opened `FileShare.None` is understood by every platform that can host the cache; the loser polls
-every 250 ms for up to ten minutes, then re-checks the cache and finds it warm.
+every 250 ms for up to ten minutes, then re-checks the cache and finds it warm. Any `IOException` on
+the lock file counts as held, on purpose: a sharing violation and a disk error share that type, and
+misreading one would fail the very start this lock exists for; a real disk error is still reported,
+after the wait.
 
 **D30 — Everything under `tools/net10.0/<rid>/`, and nothing outside it.** 163 top-level files plus
 `BuildHost-net472/`, `BuildHost-netcore/`, `Targets/` and thirteen satellite-resource folders (C1).

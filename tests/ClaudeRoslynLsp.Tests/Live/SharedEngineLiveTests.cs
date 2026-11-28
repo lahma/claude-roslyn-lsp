@@ -622,7 +622,7 @@ public class SharedEngineLiveTests
                 () => solutionPath,
                 TimeProvider.System,
                 logger,
-                generatedDocumentsRoot: generatedDocuments);
+                generatedDocuments: generatedDocuments is null ? null : new GeneratedDocuments(generatedDocuments, TimeProvider.System, logger));
 
             (factory as SharingRoslynFactory)?.Own(Session);
 

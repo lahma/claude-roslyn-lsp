@@ -196,6 +196,37 @@ public class GeneratedDocumentSessionTests
             Is.EqualTo(GeneratedDocumentsTests.GeneratedUri));
     }
 
+    /// <summary>
+    /// Never fail the response: a materialiser that breaks in a way nobody planned for — here a writer
+    /// with a bug in it — still lets Roslyn's own answer through under the client's id, instead of
+    /// leaving the request unanswered for ever, which a client reports as a hang rather than an error.
+    /// </summary>
+    [Test]
+    public async Task AMaterialiserThatThrowsStillDeliversRoslynsAnswer()
+    {
+        var broken = new GeneratedDocuments(
+            Root,
+            TimeProvider.System,
+            NullLogger.Instance,
+            write: static (_, _) => throw new InvalidOperationException("a writer with a bug in it"));
+
+        var (harness, backend) = await StartAsync(GeneratingScript(serveText: true), broken);
+        await using var __ = harness;
+
+        await harness.SendAsync(Request(70, "textDocument/implementation", Position(PatternsUri)), Cancellation);
+
+        var response = await harness.AwaitResponseAsync(70, Cancellation);
+        var result = response.GetProperty("result");
+
+        Assert.That(response.TryGetProperty("error", out _), Is.False);
+        Assert.That(result.GetArrayLength(), Is.EqualTo(2));
+        Assert.That(result[0].GetProperty("uri").GetString(), Is.EqualTo(PatternsUri));
+        Assert.That(result[1].GetProperty("uri").GetString(), Is.EqualTo(GeneratedDocumentsTests.GeneratedUri));
+
+        // It got as far as the write, so what was caught is the bug and not an earlier refusal.
+        Assert.That(backend.ReceivedMethods, Has.Exactly(1).EqualTo("workspace/textDocumentContent"));
+    }
+
     /// <summary>A session with nowhere to write passes the answer on exactly as before D120.</summary>
     [Test]
     public async Task ASessionWithNowhereToWriteForwardsTheAnswerAsItWas()
@@ -218,10 +249,15 @@ public class GeneratedDocumentSessionTests
 
     private const string GeneratedRange = """{"start":{"line":19,"character":75},"end":{"line":19,"character":81}}""";
 
-    private async Task<(SessionHarness Harness, FakeRoslynServer Backend)> StartAsync(FakeRoslynScript script)
+    private async Task<(SessionHarness Harness, FakeRoslynServer Backend)> StartAsync(
+        FakeRoslynScript script,
+        GeneratedDocuments? documents = null)
     {
         var factory = new InProcessFakeRoslynFactory(NullLogger.Instance, script);
-        var harness = new SessionHarness(factory, solution: "/w/Fixture/Fixture.slnx", generatedDocuments: Root);
+        var harness = new SessionHarness(
+            factory,
+            solution: "/w/Fixture/Fixture.slnx",
+            generatedDocuments: documents ?? new GeneratedDocuments(Root, TimeProvider.System, NullLogger.Instance));
 
         await harness.HandshakeAsync(Cancellation);
         await SessionHarness.WaitAsync(() => harness.Session.Gate.State == ReadinessState.ProjectsLoaded, Cancellation);

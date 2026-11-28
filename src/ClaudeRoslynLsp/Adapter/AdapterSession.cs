@@ -114,10 +114,11 @@ internal sealed partial class AdapterSession : IAdapterChannel, ISharedEngineHos
     /// tests pass a function, because a real Roslyn's memory is not something a test can arrange.
     /// </param>
     /// <param name="compactor">What asks the child to give memory back before a recycle (D101).</param>
-    /// <param name="generatedDocumentsRoot">
-    /// Where a generated document a navigation answer names is written for the client to read (D120):
-    /// <c>&lt;home&gt;/generated</c>. Null leaves such an answer as Roslyn gave it, which is what the
-    /// mediation's own tests drive the session with, so that none of them writes into a real home.
+    /// <param name="generatedDocuments">
+    /// What turns a generated document a navigation answer names into a file the client can read
+    /// (D120), over <c>&lt;home&gt;/generated</c>. Null leaves such an answer as Roslyn gave it, which is
+    /// what the mediation's own tests drive the session with, so that none of them writes into a real
+    /// home.
     /// </param>
     internal AdapterSession(
         Stream clientInput,
@@ -130,7 +131,7 @@ internal sealed partial class AdapterSession : IAdapterChannel, ISharedEngineHos
         Func<WorkspaceSelection>? selectWorkspace = null,
         Func<int, long?>? sampleMemory = null,
         IBackendCompactor? compactor = null,
-        string? generatedDocumentsRoot = null)
+        GeneratedDocuments? generatedDocuments = null)
     {
         ArgumentNullException.ThrowIfNull(factory);
         ArgumentNullException.ThrowIfNull(options);
@@ -150,10 +151,7 @@ internal sealed partial class AdapterSession : IAdapterChannel, ISharedEngineHos
         _progress = new ProgressTracker(logger);
         _supervisor = new RoslynSupervisor(time, logger);
 
-        if (generatedDocumentsRoot is { Length: > 0 } generatedRoot)
-        {
-            _generated = new GeneratedDocuments(generatedRoot, time, logger);
-        }
+        _generated = generatedDocuments;
 
         if (options.Diagnostics)
         {
@@ -1003,8 +1001,11 @@ internal sealed partial class AdapterSession : IAdapterChannel, ISharedEngineHos
     /// <remarks>
     /// The second result this adapter rewrites, after call hierarchy's de-duplication (D58), and it
     /// composes with it: the duplicates go first, so a document named once per framework is fetched
-    /// once. Never throws — a failure costs a location inside <see cref="GeneratedDocuments"/>, and an
-    /// answer this cannot read goes out as Roslyn sent it.
+    /// once. <b>The answer is always posted.</b> A failure the component expects costs a location inside
+    /// <see cref="GeneratedDocuments"/>; anything else — a writer or path bug, a session stopping under
+    /// it, an edit nobody has made yet — is caught here and the answer goes out as Roslyn sent it, after
+    /// the id rewrite. Nothing awaits this task, so an exception that escaped it would leave the client's
+    /// request unanswered for ever: a hang, which is worse than the unreadable location it was avoiding.
     /// </remarks>
     private async Task MaterializeThenPostAsync(
         GeneratedDocuments generated,
@@ -1012,12 +1013,15 @@ internal sealed partial class AdapterSession : IAdapterChannel, ISharedEngineHos
         LspMessageInfo info,
         PendingRequest pending)
     {
-        var outbound = CallHierarchyDeduplicator.Applies(pending.Method)
-            ? DeduplicateCallHierarchy(body, pending)
-            : LspMessageScanner.RewriteId(body, info, pending.OriginalIdToken!);
+        var outbound = LspMessageScanner.RewriteId(body, info, pending.OriginalIdToken!);
 
         try
         {
+            if (CallHierarchyDeduplicator.Applies(pending.Method))
+            {
+                outbound = DeduplicateCallHierarchy(body, pending);
+            }
+
             using var document = JsonDocument.Parse(outbound);
 
             if (document.RootElement.TryGetProperty("result", out var result)
@@ -1026,7 +1030,7 @@ internal sealed partial class AdapterSession : IAdapterChannel, ISharedEngineHos
                 outbound = JsonRpcErrors.RawResult(pending.OriginalIdToken!, rewritten);
             }
         }
-        catch (JsonException exception)
+        catch (Exception exception) when (exception is not OutOfMemoryException)
         {
             Log.MaterializationFailed(_logger, pending.Method, exception);
         }
@@ -2136,8 +2140,8 @@ internal sealed partial class AdapterSession : IAdapterChannel, ISharedEngineHos
 
         [LoggerMessage(
             EventId = 136,
-            Level = LogLevel.Debug,
-            Message = "A {Method} answer naming a generated document could not be read; it was forwarded as Roslyn sent it.")]
+            Level = LogLevel.Warning,
+            Message = "Materialising the generated documents a {Method} answer names failed; the answer was forwarded as Roslyn sent it (D120).")]
         internal static partial void MaterializationFailed(ILogger logger, string method, Exception exception);
 
         [LoggerMessage(

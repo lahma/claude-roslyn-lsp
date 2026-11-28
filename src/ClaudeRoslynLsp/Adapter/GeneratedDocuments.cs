@@ -99,6 +99,7 @@ internal sealed partial class GeneratedDocuments
     private readonly byte[]? _marker;
     private readonly TimeProvider _time;
     private readonly ILogger _logger;
+    private readonly Action<string, byte[]> _write;
 
     private int _swept;
 
@@ -106,7 +107,12 @@ internal sealed partial class GeneratedDocuments
     /// <param name="root">Where the files go: <c>&lt;home&gt;/generated</c> (D27).</param>
     /// <param name="time">The clock the fetch budget runs on.</param>
     /// <param name="logger">The stderr log.</param>
-    internal GeneratedDocuments(string root, TimeProvider time, ILogger logger)
+    /// <param name="write">
+    /// How a document's bytes reach the disk; null writes them atomically and read-only. A parameter so
+    /// that a test can make the writer fail the way a bug would, which no real file system does on
+    /// demand — the session must still answer its client when that happens.
+    /// </param>
+    internal GeneratedDocuments(string root, TimeProvider time, ILogger logger, Action<string, byte[]>? write = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(root);
         ArgumentNullException.ThrowIfNull(time);
@@ -116,6 +122,7 @@ internal sealed partial class GeneratedDocuments
         _rootWithSeparator = _root + Path.DirectorySeparatorChar;
         _time = time;
         _logger = logger;
+        _write = write ?? WriteFile;
 
         // The file systems' own rule: NTFS and APFS fold case, ext4 does not.
         _comparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
@@ -308,7 +315,7 @@ internal sealed partial class GeneratedDocuments
 
         try
         {
-            WriteFile(path, Utf8.GetBytes(text));
+            _write(path, Utf8.GetBytes(text));
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or NotSupportedException)
         {

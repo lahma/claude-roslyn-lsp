@@ -103,7 +103,7 @@ internal static partial class LspAdapterServer
             compactor: launched ? new DiagnosticsIpcCompactor(logger) : null,
             // D120: under the home, whichever backend this is, so a scripted one that names a generated
             // document is materialised exactly as a real one would be.
-            generatedDocumentsRoot: paths.GeneratedDocumentsDirectory);
+            generatedDocuments: new GeneratedDocuments(paths.GeneratedDocumentsDirectory, TimeProvider.System, logger));
 
         // The seam runs both ways by construction: the session takes the factory, and the factory
         // needs something to host with. Claimed here, before anything can connect (D92).

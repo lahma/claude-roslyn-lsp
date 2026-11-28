@@ -45,6 +45,10 @@
   now fail with a reason that says it timed out, and `install` and `doctor` report a timed-out
   download instead of crashing. The download is also bounded as a whole, as it was meant to be: a
   body that stalled part way through used to wait forever.
+- Fixed: `install` and `doctor` crashed on a Roslyn download that broke part way, from a connection
+  reset, a full disk or a cache directory that cannot be written. They now report it as a failed
+  step of the resolution chain that says nothing was installed and to run
+  `claude-roslyn-lsp install` again.
 - `findReferences` reads each file of a page once, where it read it once per reference. Roslyn stays
   pinned at 5.12.0-1.26426.8.
 

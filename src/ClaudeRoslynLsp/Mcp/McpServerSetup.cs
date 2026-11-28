@@ -118,6 +118,11 @@ internal static class McpServerSetup
         // so that no tool signature carries a parameter the schema then has to exclude.
         ToolErrors.UseLoggerFactory(provider.GetRequiredService<ILoggerFactory>());
 
+        // The first moment a logger exists to say which values the configuration could not use (D10).
+        RejectedValue.Report(
+            provider.GetRequiredService<ILoggerFactory>().CreateLogger(typeof(ClaudeRoslynLspOptions).Namespace!),
+            options.RejectedValues);
+
         // The SDK registers McpServer as a singleton; running it directly is the SDK's own AOT
         // test-app shape (D5).
         var server = provider.GetRequiredService<McpServer>();

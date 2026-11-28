@@ -11,12 +11,13 @@ namespace ClaudeRoslynLsp.Configuration;
 /// </summary>
 /// <remarks>
 /// <para>
-/// <see cref="FromEnvironment()"/> never throws. A malformed number or log level falls back to the
-/// documented default, because failing startup over a typo would leave the client with a dead
+/// <see cref="FromEnvironment()"/> never throws. A malformed number, flag or log level falls back to
+/// the documented default, because failing startup over a typo would leave the client with a dead
 /// process and no way to see why — stdout is the protocol channel in both server modes, so there is
-/// nowhere to complain. Anything genuinely unusable (a solution path that does not exist, a Roslyn
-/// directory with no server in it) surfaces later as a live, non-crashing failure state with a
-/// <c>doctor</c> hint.
+/// nowhere to complain. The fallback is recorded in <see cref="RejectedValues"/>, which <c>lsp</c>,
+/// <c>mcp</c> and <c>doctor</c> log to stderr and <c>doctor</c> lists (D10). Anything genuinely
+/// unusable (a solution path that does not exist, a Roslyn directory with no server in it) surfaces
+/// later as a live, non-crashing failure state with a <c>doctor</c> hint.
 /// </para>
 /// <para>
 /// Values that only later work packages consume are kept as trimmed strings here rather than parsed
@@ -315,6 +316,18 @@ internal sealed record ClaudeRoslynLspOptions
     /// </summary>
     internal string? RoslynOptionsJson { get; init; }
 
+    /// <summary>
+    /// Every value read here that could not be used and fell back, in the order read; empty when
+    /// every one was usable (D10).
+    /// </summary>
+    /// <remarks>
+    /// Recorded rather than logged, because the options exist before any logger does:
+    /// <see cref="RejectedValue.Report"/> logs them once a verb's logger exists, and <c>doctor</c>
+    /// lists them. The empty list is one shared instance, so two reads of one environment are still
+    /// equal records, which <c>ConfigurationTests</c> compares.
+    /// </remarks>
+    internal IReadOnlyList<RejectedValue> RejectedValues { get; init; } = [];
+
     /// <summary>Reads the options from the process environment.</summary>
     internal static ClaudeRoslynLspOptions FromEnvironment() =>
         FromEnvironment(static name => Environment.GetEnvironmentVariable(name));
@@ -328,6 +341,7 @@ internal sealed record ClaudeRoslynLspOptions
     {
         ArgumentNullException.ThrowIfNull(read);
 
+        var rejected = new List<RejectedValue>();
         var solution = ReadConfiguredWithSource(read, "CLAUDE_ROSLYN_LSP_SOLUTION");
         var roslynPath = ReadAliasedWithSource(read, "CLAUDE_ROSLYN_LSP_ROSLYN_PATH", "CLAUDE_ROSLYN_LSP_SERVER_PATH");
         var gcConserve = ReadInt32WithSource(
@@ -335,9 +349,10 @@ internal sealed record ClaudeRoslynLspOptions
             "CLAUDE_ROSLYN_LSP_GC_CONSERVE",
             DefaultGcConserveMemory,
             0,
-            MaxGcConserveMemory);
+            MaxGcConserveMemory,
+            rejected);
 
-        return new ClaudeRoslynLspOptions
+        var options = new ClaudeRoslynLspOptions
         {
             Solution = solution.Value,
             SolutionVariable = solution.Source,
@@ -348,20 +363,21 @@ internal sealed record ClaudeRoslynLspOptions
             RoslynArguments = ReadConfigured(read, "CLAUDE_ROSLYN_LSP_ROSLYN_ARGS"),
             CacheDirectory = ReadConfigured(read, "CLAUDE_ROSLYN_LSP_CACHE_DIR"),
             Home = ReadConfigured(read, "CLAUDE_ROSLYN_LSP_HOME"),
-            Offline = ReadBoolean(read, "CLAUDE_ROSLYN_LSP_OFFLINE", defaultValue: false),
+            Offline = ReadBoolean(read, "CLAUDE_ROSLYN_LSP_OFFLINE", defaultValue: false, rejected),
             Transport = ReadConfigured(read, "CLAUDE_ROSLYN_LSP_TRANSPORT"),
             ReadyTimeoutSeconds = ReadInt32(
                 read,
                 "CLAUDE_ROSLYN_LSP_READY_TIMEOUT_SECONDS",
                 DefaultReadyTimeoutSeconds,
                 MinReadyTimeoutSeconds,
-                MaxReadyTimeoutSeconds),
-            Diagnostics = ReadBoolean(read, "CLAUDE_ROSLYN_LSP_DIAGNOSTICS", defaultValue: true),
+                MaxReadyTimeoutSeconds,
+                rejected),
+            Diagnostics = ReadBoolean(read, "CLAUDE_ROSLYN_LSP_DIAGNOSTICS", defaultValue: true, rejected),
             DiagnosticMinSeverity = ReadConfigured(read, "CLAUDE_ROSLYN_LSP_DIAGNOSTIC_MIN_SEVERITY"),
             WorkspaceDiagnostics = ReadConfigured(read, "CLAUDE_ROSLYN_LSP_WORKSPACE_DIAGNOSTICS"),
-            FileWatcher = ReadBoolean(read, "CLAUDE_ROSLYN_LSP_FILE_WATCHER", defaultValue: true),
-            Share = ReadBoolean(read, "CLAUDE_ROSLYN_LSP_SHARE", defaultValue: true),
-            ServeSkills = ReadBoolean(read, "CLAUDE_ROSLYN_LSP_SKILLS", defaultValue: true),
+            FileWatcher = ReadBoolean(read, "CLAUDE_ROSLYN_LSP_FILE_WATCHER", defaultValue: true, rejected),
+            Share = ReadBoolean(read, "CLAUDE_ROSLYN_LSP_SHARE", defaultValue: true, rejected),
+            ServeSkills = ReadBoolean(read, "CLAUDE_ROSLYN_LSP_SKILLS", defaultValue: true, rejected),
             GarbageCollector = ReadConfigured(read, "CLAUDE_ROSLYN_LSP_GC"),
             GcConserveMemory = gcConserve.Value,
             GcConserveMemoryVariable = gcConserve.Source,
@@ -370,21 +386,32 @@ internal sealed record ClaudeRoslynLspOptions
                 "CLAUDE_ROSLYN_LSP_IDLE_RECYCLE_MINUTES",
                 DefaultIdleRecycleMinutes,
                 0,
-                MaxIdleMinutes),
+                MaxIdleMinutes,
+                rejected),
             RecycleGrowthFactor = ReadDouble(
                 read,
                 "CLAUDE_ROSLYN_LSP_RECYCLE_GROWTH_FACTOR",
                 DefaultRecycleGrowthFactor,
                 MinRecycleGrowthFactor,
-                MaxRecycleGrowthFactor),
-            IdleShutdownMinutes = ReadInt32(read, "CLAUDE_ROSLYN_LSP_IDLE_SHUTDOWN_MINUTES", 0, 0, MaxIdleMinutes),
-            LogLevel = ReadLogLevel(read, "CLAUDE_ROSLYN_LSP_LOG_LEVEL") ?? DefaultLogLevel,
-            RoslynLogLevel = ReadLogLevel(read, "CLAUDE_ROSLYN_LSP_ROSLYN_LOG_LEVEL"),
+                MaxRecycleGrowthFactor,
+                rejected),
+            IdleShutdownMinutes = ReadInt32(read, "CLAUDE_ROSLYN_LSP_IDLE_SHUTDOWN_MINUTES", 0, 0, MaxIdleMinutes, rejected),
+            LogLevel = ReadLogLevel(read, "CLAUDE_ROSLYN_LSP_LOG_LEVEL", $"the default ({DefaultLogLevel})", rejected)
+                       ?? DefaultLogLevel,
+            RoslynLogLevel = ReadLogLevel(
+                read,
+                "CLAUDE_ROSLYN_LSP_ROSLYN_LOG_LEVEL",
+                $"Roslyn's default level ({Roslyn.RoslynLaunchRequest.DefaultRoslynLogLevel})",
+                rejected),
 
             // Deliberately not trimmed of anything but surrounding whitespace: it is a JSON document
             // and its own parser is the only thing entitled to an opinion about its contents.
             RoslynOptionsJson = ReadConfigured(read, "CLAUDE_ROSLYN_LSP_OPTIONS"),
         };
+
+        // Set once every read above has had its say. With nothing rejected the default stays, which
+        // is the one shared empty list.
+        return rejected.Count == 0 ? options : options with { RejectedValues = [.. rejected] };
     }
 
     /// <summary>
@@ -402,8 +429,9 @@ internal sealed record ClaudeRoslynLspOptions
 
     /// <summary>The same read, reporting <em>which</em> variable supplied the value.</summary>
     /// <remarks>
-    /// Only the two values <c>doctor</c> has to explain need this. "Set" without "set from where" is
-    /// exactly the report that makes a shadowed plugin option take an afternoon to find.
+    /// The values <c>doctor</c> has to explain need this, and so does every parsed value, whose
+    /// rejection names the variable to change. "Set" without "set from where" is exactly the report
+    /// that makes a shadowed plugin option take an afternoon to find.
     /// </remarks>
     /// <param name="read">The environment reader.</param>
     /// <param name="name">The plain variable name.</param>
@@ -440,18 +468,18 @@ internal sealed record ClaudeRoslynLspOptions
         return string.IsNullOrWhiteSpace(raw) ? null : raw.Trim();
     }
 
-    /// <summary>Parses an integer, falling back to <paramref name="defaultValue"/> when unparsable or out of range.</summary>
-    private static int ReadInt32(Func<string, string?> read, string name, int defaultValue, int min, int max)
-    {
-        var raw = ReadConfigured(read, name);
-
-        if (raw is null || !int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value))
-        {
-            return defaultValue;
-        }
-
-        return value < min || value > max ? defaultValue : value;
-    }
+    /// <summary>
+    /// Parses an integer, falling back to <paramref name="defaultValue"/> when unparsable or out of
+    /// range, and recording the fallback in <paramref name="rejected"/>.
+    /// </summary>
+    private static int ReadInt32(
+        Func<string, string?> read,
+        string name,
+        int defaultValue,
+        int min,
+        int max,
+        List<RejectedValue> rejected) =>
+        ReadInt32WithSource(read, name, defaultValue, min, max, rejected).Value;
 
     /// <summary>
     /// The same read, reporting which variable supplied a value that was actually used — null when
@@ -462,24 +490,33 @@ internal sealed record ClaudeRoslynLspOptions
         string name,
         int defaultValue,
         int min,
-        int max)
+        int max,
+        List<RejectedValue> rejected)
     {
-        var (raw, source) = ReadConfiguredWithSource(read, name);
-
-        if (raw is null
-            || !int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value)
-            || value < min
-            || value > max)
+        if (ReadConfiguredWithSource(read, name) is not (string raw, string source))
         {
             return (defaultValue, null);
         }
 
-        return (value, source);
+        if (int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value)
+            && value >= min
+            && value <= max)
+        {
+            return (value, source);
+        }
+
+        rejected.Add(new RejectedValue(
+            source,
+            raw,
+            string.Create(CultureInfo.InvariantCulture, $"a whole number from {min} to {max}"),
+            string.Create(CultureInfo.InvariantCulture, $"the default ({defaultValue})")));
+
+        return (defaultValue, null);
     }
 
     /// <summary>
     /// Parses a decimal with the invariant culture, falling back to <paramref name="defaultValue"/>
-    /// when unparsable or out of range.
+    /// when unparsable or out of range, and recording the fallback in <paramref name="rejected"/>.
     /// </summary>
     /// <remarks>
     /// The invariant culture is not a nicety: on a machine set to a culture that writes the decimal
@@ -488,51 +525,95 @@ internal sealed record ClaudeRoslynLspOptions
     /// <c>2,5</c> falls back to the default like any other typo. The range check is written so that
     /// <c>NaN</c> fails it, which a pair of less-than comparisons would not.
     /// </remarks>
-    private static double ReadDouble(Func<string, string?> read, string name, double defaultValue, double min, double max)
+    private static double ReadDouble(
+        Func<string, string?> read,
+        string name,
+        double defaultValue,
+        double min,
+        double max,
+        List<RejectedValue> rejected)
     {
-        var raw = ReadConfigured(read, name);
-
-        if (raw is null
-            || !double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out var value)
-            || !(value >= min && value <= max))
+        if (ReadConfiguredWithSource(read, name) is not (string raw, string source))
         {
             return defaultValue;
         }
 
-        return value;
+        if (double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out var value)
+            && value >= min
+            && value <= max)
+        {
+            return value;
+        }
+
+        rejected.Add(new RejectedValue(
+            source,
+            raw,
+            string.Create(CultureInfo.InvariantCulture, $"a number from {min} to {max} written with a decimal point"),
+            string.Create(CultureInfo.InvariantCulture, $"the default ({defaultValue})")));
+
+        return defaultValue;
     }
 
     /// <summary>
     /// Parses a boolean flag. <c>1/true/yes/on</c> and <c>0/false/no/off</c> are accepted (either
-    /// case); anything else falls back to <paramref name="defaultValue"/>.
+    /// case); anything else falls back to <paramref name="defaultValue"/>, and the fallback is recorded
+    /// in <paramref name="rejected"/>.
     /// </summary>
-    private static bool ReadBoolean(Func<string, string?> read, string name, bool defaultValue)
+    private static bool ReadBoolean(Func<string, string?> read, string name, bool defaultValue, List<RejectedValue> rejected)
     {
-        var raw = ReadConfigured(read, name);
-
-        return raw?.ToUpperInvariant() switch
+        if (ReadConfiguredWithSource(read, name) is not (string raw, string source))
         {
-            "1" or "TRUE" or "YES" or "ON" => true,
-            "0" or "FALSE" or "NO" or "OFF" => false,
-            _ => defaultValue,
-        };
+            return defaultValue;
+        }
+
+        switch (raw.ToUpperInvariant())
+        {
+            case "1" or "TRUE" or "YES" or "ON":
+                return true;
+
+            case "0" or "FALSE" or "NO" or "OFF":
+                return false;
+
+            default:
+                rejected.Add(new RejectedValue(
+                    source,
+                    raw,
+                    "one of 1, true, yes, on, 0, false, no or off",
+                    defaultValue ? "the default (on)" : "the default (off)"));
+
+                return defaultValue;
+        }
     }
 
     /// <summary>
     /// Parses a <see cref="Microsoft.Extensions.Logging.LogLevel"/> name, or
-    /// <see langword="null"/> when the variable is unset or unrecognised.
+    /// <see langword="null"/> when the variable is unset or unrecognised; an unrecognised one is
+    /// recorded in <paramref name="rejected"/>, with <paramref name="fallback"/> as what is used instead.
     /// </summary>
-    private static LogLevel? ReadLogLevel(Func<string, string?> read, string name)
+    private static LogLevel? ReadLogLevel(
+        Func<string, string?> read,
+        string name,
+        string fallback,
+        List<RejectedValue> rejected)
     {
-        var raw = ReadConfigured(read, name);
-
-        // Enum.TryParse also accepts raw numbers, so IsDefined is what actually rejects "42" —
-        // which would otherwise become a LogLevel of 42 and silently suppress every log line.
-        if (raw is null || !Enum.TryParse<LogLevel>(raw, ignoreCase: true, out var level) || !Enum.IsDefined(level))
+        if (ReadConfiguredWithSource(read, name) is not (string raw, string source))
         {
             return null;
         }
 
-        return level;
+        // Enum.TryParse also accepts raw numbers, so IsDefined is what actually rejects "42" —
+        // which would otherwise become a LogLevel of 42 and silently suppress every log line.
+        if (Enum.TryParse<LogLevel>(raw, ignoreCase: true, out var level) && Enum.IsDefined(level))
+        {
+            return level;
+        }
+
+        rejected.Add(new RejectedValue(
+            source,
+            raw,
+            "one of Trace, Debug, Information, Warning, Error, Critical or None",
+            fallback));
+
+        return null;
     }
 }

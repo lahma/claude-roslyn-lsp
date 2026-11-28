@@ -18,7 +18,8 @@ src/ClaudeRoslynLsp/        One production project; AssemblyName claude-roslyn-l
                             CliDispatcher, CliRuntime, CliVerbs, DoctorCommand, FakeRoslynCommand,
                             and SharedEngineReport (doctor's "Shared engines" section, D107)
   Configuration/            ClaudeRoslynLspOptions.FromEnvironment() — the complete env-var surface,
-                            the plugin-option precedence, and it never throws (D10)
+                            the plugin-option precedence, and it never throws (D10) — and
+                            RejectedValue, the record and the warning a fallback leaves behind
   Protocol/                 Content-Length framing (D12), the depth-1 message scanner and id rewrite
                             (D47), JsonRpcId/JsonRpcErrors, the wire shapes the adapter understands,
                             and LspJsonContext (D7)
@@ -109,11 +110,17 @@ would look like a working feature.
 
 **D10 — Environment variables only, and `FromEnvironment` never throws.** One
 `ClaudeRoslynLspOptions` record, read once per process. A malformed value falls back to the
-documented default and is reported through the stderr logger rather than by failing startup: a
-server that refuses to start leaves its client with a dead process and no channel to complain on,
-because stdout is the protocol. `CLAUDE_PLUGIN_OPTION_<NAME>` is read **first**, with blank treated
-as absent, then the plain `<NAME>` — see *The plugin-option rule*. There is no configuration file
-and no `Microsoft.Extensions.Configuration`.
+documented default rather than failing startup: a server that refuses to start leaves its client
+with a dead process and no channel to complain on, because stdout is the protocol. The fallback is
+never silent. Each one is a `Configuration/RejectedValue` — the variable it was read from, plugin
+prefix included, because that is the one to change; the value; what it takes; what is used instead —
+collected in `RejectedValues`, and `lsp`, `mcp` and `doctor` log one stderr warning per value as
+soon as their logger exists; `doctor` also lists them under *Configuration* and as `rejectedValues`
+in `--json` (amended 2026-11-28, in sonarqube-mcp's shape: until then a typo left no trace). Only the
+numbers, flags and log levels are rejected there; `TRANSPORT`, `GC` and `DIAGNOSTIC_MIN_SEVERITY`
+warn where they are parsed. `CLAUDE_PLUGIN_OPTION_<NAME>` is read **first**, with blank treated as
+absent, then the plain `<NAME>` — see *The plugin-option rule*. There is no configuration file and
+no `Microsoft.Extensions.Configuration`.
 
 ### The plugin-option rule
 

@@ -92,6 +92,25 @@ public class GarbageCollectorEnvironmentTests
     }
 
     /// <summary>
+    /// A level that was set and rejected is still the default in effect, but saying only "default"
+    /// would make the user's own setting look unset (D10).
+    /// </summary>
+    [Test]
+    public void DoctorSaysAConserveLevelThatWasSetAndRejected()
+    {
+        var rejected = ClaudeRoslynLspOptions.FromEnvironment(
+            static name => name == "CLAUDE_PLUGIN_OPTION_CLAUDE_ROSLYN_LSP_GC_CONSERVE" ? "high" : null);
+
+        var line = DoctorCommand.DescribeGcConserve(rejected, static _ => null);
+
+        Assert.That(line.Level, Is.EqualTo(7));
+        Assert.That(line.Source, Is.EqualTo("default"));
+        Assert.That(
+            line.Text,
+            Is.EqualTo("7  (this adapter's default - D104; CLAUDE_PLUGIN_OPTION_CLAUDE_ROSLYN_LSP_GC_CONSERVE='high' was rejected)"));
+    }
+
+    /// <summary>
     /// The runtime reads every setting under <c>COMPlus_</c> as well as <c>DOTNET_</c>, so an inherited
     /// <c>COMPlus_</c> value is the user's choice too — and writing the <c>DOTNET_</c> one beside it
     /// would silently overrule it, since that spelling wins (finding 10 of the 0.2.0 review).

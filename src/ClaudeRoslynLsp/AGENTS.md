@@ -26,8 +26,10 @@ src/ClaudeRoslynLsp/        One production project; AssemblyName claude-roslyn-l
                             OutboundQueue, IdMap, ReadinessGate, DocumentMirror, RegistrationTracker,
                             ConfigurationResponder, ProgressTracker, ServerRequestHandler,
                             RequestRouter, WorkspaceOpener + WorkspaceSelection,
-                            IRoslynConnectionFactory, RoslynResponses (shared with the MCP engine,
-                            D75), ConfigurationRoundTrip (D77, shared with the shared host), and
+                            IRoslynConnectionFactory, RoslynResponses and BackendStartFailure
+                            (shared with the MCP engine, D75; the second tells a cancelled start
+                            from a failed one, C71), ConfigurationRoundTrip (D77, shared with the
+                            shared host), and
                             LspAdapterServer (the `lsp` verb's stdio entry point). WP4's
                             bridges live here too, all four reaching the session through the one
                             narrow IAdapterChannel seam: DiagnosticsBridge (+ .Workspace,

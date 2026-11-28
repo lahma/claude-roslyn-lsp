@@ -505,6 +505,62 @@ public class AdapterSessionTests
     }
 
     /// <summary>
+    /// A start that times out fails the gate like any other start failure, and the refusal says why.
+    /// A download that outlives HttpClient's timeout arrives as a cancellation nobody asked for (C71),
+    /// and it used to escape the start as one: no failure, every request held until the readiness
+    /// budget ran out, and then answered by a backend that did not exist.
+    /// </summary>
+    [Test]
+    public async Task AStartThatTimesOutIsRefusedLikeAnyOtherStartFailure()
+    {
+        var factory = new TimingOutRoslynFactory();
+        await using var harness = new SessionHarness(factory);
+
+        await harness.HandshakeAsync(Cancellation);
+        await harness.WaitUntilAsync(() => harness.Session.Gate.State == ReadinessState.Failed, Cancellation);
+
+        await harness.SendAsync(Request(2, "textDocument/definition", "{}"), Cancellation);
+
+        var error = (await harness.AwaitResponseAsync(2, Cancellation)).GetProperty("error");
+        var message = error.GetProperty("message").GetString()!;
+
+        Assert.That(factory.Attempts, Is.EqualTo(1));
+        Assert.That(error.GetProperty("code").GetInt32(), Is.EqualTo(JsonRpcErrors.InternalError));
+        Assert.That(message, Contains.Substring("timed out").Using(StringComparison.Ordinal));
+        Assert.That(message, Contains.Substring("doctor").Using(StringComparison.Ordinal));
+
+        // D51: shown to the client once, as every start failure is.
+        var shown = await harness.AwaitFirstAsync(IsShowMessage, Cancellation);
+
+        Assert.That(
+            shown.GetProperty("params").GetProperty("message").GetString()!,
+            Contains.Substring("timed out").Using(StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// A session cancelled while its backend is still starting is not a start failure: the
+    /// cancellation is the session's own, so nothing is reported, exactly as before the timeout fix.
+    /// </summary>
+    [Test]
+    public async Task ASessionCancelledWhileItsBackendStartsIsNotAStartFailure()
+    {
+        var factory = new NeverStartingRoslynFactory();
+        await using var harness = new SessionHarness(factory);
+
+        await harness.HandshakeAsync(Cancellation);
+        await factory.Called.WaitAsync(TimeSpan.FromSeconds(20), Cancellation);
+
+        // The session's token is the one the start was given. Cancelling it ends the session, and the
+        // start then ends with that very token — after which the session has handled the outcome.
+        await harness.CancelAsync();
+        factory.EndWithTheCallersCancellation();
+        await harness.RunToCompletionAsync(Cancellation);
+
+        Assert.That(harness.Session.Gate.State, Is.EqualTo(ReadinessState.Starting));
+        Assert.That(harness.HasReceived(IsShowMessage), Is.False);
+    }
+
+    /// <summary>
     /// With nothing configured there is nothing that will ever report the workspace loaded, so holding
     /// requests would be a hang. Misc-files mode is degraded, not broken (C28).
     /// </summary>
@@ -561,6 +617,9 @@ public class AdapterSessionTests
         ("#TEXT#", text));
 
     private static string Text(int value) => value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    private static bool IsShowMessage(JsonElement message) =>
+        message.TryGetProperty("method", out var method) && method.GetString() == "window/showMessage";
 
     /// <summary>
     /// Substitutes into a plain raw-string JSON template.
@@ -760,6 +819,18 @@ public class AdapterSessionTests
 
         internal async Task<int> RunToCompletionAsync(CancellationToken cancellationToken) =>
             await _run.WaitAsync(Patience, cancellationToken).ConfigureAwait(false);
+
+        /// <summary>Cancels the token the session runs on, as the process does when it is told to stop.</summary>
+        internal Task CancelAsync() => _stopping.CancelAsync();
+
+        /// <summary>Whether the session has written anything matching <paramref name="predicate"/> so far.</summary>
+        internal bool HasReceived(Func<JsonElement, bool> predicate)
+        {
+            lock (_lock)
+            {
+                return _received.Any(predicate);
+            }
+        }
 
         public async ValueTask DisposeAsync()
         {

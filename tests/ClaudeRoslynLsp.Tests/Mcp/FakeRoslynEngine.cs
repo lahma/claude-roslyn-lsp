@@ -72,6 +72,13 @@ internal sealed class FakeRoslynEngine : IRoslynEngine
     /// <summary>What <c>textDocument/hover</c> answers.</summary>
     internal string? Hover { get; set; }
 
+    /// <summary>
+    /// What <c>textDocument/hover</c> fails with at a place, if anything: a refusal, a backend that
+    /// went away, a cancellation. A null answer, like a null hook, means it answers
+    /// <see cref="Hover"/>.
+    /// </summary>
+    internal Func<string, LspPosition, Exception?>? HoverFailure { get; set; }
+
     /// <summary>Every method name that was called, in order.</summary>
     internal List<string> Calls { get; } = [];
 
@@ -309,6 +316,9 @@ internal sealed class FakeRoslynEngine : IRoslynEngine
     public Task<string?> HoverAsync(string uri, LspPosition position, CancellationToken cancellationToken)
     {
         Calls.Add(nameof(HoverAsync));
-        return Task.FromResult(Hover);
+
+        return HoverFailure?.Invoke(uri, position) is { } failure
+            ? Task.FromException<string?>(failure)
+            : Task.FromResult(Hover);
     }
 }

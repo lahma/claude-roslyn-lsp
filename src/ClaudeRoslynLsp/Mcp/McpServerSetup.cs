@@ -44,7 +44,8 @@ internal static class McpServerSetup
     /// <see cref="NotWiredRoslynEngine"/>.
     /// </param>
     /// <param name="start">
-    /// Called once the client has sent <c>notifications/initialized</c>, with the resolved engine.
+    /// Called once, with the resolved engine, as soon as a client shows up — <c>notifications/initialized</c>
+    /// on 2025-06-18, the first request of any kind on 2026-07-28 (<see cref="RegisterEagerStart"/>).
     /// This is where the backend is launched (D76): every MCP client starts its servers when the
     /// session starts and calls a tool minutes later, so the 3-45 s solution load (C31, C53) is paid
     /// during time the user is already spending rather than by the first question.
@@ -82,10 +83,6 @@ internal static class McpServerSetup
 
         var jsonOptions = CreateToolSerializerOptions();
 
-        // Resolved before the container is built so the notification handler can close over it: the
-        // handler collection is enumerated once, when the server is constructed.
-        IRoslynEngine? engine = null;
-
         var builder = services
             .AddMcpServer(serverOptions =>
             {
@@ -103,38 +100,19 @@ internal static class McpServerSetup
                 // nothing to answer `tools/list` with. WithTools<T> fills this collection in, so the
                 // `??=` is now only a guard against a future registration path that does not.
                 serverOptions.ToolCollection ??= new McpServerPrimitiveCollection<McpServerTool>();
-
-                if (start is null)
-                {
-                    return;
-                }
-
-                // The eager start (D76). `notifications/initialized` is the first moment there is a
-                // client, and launching from here rather than from the first tool call is the whole
-                // point: the client sends it seconds after spawning the process and may not call a
-                // tool for minutes.
-                serverOptions.Handlers.NotificationHandlers =
-                [
-                    new KeyValuePair<string, Func<JsonRpcNotification, CancellationToken, ValueTask>>(
-                        NotificationMethods.InitializedNotification,
-                        (_, _) =>
-                        {
-                            if (engine is { } resolved)
-                            {
-                                start(resolved);
-                            }
-
-                            return ValueTask.CompletedTask;
-                        }),
-                ];
             })
             .WithStdioServerTransport();
 
-        RegisterTools(builder, jsonOptions);
+        RegisterTools(builder, jsonOptions, options);
+
+        if (start is not null)
+        {
+            RegisterEagerStart(builder, start);
+        }
 
         await using var provider = services.BuildServiceProvider();
 
-        engine = provider.GetRequiredService<IRoslynEngine>();
+        var engine = provider.GetRequiredService<IRoslynEngine>();
 
         // The error funnel's one dependency. Resolved here rather than passed into every tool method,
         // so that no tool signature carries a parameter the schema then has to exclude.
@@ -180,7 +158,8 @@ internal static class McpServerSetup
     ];
 
     /// <summary>
-    /// Registers the tool classes, and the filter every call to them passes first.
+    /// Registers the tool classes, the filter every call to them passes first and, unless
+    /// <paramref name="options"/> turns it off, the shipped skill: everything every transport serves.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -195,13 +174,19 @@ internal static class McpServerSetup
     /// failed with the SDK's unexplained error. Registered here, with the tools, so the in-memory
     /// test host and the stdio server cannot differ on it.
     /// </para>
+    /// <para>
+    /// D117: the skill is registered here for the same reason. Off, nothing of it is: the server
+    /// declares neither the Skills extension nor the resources capability.
+    /// </para>
     /// </remarks>
     /// <param name="builder">The MCP server builder.</param>
     /// <param name="jsonOptions">The tool-facing serializer options from <see cref="CreateToolSerializerOptions"/>.</param>
-    internal static void RegisterTools(IMcpServerBuilder builder, JsonSerializerOptions jsonOptions)
+    /// <param name="options">The resolved configuration, which says whether the skill is served.</param>
+    internal static void RegisterTools(IMcpServerBuilder builder, JsonSerializerOptions jsonOptions, ClaudeRoslynLspOptions options)
     {
         ArgumentNullException.ThrowIfNull(builder);
         ArgumentNullException.ThrowIfNull(jsonOptions);
+        ArgumentNullException.ThrowIfNull(options);
 
         builder.WithTools<WorkspaceTools>(jsonOptions);
         builder.WithTools<SymbolTools>(jsonOptions);
@@ -209,6 +194,34 @@ internal static class McpServerSetup
         builder.WithTools<CodeActionTools>(jsonOptions);
         builder.WithTools<EditTools>(jsonOptions);
         builder.WithRequestFilters(filters => filters.AddCallToolFilter(ToolArgumentNames.Filter));
+
+        // D117: served unless switched off — and the Claude Code plugin switches it off, because it
+        // installs the same file as a plugin skill.
+        if (options.ServeSkills)
+        {
+            builder.WithServedSkill();
+        }
+    }
+
+    /// <summary>
+    /// Registers the eager start (D76): <paramref name="start"/> runs once per process, with the
+    /// resolved engine, as soon as a client shows up.
+    /// </summary>
+    /// <remarks>
+    /// An incoming message filter rather than a notification handler, because a handler can only wait
+    /// for <c>notifications/initialized</c>, and 2026-07-28 has no handshake to send it: there the
+    /// client shows up with its first request, of any kind (<see cref="EagerStart"/>). Factored out
+    /// of <see cref="RunStdioAsync"/> so a test can serve exactly this over an in-memory transport.
+    /// </remarks>
+    /// <param name="builder">The MCP server builder.</param>
+    /// <param name="start">What to do with the engine, once.</param>
+    internal static void RegisterEagerStart(IMcpServerBuilder builder, Action<IRoslynEngine> start)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        ArgumentNullException.ThrowIfNull(start);
+
+        var eager = new EagerStart(start);
+        builder.WithMessageFilters(filters => filters.AddIncomingFilter(eager.Wrap));
     }
 
     /// <summary>
@@ -275,13 +288,28 @@ internal static class McpServerSetup
     /// because copying the SDK's options copies its chain too, and a duplicate entry ahead of ours
     /// would decide the tie.
     /// <para>
+    /// D115: the relaxed encoder, because these options write the text block of every result, and the
+    /// default encoder spells each <c>&lt;</c>, <c>&gt;</c>, <c>+</c>, <c>&amp;</c>, <c>'</c>,
+    /// <c>"</c> and non-ASCII character as a six-character escape that the model then reads — a C#
+    /// signature or a diff is full of them, and a rename preview came out 12% longer for it. The
+    /// default exists for JSON embedded in HTML, and this text never is: it travels as the value of a
+    /// JSON-RPC string, which the transport escapes again with its own options, and the client reads it
+    /// back as text. What JSON itself requires — the quote, the backslash and the control characters —
+    /// is still escaped, so the output is valid JSON either way. The schemas are generated with these
+    /// options too, and come out identical: an encoder changes how a string is spelled, not what it is.
+    /// </para>
+    /// <para>
     /// Factored out of <see cref="RunStdioAsync"/> so the tests can generate schemas with the exact
     /// options the server ships, rather than a hand-rolled copy that could drift out of step.
     /// </para>
     /// </remarks>
     internal static JsonSerializerOptions CreateToolSerializerOptions()
     {
-        var jsonOptions = new JsonSerializerOptions(McpJsonUtilities.DefaultOptions);
+        var jsonOptions = new JsonSerializerOptions(McpJsonUtilities.DefaultOptions)
+        {
+            Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        };
+
         jsonOptions.TypeInfoResolverChain.Clear();
         jsonOptions.TypeInfoResolverChain.Add(RoslynToolJsonContext.Default);
         jsonOptions.TypeInfoResolverChain.Add(McpJsonUtilities.DefaultOptions.TypeInfoResolver!);

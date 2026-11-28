@@ -81,6 +81,70 @@ public class UnifiedDiffTests
         Assert.That(diff.Split('\n').Length <= 34, Is.True, diff);
     }
 
+    /// <summary>
+    /// A file's first hunk used to be printed whole whatever its size, so a file reformatted from top
+    /// to bottom put every one of its lines into the diff. It is cut to the budget like everything
+    /// else, and the rest of it is counted (D116).
+    /// </summary>
+    [Test]
+    public void AHunkLargerThanTheBudgetIsCutAndTheRestOfItCounted()
+    {
+        using var workspace = TempWorkspace.Create("diff-big-hunk");
+
+        var original = string.Join('\n', Enumerable.Range(1, 3000).Select(index => "line" + index)) + "\n";
+        var reindented = string.Join('\n', Enumerable.Range(1, 3000).Select(index => "    line" + index)) + "\n";
+
+        var plan = Plan(workspace, original, [
+            new LspTextEdit
+            {
+                Range = new LspRange
+                {
+                    Start = new LspPosition { Line = 0, Character = 0 },
+                    End = new LspPosition { Line = 3000, Character = 0 },
+                },
+                NewText = reindented,
+            },
+        ]);
+
+        var diff = UnifiedDiff.Render(plan);
+
+        Assert.That(diff.Split('\n').Length, Is.LessThanOrEqualTo(UnifiedDiff.DefaultMaxDiffLines + 2), diff);
+        Assert.That(diff, Contains.Substring("@@ -1,3000 +1,3000 @@").Using(StringComparison.Ordinal));
+        Assert.That(diff, Contains.Substring("more lines in this hunk").Using(StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// Two hundred lines are only a bound on the size of a diff while its lines are short; generated
+    /// code and long literals are not, so the characters are budgeted too (D116).
+    /// </summary>
+    [Test]
+    public void LongLinesAreBoundedByTheCharacterBudget()
+    {
+        using var workspace = TempWorkspace.Create("diff-long-lines");
+
+        var original = string.Join('\n', Enumerable.Range(1, 50).Select(index => new string('x', 2000) + index)) + "\n";
+        var lines = original.Split('\n');
+
+        // Every fifth line changed, so the diff is several hunks of very long lines.
+        var edits = Enumerable.Range(0, 10)
+            .Select(index => new LspTextEdit
+            {
+                Range = new LspRange
+                {
+                    Start = new LspPosition { Line = index * 5, Character = 0 },
+                    End = new LspPosition { Line = index * 5, Character = lines[index * 5].Length },
+                },
+                NewText = new string('y', 2000),
+            })
+            .ToList();
+
+        var diff = UnifiedDiff.Render(Plan(workspace, original, edits));
+
+        Assert.That(diff.Length, Is.LessThanOrEqualTo(UnifiedDiff.DefaultMaxDiffCharacters + 100));
+        Assert.That(diff, Contains.Substring("-" + new string('x', 2000) + "1\n").Using(StringComparison.Ordinal));
+        Assert.That(diff, Contains.Substring("more").Using(StringComparison.Ordinal));
+    }
+
     /// <summary>A created file diffs against nothing, which is what <c>/dev/null</c> means.</summary>
     [Test]
     public void ACreatedFileDiffsAgainstDevNull()

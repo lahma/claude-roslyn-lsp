@@ -228,6 +228,19 @@ internal sealed record ClaudeRoslynLspOptions
     internal bool Share { get; init; } = true;
 
     /// <summary>
+    /// <c>CLAUDE_ROSLYN_LSP_SKILLS</c> — whether the <c>mcp</c> server serves the shipped skill over MCP,
+    /// through the Skills extension (D117). On unless turned off.
+    /// </summary>
+    /// <remarks>
+    /// The Claude Code plugin turns it off with a fixed value under the plugin-option prefix, which is
+    /// read first and therefore wins over the user's environment: the plugin installs the same file as
+    /// a plugin skill, and a client that loaded both would list it twice. Off, the server declares
+    /// neither the extension nor the resources capability. An unreadable value keeps the default, as
+    /// every other flag here does.
+    /// </remarks>
+    internal bool ServeSkills { get; init; } = true;
+
+    /// <summary>
     /// <c>CLAUDE_ROSLYN_LSP_GC</c> — which garbage collector the Roslyn child runs with:
     /// <c>workstation</c> (the default) or <c>server</c>.
     /// </summary>
@@ -348,6 +361,7 @@ internal sealed record ClaudeRoslynLspOptions
             WorkspaceDiagnostics = ReadConfigured(read, "CLAUDE_ROSLYN_LSP_WORKSPACE_DIAGNOSTICS"),
             FileWatcher = ReadBoolean(read, "CLAUDE_ROSLYN_LSP_FILE_WATCHER", defaultValue: true),
             Share = ReadBoolean(read, "CLAUDE_ROSLYN_LSP_SHARE", defaultValue: true),
+            ServeSkills = ReadBoolean(read, "CLAUDE_ROSLYN_LSP_SKILLS", defaultValue: true),
             GarbageCollector = ReadConfigured(read, "CLAUDE_ROSLYN_LSP_GC"),
             GcConserveMemory = gcConserve.Value,
             GcConserveMemoryVariable = gcConserve.Source,

@@ -17,6 +17,8 @@
   <ItemGroup>
     <PackageReference Include="NUnit" />
     <PackageReference Include="NUnit3TestAdapter" />
+    <!-- D117: the SDK's Skills client and verifier, which check what the server serves by hand. -->
+    <PackageReference Include="ModelContextProtocol.Extensions.Skills" />
   </ItemGroup>
 
   <ItemGroup>

@@ -124,7 +124,8 @@ internal static class ToolTestHost
 
     /// <summary>Builds the tools an arbitrary class set would advertise.</summary>
     /// <param name="types">The tool classes.</param>
-    internal static List<McpServerTool> BuildTools(IEnumerable<Type> types)
+    /// <param name="serializerOptions">The options to build them with, or the shipped ones.</param>
+    internal static List<McpServerTool> BuildTools(IEnumerable<Type> types, JsonSerializerOptions? serializerOptions = null)
     {
         var services = new ServiceCollection();
         var options = ClaudeRoslynLspOptions.FromEnvironment(static _ => null);
@@ -145,7 +146,7 @@ internal static class ToolTestHost
                     new McpServerToolCreateOptions
                     {
                         Services = provider,
-                        SerializerOptions = SerializerOptions,
+                        SerializerOptions = serializerOptions ?? SerializerOptions,
                     }));
             }
         }

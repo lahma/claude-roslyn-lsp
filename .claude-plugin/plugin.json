@@ -43,7 +43,8 @@
         "CLAUDE_PLUGIN_OPTION_CLAUDE_ROSLYN_LSP_ROSLYN_VERSION": "${user_config.roslyn_version}",
         "CLAUDE_PLUGIN_OPTION_CLAUDE_ROSLYN_LSP_ROSLYN_PATH": "${user_config.roslyn_path}",
         "CLAUDE_PLUGIN_OPTION_CLAUDE_ROSLYN_LSP_LOG_LEVEL": "${user_config.log_level}",
-        "CLAUDE_ROSLYN_LSP_HOME": "${CLAUDE_PLUGIN_DATA}"
+        "CLAUDE_ROSLYN_LSP_HOME": "${CLAUDE_PLUGIN_DATA}",
+        "CLAUDE_PLUGIN_OPTION_CLAUDE_ROSLYN_LSP_SKILLS": "off"
       }
     }
   },

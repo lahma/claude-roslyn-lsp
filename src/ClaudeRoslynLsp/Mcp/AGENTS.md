@@ -75,8 +75,8 @@ as a child, and `=none` registers `NotWiredRoslynEngine`. That last one used to 
 default, which made `SmokeTest`'s claim about D69 accidental; with the eager start (D76) it would
 also have become a 70 MB download on five release runners, so it is spelled out. `SmokeTest` now
 drives **two** MCP legs: `=none`, which proves the handshake and `tools/list` do not depend on a
-backend at all, and `--smoke`, which proves that starting one from the handshake puts no byte on
-stdout — the channel it would corrupt.
+backend at all, and `--smoke`, which proves on both revisions that one is started when the client
+arrives — stderr logs it — and puts no byte on stdout, the channel it would corrupt.
 
 ## Addressing, statuses and argument names
 
@@ -88,7 +88,13 @@ Code's own `LSP` tool, which reports and consumes positions. `Mcp/SymbolAddress`
 form from the **right**, because a Windows drive letter is a colon too. A dotted name matches as a
 dot-segment suffix, so `IScheduler.Start` matches `Quartz.IScheduler.Start` and `Scheduler.Start`
 does not; the qualifier is checked against Roslyn's container text (`in IScheduler (project …)`),
-because `workspace/symbol` searches simple names and reports no namespace. LSP counts from zero and
+because `workspace/symbol` searches simple names and reports no namespace. A constructor is named
+after its type and arrives as a `method` (6), never as `constructor` (9) — `GetItemKind` in Roslyn's
+`AbstractNavigateToSearchService.InProcess.cs` — so `Mcp/Tools/ToolLookup` drops from a name lookup
+every constructor whose own type is also a candidate: `EditCache` means the class, which 1.0.0 refused
+as ambiguous with its own constructor, and the constructor stays reachable as `EditCache.EditCache`,
+by position, or with `kind: constructor`, which matches a method named after its declaring type.
+`getTypeMembers` considers only the kinds a type arrives as. LSP counts from zero and
 every editor, compiler error and stack trace in the C# world counts from one, so the conversion
 happens here and in the result mapping, and nowhere else.
 
@@ -121,6 +127,61 @@ then the nearest within two edits, then the one name it is a prefix of — each 
 passed, and the accepted names. A case-only mismatch is **refused, not bound**: the boundary keeps
 one spelling, and the refusal names it. `SmokeTest` sends a mis-cased `Preview` to every shipped
 binary and requires the refusal, which needs no Roslyn because it comes before the tool runs.
+
+## What a result costs
+
+**D115 — The text block of a result is written with the relaxed encoder.**
+`McpServerSetup.CreateToolSerializerOptions` sets `JavaScriptEncoder.UnsafeRelaxedJsonEscaping`,
+because the SDK writes every `UseStructuredContent` result's text block with those options
+(`JsonSerializer.Serialize(result, AIFunction.JsonSerializerOptions…)` in `AIFunctionMcpServerTool`,
+ModelContextProtocol.Core 2.4.0), `McpJsonUtilities.DefaultOptions` sets no encoder, and the default
+one spells `< > + & ' "`, the backtick and every non-ASCII character as a six-character escape the
+model then reads. Measured over stdio on 1.0.0 against this repository's own solution: a rename
+preview of `RoslynToolContext` was 12,562 characters against 11,240 relaxed (91 `\u002B`, 44 `\u003C`,
+49 `\u003E`, 68 `\u0022` among them), a `formatCode` preview 7% longer. It is safe because the default
+exists for JSON embedded in HTML and this text never is: it travels as the value of a JSON-RPC
+string, which the transport escapes again with its own options, and what JSON itself requires —
+quote, backslash, control characters — is still escaped. The gain lands on clients that read the
+text block (Codex, Gemini CLI, Cursor, VS Code, Copilot CLI); Claude Code appears to hand the model
+the structured content, which the transport writes as before. The same options generate the schemas,
+and `ToolSchemaTests` shows they come out identical either way; `ToolResultSizeTests` asserts the
+characters arrive verbatim through a real `McpClient`.
+
+**D116 — No tool result is larger than 40,000 characters, and a cut list says so and how to get the
+rest.** Claude Code saves a text result over 50,000 characters (or 25,000 tokens,
+`MAX_MCP_OUTPUT_TOKENS`) to a file and gives the model the path, and a result that is one line of
+JSON leaves that file nothing to page through. The defaults stay well under it (about 290 characters a
+diagnostic, 200 a reference, 315 a symbol match, 110 a project), but an explicit `maxResults` up to
+the clamp, long analyzer messages or a large solution do not. So every list-returning tool ends in
+`Mcp/Tools/ResultBudget.Fit`, one helper rather than ten cut-offs: it measures the result serialized
+with the shipped tool options — the text block itself — and, when it is over, keeps the longest
+prefix of the list that fits, measured with the note the cut adds, so a count of items or a guess per
+item cannot drift from what is sent. 40,000 is a fifth below the limit, for a client that renders the
+structured content and spells a string differently, and for token-dense text: it stays under 25,000
+tokens down to 1.6 characters a token. A cut sets `hasMore` where the result has it and appends one
+sentence to the note — *Cut to k of n …, to fit a client's limit on the size of one tool result;* and
+how to get the rest: `offset` for `findReferences`, a qualified name or `kind` for `resolveSymbol`,
+where the rest are declared for `getTypeMembers`, `ids`, `minSeverity` or a smaller scope for
+`getDiagnostics`, `kind` for `getCodeActions`. Two lists that cannot be paged are bounded on their
+own to half the budget: `findReferences`' `byFile`, or a page would have no room for a reference and
+the next none either, and `getWorkspaceStatus`' `loadErrors`, kept ahead of the projects because they
+are why other answers are missing things. A reference's `lineText` is cut at 500 characters for the
+same reason. The edit tools' file list is cut the same way, after D62's fixed sentence, and
+`Edits/UnifiedDiff` is budgeted in characters (16,000) as well as lines, with no hunk exempt — a
+file's first hunk used to be printed whole, so a file reformatted top to bottom put every line in
+the answer. **A list never comes back empty for want of room**: when its first item alone is over,
+the item is kept with one text cut to fit — a diagnostic's message, a match's or a member's
+signature, an action's title, a load error, a path — and the note says so (*its message cut to
+39,512 of 120,000 characters*), because an empty list tells a model there was nothing there. That is
+why `Fit` takes the item text to cut as a parameter rather than an option. The cut is found by
+bisection over measured candidates, since an escaped character takes up to six in the text, and it
+never splits a surrogate pair; the one case it declines is a result whose other members already fill
+the budget, where cutting the item would lose it for nothing. The limit is not raised with
+`_meta["anthropic/maxResultSizeChars"]`: a bigger result is a bigger bill for the context it lands
+in, and that key (at most 500,000) is for a tool that is over by design, which none of these is. In the same spirit `getTypeMembers` leaves a member's
+`detail` out when it repeats the name, which for Roslyn is every member: `detail` is optional in its
+output schema now, with its type unchanged, so a client that validates structured content does not
+refuse the shorter form.
 
 ## Code actions and diagnostics
 
@@ -186,8 +247,8 @@ skill is the only thing that decides whether the question gets asked at all. The
 repository started from is behavioural — an agent reaching for `grep` and `sed` on C# — and no
 amount of correct `textDocument/references` fixes a model that never sends one.
 
-D70-D72 below are recorded here rather than among the other decisions, because each of them is
-about this file and would be read nowhere else; D73, the client configuration packs, is in
+D70-D72 and D117 below are recorded here rather than among the other decisions, because each of
+them is about this file and would be read nowhere else; D73, the client configuration packs, is in
 [`docs/AGENTS.md`](../../../docs/AGENTS.md).
 
 ### The budget of attention
@@ -199,7 +260,7 @@ caller never sees.
 | Surface | Paid by | What belongs there |
 |---|---|---|
 | `Mcp/ServerInstructions.cs` | **every session** that attaches the MCP server, whether or not any C# work happens | Only what a caller needs *before* the first call and cannot learn from a schema: what the server is, what it costs to start, and the conventions that span all ten tools. Roughly ten lines, and it has to stay that way. |
-| A tool's `[Description]`, and each parameter's | the client, per tool, when it renders or calls one | Everything true of *that* tool: what its arguments mean, what its defaults are, what it returns. |
+| A tool's `[Description]`, and each parameter's | the client, per tool, when it renders or calls one — `tools/list` is sent to every session, and `ToolSchemaTests` holds it under a ceiling | Everything true of *that* tool: what its arguments mean, what its defaults are, what it returns. A parameter's description is the short form of a convention the instructions state for every tool (*A name (IScheduler.Start) or a 1-based path:line:col.*), short but still standing alone, because some clients drop the instructions; one two tools share is a constant in `Mcp/Tools/ParameterDescriptions.cs`, written once, and `ToolSchemaTests` fails on a copy. |
 | `SKILL.md` body | only a session that actually starts C# work — the frontmatter description is the only always-loaded part | The order the calls go in, and what to reach for *instead of* what. |
 
 **D70 — the skill holds order and substitution, because a schema structurally cannot.** Every schema
@@ -222,10 +283,50 @@ are not shaped like this server's names.
 **D72 — one canonical copy, and a test that keeps it in step.** The file lives under
 `.claude/skills/`, which is what Claude Code loads from a checkout, what the plugin manifest points
 at, and what `npx skills add` and `gh skill install` read when installing into another agent. There
-is no second copy anywhere; every other tool is pointed at this path. `AgentSkillTests`
-cross-references it against the *reflected* tool inventory in both directions, which is what makes
-the skill one of the seven places a new tool has to be added — nothing loads this file at build
-time, so it is exactly the kind of document that would keep advertising a surface that has moved on.
+is no second copy anywhere; every other tool is pointed at this path, and the binary that serves it
+over MCP embeds this very file, linked from the project file rather than copied (D117).
+`AgentSkillTests` cross-references it against the *reflected* tool inventory in both directions,
+which is what makes the skill one of the seven places a new tool has to be added — the build embeds
+the file but nothing in it reads what the file says, so it is exactly the kind of document that would
+keep advertising a surface that has moved on.
 The scaffold's escape hatch, which let the "every tool is named" direction pass while the skill was
 an under-construction placeholder, was removed with WP6: naming no tool is no longer a state this
 repository has.
+
+### Serving it over MCP
+
+**D117 — The `mcp` server serves the skill over the MCP Skills extension, by hand;
+`CLAUDE_ROSLYN_LSP_SKILLS=off` stops it, and the Claude Code plugin sets that.** Until this decision a client reached the skill only
+through a second install — the plugin's `skills` path in Claude Code, `npx skills add` or
+`gh skill install` everywhere else (D4) — which most people pasting an MCP snippet never do. The
+Skills extension (`io.modelcontextprotocol/skills`, SEP-2640, Final) lets the server that owns the
+tools hand over the playbook for them: VS Code loads MCP skills by default since 1.147, and Claude
+Code since 2.1.331, over protocol 2026-07-28 only — the revision D118 drives on every shipped binary.
+`Mcp/ServedSkill` embeds `.claude/skills/claude-roslyn-lsp/SKILL.md` (a `Link` and a fixed
+`LogicalName` in the csproj, so D72's one copy stands) and serves it **by hand, through the core
+SDK's raw handlers**: `skills/list` and `skills/get` as two `McpServerOptions.RequestHandlers`
+entries answering the frontmatter and a one-file manifest whose sha256 digest and size are computed
+from the bytes served, `resources/list` and `resources/read` through `WithListResourcesHandler` and
+`WithReadResourceHandler`, and -32602 for a URI it does not serve. Never `McpServerResource.Create`
+and no URI template: the SDK's function-based resource path, which the Skills package goes through,
+cost the Native AOT binary 2.2 MB, against tens of kilobytes for these
+([*Package budget changes*](../../../build/AGENTS.md#package-budget-changes), 2026-11-28). The
+frontmatter reader takes only the two YAML forms the file uses and refuses anything else, and the
+tests hold it to the package's reader. A binary therefore always serves the playbook written for its
+own tools; it is listed as `claude-roslyn-lsp`, at `skill://claude-roslyn-lsp/SKILL.md`, in the
+shape bitbucket-mcp serves its own. The switch reads like every flag here — `0/false/no/off`, an
+unreadable value keeping the default, on — through the plugin-option layer. Off, `RegisterTools`
+registers nothing of it, so the server declares neither the extension nor the resources capability,
+which nothing else here uses. The plugin fixes `CLAUDE_PLUGIN_OPTION_CLAUDE_ROSLYN_LSP_SKILLS=off` in
+`mcpServers.roslyn` alone (the `lsp` verb speaks no MCP), because it installs the same file as a
+plugin skill and a client loading both would list it twice; the prefixed name is read first, so the
+fixed value wins over the user's environment, and `PluginManifestTests` names it in
+`FixedSettings`. The plugin keeps its `skills` path rather than leaning on the server: MCP skills
+are unavailable in `claude -p`, the Agent SDK, Bedrock and Vertex, API-key logins, and Team or
+Enterprise plans until an admin enables them. The raw `skills/*` handlers are experimental
+(MCPEXP002); the opt-in is one scoped `#pragma` at their one site in `ServedSkill.cs`, never a
+`NoWarn`. `ServedSkillTests` reads the skill through a real client on 2026-07-28 and the Skills
+package, which is test-only — listed with the file's frontmatter, served byte for byte, passing
+`SkillVerifier` and `ReadSkillResourceAsync`, -32602 for an unknown URI — and with the switch off
+finds no extension, no resources and no `skills/list`. A wrong digest fails the verification test,
+and a missing `skills/list` fails it and the listing test.

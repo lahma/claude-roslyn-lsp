@@ -24,6 +24,12 @@ namespace ClaudeRoslynLsp.Tests;
 /// </remarks>
 public class ConfigurationTests
 {
+    /// <summary>The skill switch (D117): the one place this file spells it.</summary>
+    private const string SkillSwitch = "CLAUDE_ROSLYN_LSP_SKILLS";
+
+    /// <summary>The name the Claude Code plugin writes <see cref="SkillSwitch"/> under.</summary>
+    private const string PluginSkillSwitch = ClaudeRoslynLspOptions.PluginOptionPrefix + SkillSwitch;
+
     /// <summary>Values that mean true, and the ones that mean false.</summary>
     public static IEnumerable<object[]> BooleanValues =>
     [
@@ -61,6 +67,7 @@ public class ConfigurationTests
         ["CLAUDE_ROSLYN_LSP_WORKSPACE_DIAGNOSTICS", "errors"],
         ["CLAUDE_ROSLYN_LSP_FILE_WATCHER", "0"],
         ["CLAUDE_ROSLYN_LSP_SHARE", "0"],
+        [SkillSwitch, "0"],
         ["CLAUDE_ROSLYN_LSP_GC", "server"],
         ["CLAUDE_ROSLYN_LSP_GC_CONSERVE", "2"],
         ["CLAUDE_ROSLYN_LSP_IDLE_RECYCLE_MINUTES", "5"],
@@ -95,6 +102,7 @@ public class ConfigurationTests
         Assert.That(options.Diagnostics, Is.True);
         Assert.That(options.FileWatcher, Is.True);
         Assert.That(options.Share, Is.True);
+        Assert.That(options.ServeSkills, Is.True);
         Assert.That(options.LogLevel, Is.EqualTo(LogLevel.Information));
         Assert.That(options.ReadyTimeoutSeconds, Is.EqualTo(120));
 
@@ -200,6 +208,7 @@ public class ConfigurationTests
         Assert.That(Read(("CLAUDE_ROSLYN_LSP_OFFLINE", value)).Offline, Is.EqualTo(expected));
         Assert.That(Read(("CLAUDE_ROSLYN_LSP_DIAGNOSTICS", value)).Diagnostics, Is.EqualTo(expected));
         Assert.That(Read(("CLAUDE_ROSLYN_LSP_FILE_WATCHER", value)).FileWatcher, Is.EqualTo(expected));
+        Assert.That(Read((SkillSwitch, value)).ServeSkills, Is.EqualTo(expected));
     }
 
     [TestCase("maybe")]
@@ -212,6 +221,7 @@ public class ConfigurationTests
         Assert.That(Read(("CLAUDE_ROSLYN_LSP_OFFLINE", value)).Offline, Is.False);
         Assert.That(Read(("CLAUDE_ROSLYN_LSP_DIAGNOSTICS", value)).Diagnostics, Is.True);
         Assert.That(Read(("CLAUDE_ROSLYN_LSP_FILE_WATCHER", value)).FileWatcher, Is.True);
+        Assert.That(Read((SkillSwitch, value)).ServeSkills, Is.True);
     }
 
     [TestCase("Debug", LogLevel.Debug)]
@@ -405,6 +415,23 @@ public class ConfigurationTests
 
         Assert.That(options.Diagnostics, Is.False);
         Assert.That(options.ReadyTimeoutSeconds, Is.EqualTo(30));
+    }
+
+    /// <summary>
+    /// D117: the Claude Code plugin fixes <c>off</c> under the prefixed name, because it installs the
+    /// same file as a plugin skill. The prefixed name is read first, so the plugin's answer wins over
+    /// whatever the user's environment says — and a blank one is absent here as everywhere else.
+    /// </summary>
+    [Test]
+    public void ThePluginsFixedSkillSettingWinsOverTheAmbientOne()
+    {
+        Assert.That(
+            Read((PluginSkillSwitch, "off"), (SkillSwitch, "on")).ServeSkills,
+            Is.False);
+        Assert.That(
+            Read((PluginSkillSwitch, ""), (SkillSwitch, "off")).ServeSkills,
+            Is.False,
+            "A blank plugin value is absent, so the ambient one decides.");
     }
 
     /// <summary>The plugin sets this one from <c>${CLAUDE_PLUGIN_DATA}</c>, unprefixed and by design.</summary>

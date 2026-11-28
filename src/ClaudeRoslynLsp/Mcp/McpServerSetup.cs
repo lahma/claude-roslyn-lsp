@@ -44,7 +44,8 @@ internal static class McpServerSetup
     /// <see cref="NotWiredRoslynEngine"/>.
     /// </param>
     /// <param name="start">
-    /// Called once the client has sent <c>notifications/initialized</c>, with the resolved engine.
+    /// Called once, with the resolved engine, as soon as a client shows up — <c>notifications/initialized</c>
+    /// on 2025-06-18, the first request of any kind on 2026-07-28 (<see cref="RegisterEagerStart"/>).
     /// This is where the backend is launched (D76): every MCP client starts its servers when the
     /// session starts and calls a tool minutes later, so the 3-45 s solution load (C31, C53) is paid
     /// during time the user is already spending rather than by the first question.
@@ -82,10 +83,6 @@ internal static class McpServerSetup
 
         var jsonOptions = CreateToolSerializerOptions();
 
-        // Resolved before the container is built so the notification handler can close over it: the
-        // handler collection is enumerated once, when the server is constructed.
-        IRoslynEngine? engine = null;
-
         var builder = services
             .AddMcpServer(serverOptions =>
             {
@@ -103,38 +100,19 @@ internal static class McpServerSetup
                 // nothing to answer `tools/list` with. WithTools<T> fills this collection in, so the
                 // `??=` is now only a guard against a future registration path that does not.
                 serverOptions.ToolCollection ??= new McpServerPrimitiveCollection<McpServerTool>();
-
-                if (start is null)
-                {
-                    return;
-                }
-
-                // The eager start (D76). `notifications/initialized` is the first moment there is a
-                // client, and launching from here rather than from the first tool call is the whole
-                // point: the client sends it seconds after spawning the process and may not call a
-                // tool for minutes.
-                serverOptions.Handlers.NotificationHandlers =
-                [
-                    new KeyValuePair<string, Func<JsonRpcNotification, CancellationToken, ValueTask>>(
-                        NotificationMethods.InitializedNotification,
-                        (_, _) =>
-                        {
-                            if (engine is { } resolved)
-                            {
-                                start(resolved);
-                            }
-
-                            return ValueTask.CompletedTask;
-                        }),
-                ];
             })
             .WithStdioServerTransport();
 
         RegisterTools(builder, jsonOptions, options);
 
+        if (start is not null)
+        {
+            RegisterEagerStart(builder, start);
+        }
+
         await using var provider = services.BuildServiceProvider();
 
-        engine = provider.GetRequiredService<IRoslynEngine>();
+        var engine = provider.GetRequiredService<IRoslynEngine>();
 
         // The error funnel's one dependency. Resolved here rather than passed into every tool method,
         // so that no tool signature carries a parameter the schema then has to exclude.
@@ -223,6 +201,27 @@ internal static class McpServerSetup
         {
             builder.WithServedSkill();
         }
+    }
+
+    /// <summary>
+    /// Registers the eager start (D76): <paramref name="start"/> runs once per process, with the
+    /// resolved engine, as soon as a client shows up.
+    /// </summary>
+    /// <remarks>
+    /// An incoming message filter rather than a notification handler, because a handler can only wait
+    /// for <c>notifications/initialized</c>, and 2026-07-28 has no handshake to send it: there the
+    /// client shows up with its first request, of any kind (<see cref="EagerStart"/>). Factored out
+    /// of <see cref="RunStdioAsync"/> so a test can serve exactly this over an in-memory transport.
+    /// </remarks>
+    /// <param name="builder">The MCP server builder.</param>
+    /// <param name="start">What to do with the engine, once.</param>
+    internal static void RegisterEagerStart(IMcpServerBuilder builder, Action<IRoslynEngine> start)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        ArgumentNullException.ThrowIfNull(start);
+
+        var eager = new EagerStart(start);
+        builder.WithMessageFilters(filters => filters.AddIncomingFilter(eager.Wrap));
     }
 
     /// <summary>

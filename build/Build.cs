@@ -362,21 +362,22 @@ partial class Build : FalloutBuild,
         // 70 MB download on five release runners. Then the same server on 2026-07-28 (D118), with
         // the skill served, which is what a user who sets nothing gets (D117).
         var noBackend = new Dictionary<string, string> { ["CLAUDE_ROSLYN_LSP_FAKE_BACKEND"] = "none" };
-        var toolNames = Handshake(server, noBackend, ExpectedToolNames, arguments: "mcp");
-        Discover(server, noBackend, ExpectedToolNames, arguments: "mcp", skillServed: true);
+        var toolNames = Handshake(server, noBackend, ExpectedToolNames, arguments: "mcp", backendStarts: false);
+        Discover(server, noBackend, ExpectedToolNames, arguments: "mcp", skillServed: true, backendStarts: false);
 
         // Leg 4: the MCP verb with the scripted backend and the eager start (D76) actually
-        // running. It proves the one thing leg 3 cannot: that launching a backend from the
-        // initialized notification does not put a byte on stdout, which is the protocol channel.
-        // Its 2026-07-28 exchange carries the skill switch exactly as the Claude Code plugin writes
-        // it, which is where proving the switch costs no process of its own (D117, D118).
-        Handshake(server, environment: null, ExpectedToolNames, arguments: "mcp --smoke");
+        // running, on both revisions: it has to start when the client arrives - at initialized on
+        // 2025-06-18, at the first request on 2026-07-28 - and put no byte on stdout, which is the
+        // protocol channel. Its 2026-07-28 exchange also carries the skill switch exactly as the
+        // Claude Code plugin writes it, where proving the switch costs no process of its own (D117).
+        Handshake(server, BackendStartLogged, ExpectedToolNames, arguments: "mcp --smoke", backendStarts: true);
         Discover(
             server,
-            new Dictionary<string, string> { ["CLAUDE_PLUGIN_OPTION_CLAUDE_ROSLYN_LSP_SKILLS"] = "off" },
+            new Dictionary<string, string>(BackendStartLogged) { ["CLAUDE_PLUGIN_OPTION_CLAUDE_ROSLYN_LSP_SKILLS"] = "off" },
             ExpectedToolNames,
             arguments: "mcp --smoke",
-            skillServed: false);
+            skillServed: false,
+            backendStarts: true);
 
         return toolNames.Length;
     }
@@ -1075,14 +1076,17 @@ partial class Build : FalloutBuild,
     /// <param name="environment">Extra environment variables for the server process, or null.</param>
     /// <param name="expectedToolNames">The complete set <c>tools/list</c> must return.</param>
     /// <param name="arguments">The verb. This binary has no default one, so it is never empty.</param>
+    /// <param name="backendStarts">Whether this leg wires a backend, which must then start at the handshake (D76).</param>
     string[] Handshake(
         ServerUnderTest server,
         IReadOnlyDictionary<string, string> environment,
         string[] expectedToolNames,
-        string arguments)
+        string arguments,
+        bool backendStarts)
     {
-        var responses = RunExchange(server, arguments, environment, HandshakeRequests,
+        var exchange = RunExchange(server, arguments, environment, HandshakeRequests,
             [InitializeId, ToolsListId, ArgumentCheckId]);
+        var responses = exchange.Responses;
 
         var serverName = Result(responses, InitializeId, "initialize")
             .GetProperty("serverInfo").GetProperty("name").GetString();
@@ -1096,6 +1100,11 @@ partial class Build : FalloutBuild,
         // caller believed it was looking at a diff. It is refused before the tool runs, so this needs no
         // backend: with none wired (leg 3) the tool itself would only have answered `failed`.
         AssertArgumentRefusal(Result(responses, ArgumentCheckId, "tools/call"), "tools/call");
+
+        if (backendStarts)
+        {
+            AssertBackendStarted(exchange, HandshakeRevision);
+        }
 
         Log.Information("MCP handshake OK ({Revision}): {Server} exposed {Count} tool(s){Mode}",
             HandshakeRevision,
@@ -1123,15 +1132,21 @@ partial class Build : FalloutBuild,
     /// <param name="expectedToolNames">The complete set <c>tools/list</c> must return.</param>
     /// <param name="arguments">The verb.</param>
     /// <param name="skillServed">Whether the configuration this leg runs with serves the skill.</param>
+    /// <param name="backendStarts">
+    /// Whether this leg wires a backend, which must then start at the first request (D76): this
+    /// revision has no <c>notifications/initialized</c> to start it from.
+    /// </param>
     void Discover(
         ServerUnderTest server,
         IReadOnlyDictionary<string, string> environment,
         string[] expectedToolNames,
         string arguments,
-        bool skillServed)
+        bool skillServed,
+        bool backendStarts)
     {
-        var responses = RunExchange(server, arguments, environment, PerRequestRequests,
+        var exchange = RunExchange(server, arguments, environment, PerRequestRequests,
             [DiscoverId, PerRequestToolsListId, SkillsListId, PerRequestArgumentCheckId]);
+        var responses = exchange.Responses;
 
         var discover = Result(responses, DiscoverId, "server/discover");
         var versions = discover.GetProperty("supportedVersions").EnumerateArray().Select(x => x.GetString()).ToArray();
@@ -1177,6 +1192,11 @@ partial class Build : FalloutBuild,
         AssertComplete(call, "tools/call");
         AssertArgumentRefusal(call, $"tools/call ({PerRequestRevision})");
 
+        if (backendStarts)
+        {
+            AssertBackendStarted(exchange, PerRequestRevision);
+        }
+
         Log.Information("MCP exchange OK ({Revision}): {Count} tool(s), skill {Skill}{Mode}",
             PerRequestRevision,
             toolNames.Length,
@@ -1218,6 +1238,34 @@ partial class Build : FalloutBuild,
             $"{request} renameSymbol with a mis-cased Preview answered '{refusal}', expected the argument-name " +
             "refusal (D109)");
     }
+
+    /// <summary>
+    /// Asserts that the exchange started its backend (D76), which the engine logs as event 5100 -
+    /// <c>OwnedRoslynEngine.Log.Starting</c>, at <c>Information</c>, which <see cref="BackendStartLogged"/> pins.
+    /// </summary>
+    /// <remarks>
+    /// Without this, "a backend started from the client's arrival puts no byte on stdout" is true of a
+    /// backend that never started. Stdout itself is held clean by <see cref="RunExchange"/>.
+    /// </remarks>
+    static void AssertBackendStarted(Exchange exchange, string revision)
+    {
+        Assert.True(exchange.Stderr.Any(line => line.Contains(BackendStartLine, StringComparison.Ordinal)),
+            $"The mcp --smoke exchange on {revision} never logged '{BackendStartLine}': the backend was not started " +
+            $"when the client arrived (D76).{FormatDiagnostics([.. exchange.Stderr])}");
+    }
+
+    /// <summary>The words <c>OwnedRoslynEngine</c> logs a start with (event 5100).</summary>
+    const string BackendStartLine = "Starting the owned Roslyn backend";
+
+    /// <summary>
+    /// The log level that lets <see cref="BackendStartLine"/> through, under both names it is read by, so
+    /// that a level set on this machine cannot hide it.
+    /// </summary>
+    static readonly Dictionary<string, string> BackendStartLogged = new()
+    {
+        ["CLAUDE_ROSLYN_LSP_LOG_LEVEL"] = "Information",
+        ["CLAUDE_PLUGIN_OPTION_CLAUDE_ROSLYN_LSP_LOG_LEVEL"] = "Information",
+    };
 
     /// <summary>Asserts the <c>resultType</c> every 2026-07-28 result carries.</summary>
     static void AssertComplete(JsonElement result, string request)
@@ -1303,14 +1351,25 @@ partial class Build : FalloutBuild,
         """{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"fallout-smoketest","version":"1.0.0"}},"name":"renameSymbol","arguments":{"symbol":"Program","newName":"Renamed","Preview":true}}}""",
     ];
 
+    /// <summary>What one MCP exchange produced: the responses by id, and everything the server wrote to stderr.</summary>
+    sealed record Exchange(IReadOnlyDictionary<int, JsonElement> Responses, IReadOnlyList<string> Stderr);
+
     /// <summary>
     /// Spawns the server, writes <paramref name="requests"/> as newline-delimited JSON-RPC and returns
-    /// the responses to <paramref name="ids"/>, keyed by id.
+    /// the responses to <paramref name="ids"/>, keyed by id, with the server's stderr.
     /// </summary>
     /// <remarks>
+    /// <para>
     /// stdin is deliberately held open until every response has been read: the stdio transport tears
     /// down as soon as stdin hits EOF and drops whatever is still in flight, so closing stdin first
     /// loses responses. Responses are matched by id because the order is not guaranteed.
+    /// </para>
+    /// <para>
+    /// Every line on stdout, to the end of the process, has to be a JSON-RPC message: that is what
+    /// proves a backend started during the exchange (D76) wrote nothing to the protocol channel, a
+    /// line after the last response included. stderr is returned only once the process has gone, so
+    /// that it is complete.
+    /// </para>
     /// </remarks>
     /// <param name="server">The binary under test.</param>
     /// <param name="arguments">The verb to launch with.</param>
@@ -1320,7 +1379,7 @@ partial class Build : FalloutBuild,
     /// </param>
     /// <param name="requests">The lines to write, in order.</param>
     /// <param name="ids">The ids whose responses the exchange waits for.</param>
-    IReadOnlyDictionary<int, JsonElement> RunExchange(
+    Exchange RunExchange(
         ServerUnderTest server,
         string arguments,
         IReadOnlyDictionary<string, string> environment,
@@ -1411,24 +1470,38 @@ partial class Build : FalloutBuild,
 
                 Thread.Sleep(millisecondsTimeout: 25);
             }
-
-            lock (responses)
-            {
-                return new Dictionary<int, JsonElement>(responses);
-            }
         }
         finally
         {
             // Only now: EOF on stdin is the server's shutdown signal.
             TryCloseInput(process);
 
-            if (!process.WaitForExit(milliseconds: 5000))
+            if (process.WaitForExit(milliseconds: 5000))
+            {
+                // The overload without a timeout is the one that waits for the redirected stderr's
+                // events to be delivered, which the timed one does not.
+                process.WaitForExit();
+            }
+            else
             {
                 Log.Warning("Server did not exit after stdin was closed; killing it");
                 process.Kill(entireProcessTree: true);
             }
 
             reader.Join(TimeSpan.FromSeconds(5));
+        }
+
+        if (readerFailure != null)
+        {
+            throw new InvalidOperationException(
+                $"The server's stdout carried something that is not a JSON-RPC message.{FormatDiagnostics(diagnostics)}",
+                readerFailure);
+        }
+
+        lock (responses)
+        lock (diagnostics)
+        {
+            return new Exchange(new Dictionary<int, JsonElement>(responses), [.. diagnostics]);
         }
     }
 

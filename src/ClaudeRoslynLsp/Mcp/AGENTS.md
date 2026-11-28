@@ -75,8 +75,8 @@ as a child, and `=none` registers `NotWiredRoslynEngine`. That last one used to 
 default, which made `SmokeTest`'s claim about D69 accidental; with the eager start (D76) it would
 also have become a 70 MB download on five release runners, so it is spelled out. `SmokeTest` now
 drives **two** MCP legs: `=none`, which proves the handshake and `tools/list` do not depend on a
-backend at all, and `--smoke`, which proves that starting one from the handshake puts no byte on
-stdout — the channel it would corrupt.
+backend at all, and `--smoke`, which proves on both revisions that one is started when the client
+arrives — stderr logs it — and puts no byte on stdout, the channel it would corrupt.
 
 ## Addressing, statuses and argument names
 

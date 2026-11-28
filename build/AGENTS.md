@@ -59,8 +59,8 @@ tool class or a serializer context that could not describe a result type. The fi
 with `CLAUDE_ROSLYN_LSP_FAKE_BACKEND=none`, so no Roslyn is wired in at all (D69, D80), which is
 exactly the point: the handshake and `tools/list` must not depend on a backend; its 2026-07-28 run
 serves the skill, as a user who sets nothing gets it (D117). The second runs `mcp --smoke`, where a
-backend *is* started from the handshake (D76) — the leg that proves the eager start puts no byte on
-the protocol channel — and its 2026-07-28 run carries `CLAUDE_PLUGIN_OPTION_CLAUDE_ROSLYN_LSP_SKILLS=off`
+backend *is* started as the client arrives (D76), on both revisions — stderr must log it, and every
+stdout line must be JSON-RPC — and its 2026-07-28 run carries `CLAUDE_PLUGIN_OPTION_CLAUDE_ROSLYN_LSP_SKILLS=off`
 exactly as the plugin writes it, and must declare and list no skill. The same legs
 (`AssertServerAnswers`) run against every binary that ships: the archive's (`SmokeTest`), each RID
 tool package's (`PackRuntime`) and the `any` fallback's (`Pack`).
@@ -82,9 +82,7 @@ server and asks of a client only that it see the declaration before calling `ski
 switch is proven on the leg that already exists rather than in a process of its own, and an
 inherited value of either of its names is taken out of every MCP exchange's environment, so the
 default leg tests the default. stdin stays UTF-8 without a BOM: with one, the first line arrives as a
--32700 and the exchange waits for an answer that never comes. Not covered, because it is not
-asserted anywhere yet: on 2026-07-28 there is no `notifications/initialized`, so D76's eager start
-does not fire and the first tool call pays the load.
+-32700 and the exchange waits for an answer that never comes.
 
 Each leg proves something the others cannot. The LSP legs read stdout as *frames*, so any byte that
 is not part of one fails the test: that is what proves the "nothing else writes to stdout" rule on a

@@ -55,8 +55,9 @@ src/ClaudeRoslynLsp/        One production project; AssemblyName claude-roslyn-l
                             the acquisition chain meet in, and DiagnosticsIpcCompactor (D101), which
                             asks the launched child's runtime for a compacting collection
   Mcp/                      McpServerSetup (D5), McpBackendSelection (D80), ServerInstructions,
-                            SymbolAddress (D63), CodeActionCatalog (D64) and ServedSkill (the
-                            embedded SKILL.md over the MCP Skills extension, D117)
+                            SymbolAddress (D63), CodeActionCatalog (D64), EagerStart (the backend
+                            started as a client arrives, D76) and ServedSkill (the embedded
+                            SKILL.md over the MCP Skills extension, D117)
   Mcp/Engine/               IRoslynEngine — the LSP-level seam the tools run against (D60) — its
                             wire shapes, the outbound request shapes, RoslynEngineJsonContext, and
                             NotWiredRoslynEngine (D69). OwnedRoslynEngine (D75) is the real one:

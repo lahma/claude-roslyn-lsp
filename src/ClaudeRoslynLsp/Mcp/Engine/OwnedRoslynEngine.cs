@@ -326,7 +326,8 @@ internal sealed partial class OwnedRoslynEngine
     /// Starts the backend in the background, once.
     /// </summary>
     /// <remarks>
-    /// <b>Called from the MCP handshake, not from the first tool call (D76).</b> Every MCP client
+    /// <b>Called as soon as a client shows up — <c>notifications/initialized</c> on 2025-06-18, its
+    /// first request on 2026-07-28 — not from the first tool call (D76).</b> Every MCP client
     /// starts its servers when the session starts and calls a tool minutes later, if at all — so
     /// launching Roslyn at the handshake spends the 3-45 s load (C31, C53) during time the user is
     /// already spending, and a first tool call then answers immediately instead of being the thing

@@ -607,14 +607,17 @@ wire: nothing on this machine had written a cache to observe.
     (`ProjectReloadPriority.CacheLoad`) ahead of each project's design-time build.
     `LanguageServerProjectSystem.TryLoadProjectFromCacheAsync` turns the cache into a
     `ProjectFileInfo`, and on a hit the design-time build becomes a background refresh.
-  - **By build:**
-    - **5.12.0-1.26426.8, the pin,** ships `Microsoft.NET.ProjectData.dll` (the reader, #84790,
-      merged 2026-08-20). It still waits for every project's design-time build before reporting the
-      load done; #84790 says so.
+  - **The pull requests that matter:**
+    - **#84790** (merged 2026-08-20) is the reader. As merged, the load is reported done only after
+      every project's design-time build; its description says so.
     - **#85107** (2026-09-10) counts a cache hit as a loaded project.
     - **#86148** (2026-10-21) fixes cache loads that "were not loading metadata references", and
       document folders.
     - **#86298** (2026-11-04) is the change after which a cache load is actually faster than a
       design-time build.
-    - **nuget.org's newest build on 2026-12-05 is 5.13.0-1.26514.10**, built on 2026-10-14 by its
-      Arcade date. It has #85107 and not #86148.
+  - **By build.** A package's nuspec names the commit it was built from (`<repository … commit=…>`),
+    and GitHub's compare API says whether that commit contains a pull request's merge commit.
+    - **5.12.0-1.26426.8, the pin,** is `3aeb96c9`. It has #84790 and none of the other three. Its
+      payload ships `Microsoft.NET.ProjectData.dll`.
+    - **5.13.0-1.26514.10, nuget.org's newest on 2026-12-05,** is `d82b7f7d`. It has #84790 and
+      #85107, and neither #86148 nor #86298.

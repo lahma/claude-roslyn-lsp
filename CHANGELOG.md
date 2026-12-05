@@ -1,3 +1,14 @@
+# 1.2.1
+
+- The mutating tools answer only once Roslyn's workspace holds the edit. `getDiagnostics` straight
+  after a rename, a fix or a format no longer reports the old symbol as missing. In 1.1.0 and 1.2.0
+  a caller could show a false CS1061 for a few hundred milliseconds after an apply, and an agent
+  checking right after the edit, as the skill tells it to, saw it.
+- "Move type to X.cs" now waits until every target framework's project holds the new file, so a
+  user of the moved type compiles cleanly straight after it. It takes a second or a few longer than
+  before. If Roslyn has not added the file within 10 s, the answer names it.
+- Roslyn stays pinned at 5.12.0-1.26426.8.
+
 # 1.2.0
 
 - The 1.1 surface is kept whole: every tool, argument, environment variable, verb and plugin option

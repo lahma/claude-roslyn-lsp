@@ -72,8 +72,9 @@ src/ClaudeRoslynLsp/        One production project; AssemblyName claude-roslyn-l
                             the RoslynToolContext they all take, ToolLookup (what an address names,
                             D63, D123), WorkspaceLocations (what the two find tools share, D119),
                             DeclarationSource (D124), CallHierarchyQuery (D125), DiagnosticQuery,
-                            DocumentSession, ToolErrors, and ToolArgumentNames (the call filter that
-                            refuses unknown names, D109)
+                            DocumentSession, EditHandOver (an applied edit put into Roslyn's
+                            workspace before the answer, D128), ToolErrors, and
+                            ToolArgumentNames (the call filter that refuses unknown names, D109)
   Mcp/Models/               Result records and RoslynToolJsonContext (camelCase, D7)
   Edits/                    The only place in the product that writes a source file (D21):
                             WorkspacePathGuard, TextFileCodec, TextOffsets, WorkspaceEditApplier +

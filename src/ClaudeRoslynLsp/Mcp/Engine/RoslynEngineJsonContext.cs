@@ -60,6 +60,8 @@ namespace ClaudeRoslynLsp.Mcp.Engine;
 [JsonSerializable(typeof(ResolveFixAllRequest))]
 [JsonSerializable(typeof(FormattingRequest))]
 [JsonSerializable(typeof(DocumentDiagnosticRequest))]
+[JsonSerializable(typeof(ProjectContextsRequest))]
+[JsonSerializable(typeof(ProjectContextList))]
 [JsonSerializable(typeof(WorkspaceDiagnosticRequest))]
 [JsonSerializable(typeof(DidCloseRequest))]
 [JsonSerializable(typeof(DidChangeWatchedFilesRequest))]

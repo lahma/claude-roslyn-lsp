@@ -341,6 +341,20 @@ internal interface IRoslynEngine
     Task<IReadOnlyList<DocumentSymbolNode>> DocumentSymbolAsync(string uri, CancellationToken cancellationToken);
 
     /// <summary>
+    /// <c>textDocument/_vs_getProjectContexts</c>: every project that holds a document — one per target
+    /// framework of a multi-targeted project — or null when none does (C83).
+    /// </summary>
+    /// <remarks>
+    /// How an applied edit learns that a file it created is in every framework's project and that one
+    /// it deleted is in none (D128). A project's reload applies one framework at a time, and a request
+    /// about the document itself is answered as soon as the first framework has it, while a consumer
+    /// compiled against another still misses it.
+    /// </remarks>
+    /// <param name="uri">The document.</param>
+    /// <param name="cancellationToken">The client's cancellation.</param>
+    Task<IReadOnlyList<ProjectContext>?> ProjectContextsAsync(string uri, CancellationToken cancellationToken);
+
+    /// <summary>
     /// <c>workspace/didChangeWatchedFiles</c>: what the MCP half owes Roslyn after writing files.
     /// </summary>
     /// <remarks>

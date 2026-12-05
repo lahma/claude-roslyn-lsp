@@ -356,6 +356,36 @@ internal sealed record SymbolInformation
     public LspLocation Location { get; init; } = new();
 }
 
+/// <summary>One project that holds a document, as <c>textDocument/_vs_getProjectContexts</c> names it (C83).</summary>
+internal sealed record ProjectContext
+{
+    /// <summary>The project's name and target framework: <c>Hello.Core (net10.0)</c>.</summary>
+    [JsonPropertyName("_vs_label")]
+    public string Label { get; init; } = string.Empty;
+
+    /// <summary>
+    /// The project's id, file and framework: <c>&lt;guid&gt;|&lt;path&gt; ($net10.0)</c>, one per target
+    /// framework of a multi-targeted project.
+    /// </summary>
+    [JsonPropertyName("_vs_id")]
+    public string Id { get; init; } = string.Empty;
+
+    /// <summary>Whether this is Roslyn's misc-files project rather than one of the solution's (C28).</summary>
+    [JsonPropertyName("_vs_is_miscellaneous")]
+    public bool IsMiscellaneous { get; init; }
+}
+
+/// <summary>
+/// The answer to <c>textDocument/_vs_getProjectContexts</c> for a document some project holds; a
+/// document no project holds is answered <c>null</c> (C83).
+/// </summary>
+internal sealed record ProjectContextList
+{
+    /// <summary>One entry per project — per target framework — whose documents include the file.</summary>
+    [JsonPropertyName("_vs_projectContexts")]
+    public ProjectContext[]? ProjectContexts { get; init; }
+}
+
 /// <summary>A hierarchical <c>textDocument/documentSymbol</c> node.</summary>
 internal sealed record DocumentSymbolNode
 {

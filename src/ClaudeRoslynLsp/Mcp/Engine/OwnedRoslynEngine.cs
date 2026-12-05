@@ -1417,6 +1417,30 @@ internal sealed partial class OwnedRoslynEngine
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// Roslyn answers <c>null</c> for a file no project holds (C83). An answer that cannot be read is an
+    /// error rather than that <c>null</c>, because "no project holds it" is a verdict D128 acts on.
+    /// </remarks>
+    public async Task<IReadOnlyList<ProjectContext>?> ProjectContextsAsync(string uri, CancellationToken cancellationToken)
+    {
+        var result = await AskAsync(
+            "textDocument/_vs_getProjectContexts",
+            new ProjectContextsRequest { TextDocument = new TextDocumentRef { Uri = uri } },
+            RoslynEngineJsonContext.Default.ProjectContextsRequest,
+            cancellationToken).ConfigureAwait(false);
+
+        if (result.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
+        {
+            return null;
+        }
+
+        return Read(result, RoslynEngineJsonContext.Default.ProjectContextList) is { } list
+            ? list.ProjectContexts ?? []
+            : throw new InvalidDataException(
+                "Roslyn answered 'textDocument/_vs_getProjectContexts' with an unreadable " + result.ValueKind + ".");
+    }
+
+    /// <inheritdoc />
     public Task NotifyFilesChangedAsync(IReadOnlyList<FileChange> changes, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(changes);

@@ -134,6 +134,10 @@ internal sealed class NotWiredRoslynEngine : IRoslynEngine
         throw NotWired();
 
     /// <inheritdoc />
+    public Task<IReadOnlyList<ProjectContext>?> ProjectContextsAsync(string uri, CancellationToken cancellationToken) =>
+        throw NotWired();
+
+    /// <inheritdoc />
     public Task NotifyFilesChangedAsync(IReadOnlyList<FileChange> changes, CancellationToken cancellationToken) =>
         throw NotWired();
 

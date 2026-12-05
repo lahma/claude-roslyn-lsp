@@ -75,6 +75,17 @@ internal sealed class RoslynToolContext
     internal RazorResults RazorResults { get; } = new();
 
     /// <summary>
+    /// How long an applied edit waits for Roslyn's projects to gain the files it created and lose the
+    /// ones it deleted (D128).
+    /// </summary>
+    /// <remarks>
+    /// Ten seconds, against a project evaluation that added a new file to both frameworks of the
+    /// fixture's project within 1.3-4.8 s and to Quartz.NET's six-framework core project's first in
+    /// 2.2 (C82, C83). Settable so that a test of what happens when it runs out does not have to spend it.
+    /// </remarks>
+    internal TimeSpan ProjectCatchUpBudget { get; init; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>
     /// Waits for the workspace, for as long as <c>CLAUDE_ROSLYN_LSP_READY_TIMEOUT_SECONDS</c> allows.
     /// </summary>
     /// <param name="cancellationToken">The client's cancellation.</param>
@@ -130,7 +141,9 @@ internal sealed class RoslynToolContext
     /// After a real write, Roslyn is told what changed. Without that the workspace it is answering
     /// from is the one from before the edit, and every later answer is confidently stale — which is
     /// the worst failure mode this product has (C33 for why a creation needs more than a create
-    /// event; the engine owns that rule).
+    /// event; the engine owns that rule). Telling it is not enough on its own: the answer is given
+    /// only once Roslyn's workspace holds the edit, so a read straight after it sees what was
+    /// written (D128, <see cref="EditHandOver"/>).
     /// </para>
     /// </remarks>
     /// <param name="tool">The tool's MCP name, for error text.</param>
@@ -193,6 +206,16 @@ internal sealed class RoslynToolContext
 
         await Engine.NotifyFilesChangedAsync(FileChangesOf(changed), cancellationToken).ConfigureAwait(false);
 
+        // D128: the watcher event above reaches Roslyn's workspace a few hundred milliseconds later
+        // (C80), and the next tool call is usually sooner. So the rewritten documents are handed over
+        // now, in Roslyn's queue (C81), and the answer waits for created and deleted files to be in
+        // or out of every framework's project (C82, C83).
+        await EditHandOver.HandOverAsync(Engine, changed).ConfigureAwait(false);
+
+        var lagging = await EditHandOver
+            .AwaitProjectsAsync(Engine, changed, Guard, ProjectCatchUpBudget, cancellationToken)
+            .ConfigureAwait(false);
+
         return Bound(new EditResult(
             ToolStatus.Ok,
             Applied: true,
@@ -200,7 +223,9 @@ internal sealed class RoslynToolContext
             plan.TotalEditCount,
             files,
             diff,
-            EditResult.AppliedNote));
+            lagging.Count == 0
+                ? EditResult.AppliedNote
+                : EditResult.AppliedNote + " " + EditHandOver.LaggingNote(lagging, ProjectCatchUpBudget)));
     }
 
     /// <summary>

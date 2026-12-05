@@ -1,6 +1,8 @@
 using System.Text.Json;
 
+using ClaudeRoslynLsp.Adapter;
 using ClaudeRoslynLsp.Mcp.Engine;
+using ClaudeRoslynLsp.Protocol;
 
 namespace ClaudeRoslynLsp.Tests.Mcp;
 
@@ -314,8 +316,12 @@ internal sealed class FakeRoslynEngine : IRoslynEngine
     {
         Calls.Add(nameof(OpenDocumentAsync));
         OpenDocuments.Add(uri);
+        OpenedTexts.Add((uri, text));
         return Task.CompletedTask;
     }
+
+    /// <summary>Every document opened, with the text it was opened with, in order.</summary>
+    internal List<(string Uri, string Text)> OpenedTexts { get; } = [];
 
     /// <inheritdoc />
     public Task CloseDocumentAsync(string uri, CancellationToken cancellationToken)
@@ -343,9 +349,48 @@ internal sealed class FakeRoslynEngine : IRoslynEngine
     {
         Calls.Add(nameof(DocumentSymbolAsync));
 
+        if (DocumentSymbolFailure?.Invoke(uri) is { } failure)
+        {
+            return Task.FromException<IReadOnlyList<DocumentSymbolNode>>(failure);
+        }
+
         return Task.FromResult<IReadOnlyList<DocumentSymbolNode>>(
             DocumentSymbols.TryGetValue(uri, out var symbols) ? symbols : []);
     }
+
+    /// <summary>
+    /// What <c>textDocument/documentSymbol</c> fails with for a URI, when anything: Roslyn refuses it for
+    /// a closed file no project holds (C82).
+    /// </summary>
+    internal Func<string, Exception?>? DocumentSymbolFailure { get; set; }
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<ProjectContext>?> ProjectContextsAsync(string uri, CancellationToken cancellationToken)
+    {
+        Calls.Add(nameof(ProjectContextsAsync));
+
+        if (ProjectContexts is null)
+        {
+            // A Roslyn without the method, which is what D128's fallback is for.
+            return Task.FromException<IReadOnlyList<ProjectContext>?>(
+                new RoslynRequestException("textDocument/_vs_getProjectContexts", JsonRpcErrors.MethodNotFound, "Unhandled method"));
+        }
+
+        try
+        {
+            return Task.FromResult(ProjectContexts(uri));
+        }
+        catch (Exception exception)
+        {
+            return Task.FromException<IReadOnlyList<ProjectContext>?>(exception);
+        }
+    }
+
+    /// <summary>
+    /// What <c>textDocument/_vs_getProjectContexts</c> answers for a URI (C83), or throws; unset, the
+    /// method is refused as unknown.
+    /// </summary>
+    internal Func<string, IReadOnlyList<ProjectContext>?>? ProjectContexts { get; set; }
 
     /// <inheritdoc />
     public Task NotifyFilesChangedAsync(IReadOnlyList<FileChange> changes, CancellationToken cancellationToken)

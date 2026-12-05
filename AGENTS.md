@@ -29,7 +29,7 @@ table sends them to it.
 | add or change an MCP tool, a description or an argument, a result shape, the server instructions or the agent skill | [`src/ClaudeRoslynLsp/Mcp/AGENTS.md`](src/ClaudeRoslynLsp/Mcp/AGENTS.md) | The frozen tool table, the seven places a new tool touches, symbol addressing, statuses, argument-name refusal, and the budget of attention between instructions, descriptions and `SKILL.md`. |
 | change what a `path:line:col` address names, or what `findImplementations`, `getSymbolSource` or `getCallHierarchy` make of Roslyn's answer | [`src/ClaudeRoslynLsp/Mcp/Tools/AGENTS.md`](src/ClaudeRoslynLsp/Mcp/Tools/AGENTS.md) | What a position on a usage names, the outline ranges a declaration's source is cut from, and why a call hierarchy is prepared at the declaration. Cost: a rename at a call site that renames the calling method, and writes it. |
 | touch the engine behind the tools — `IRoslynEngine`, `OwnedRoslynEngine`, workspace status, the workspace diagnostic pull, a configuration round trip | [`src/ClaudeRoslynLsp/Mcp/Engine/AGENTS.md`](src/ClaudeRoslynLsp/Mcp/Engine/AGENTS.md) | The seam, why the MCP half composes the mediation rather than sharing its session, the eager start, the bounded workspace pull and its fallback. |
-| change how a source file is read, edited or written — the codec, the path guard, the applier, preview and its cache, `.editorconfig` | [`src/ClaudeRoslynLsp/Edits/AGENTS.md`](src/ClaudeRoslynLsp/Edits/AGENTS.md) | The byte-faithful round trip, the workspace boundary, preview-then-apply, the two layout rules `formatCode` applies. Cost: a one-word rename that rewrites every line. |
+| change how a source file is read, edited or written — the codec, the path guard, the applier, preview and its cache, `.editorconfig` — or how Roslyn is handed what was written | [`src/ClaudeRoslynLsp/Edits/AGENTS.md`](src/ClaudeRoslynLsp/Edits/AGENTS.md) | The byte-faithful round trip, the workspace boundary, preview-then-apply, the two layout rules `formatCode` applies. Cost: a one-word rename that rewrites every line. |
 | write or change a test or a fixture, run the live tests, or read a failure from a rule-enforcing test | [`tests/ClaudeRoslynLsp.Tests/AGENTS.md`](tests/ClaudeRoslynLsp.Tests/AGENTS.md) | NUnit on MTP, the tests that enforce the rules and what each holds, the live tests and their numbers, the fixture rules. Cost: a deleted guard that hid nothing until it shipped. |
 | change the build, a package or the SDK, a workflow, `.claude-plugin/`, `.mcp/server.json` or `CHANGELOG.md`, or cut a release | [`build/AGENTS.md`](build/AGENTS.md) | The targets, what `SmokeTest` proves, the package-budget history, the release and NuGet legs, plugin validation. Cost: a pointer package naming packages that do not exist. |
 | record a wire fact, or change a client configuration pack or the README snippet that quotes one | [`docs/AGENTS.md`](docs/AGENTS.md) | How the C-numbered facts are kept and cited, and the client configuration packs. |
@@ -109,7 +109,7 @@ documentation rather than code.
 Every design decision is numbered and recorded once, with its argument, in the instruction file of the
 area it governs; code comments and tests cite decisions by number, and this table is how a number is
 found. D5–D13 are the scaffold's own choices, D14–D107 were settled by the work packages that built each
-area, D108–D113 by the 0.9.0 upgrade, D114 just before 1.0.0, D115–D120 by 1.1.0, and D121–D127 by 1.2.0. A new decision
+area, D108–D113 by the 0.9.0 upgrade, D114 just before 1.0.0, D115–D120 by 1.1.0, D121–D127 by 1.2.0, and D128 after it. A new decision
 takes the next free number, goes in the file of its area as a paragraph that opens
 `**D<n> — <the decision>.**`, and gets a place in this table.
 
@@ -123,7 +123,7 @@ takes the next free number, goes in the file of its area as a paragraph that ope
 | D5, D20, D63–D72, D80, D109, D112, D115–D117 | [`src/ClaudeRoslynLsp/Mcp/AGENTS.md`](src/ClaudeRoslynLsp/Mcp/AGENTS.md) |
 | D119, D123–D125 | [`src/ClaudeRoslynLsp/Mcp/Tools/AGENTS.md`](src/ClaudeRoslynLsp/Mcp/Tools/AGENTS.md) |
 | D60, D75–D78, D82–D84, D126 | [`src/ClaudeRoslynLsp/Mcp/Engine/AGENTS.md`](src/ClaudeRoslynLsp/Mcp/Engine/AGENTS.md) |
-| D21, D61, D62, D113 | [`src/ClaudeRoslynLsp/Edits/AGENTS.md`](src/ClaudeRoslynLsp/Edits/AGENTS.md) |
+| D21, D61, D62, D113, D128 | [`src/ClaudeRoslynLsp/Edits/AGENTS.md`](src/ClaudeRoslynLsp/Edits/AGENTS.md) |
 | D9, D59, D81 | [`tests/ClaudeRoslynLsp.Tests/AGENTS.md`](tests/ClaudeRoslynLsp.Tests/AGENTS.md) |
 | D22, D108, D110, D114, D118 | [`build/AGENTS.md`](build/AGENTS.md) |
 | D73 | [`docs/AGENTS.md`](docs/AGENTS.md) |

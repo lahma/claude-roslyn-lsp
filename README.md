@@ -237,7 +237,7 @@ is named `claude-roslyn-lsp-{version}-{rid}` and contains the executable, `LICEN
 | macOS Apple silicon | `osx-arm64` | `claude-roslyn-lsp-{version}-osx-arm64.tar.gz` |
 
 ```bash
-tar -xzf claude-roslyn-lsp-1.2.0-linux-x64.tar.gz
+tar -xzf claude-roslyn-lsp-1.2.1-linux-x64.tar.gz
 chmod +x claude-roslyn-lsp
 ./claude-roslyn-lsp install
 ```
@@ -262,7 +262,7 @@ framework-dependent `claude-roslyn-lsp.any` anywhere else (Alpine, Intel macOS),
 step:
 
 ```bash
-dnx claude-roslyn-lsp@1.2.0 --yes doctor
+dnx claude-roslyn-lsp@1.2.1 --yes doctor
 ```
 
 `--yes` accepts the download prompt and is consumed by `dnx` itself; everything after it reaches the
@@ -271,10 +271,10 @@ behalf, and a pinned version is one you decided to run.
 
 **On Windows, `dnx` does not pass the tool's exit code on.** `dnx` there is `dnx.cmd`, and it ends 0
 whatever the adapter exited with; `dotnet dnx` passes it through. So where the answer matters — a
-script that checks `doctor` — run `dotnet dnx claude-roslyn-lsp@1.2.0 --yes doctor`. Linux and macOS
+script that checks `doctor` — run `dotnet dnx claude-roslyn-lsp@1.2.1 --yes doctor`. Linux and macOS
 have not been checked.
 
-**Never `dnx claude-roslyn-lsp@1.2.0 --version`.** `dnx` takes `--version` for itself, along with
+**Never `dnx claude-roslyn-lsp@1.2.1 --version`.** `dnx` takes `--version` for itself, along with
 `-v`, `--verbosity`, `--prerelease`, `--source`, `--interactive`, `-h` and about eight others, and
 prints its own usage to stdout on a parse error. Use `doctor`, which reports the version along with
 everything else.
@@ -1046,8 +1046,8 @@ package cache once, before the first start and again after every upgrade, with t
 configuration names:
 
 ```bash
-dnx claude-roslyn-lsp@1.2.0 --yes doctor
-claude mcp add --transport stdio roslyn -- dnx claude-roslyn-lsp@1.2.0 --yes mcp
+dnx claude-roslyn-lsp@1.2.1 --yes doctor
+claude mcp add --transport stdio roslyn -- dnx claude-roslyn-lsp@1.2.1 --yes mcp
 ```
 
 Whatever `doctor` reports, its exit code does not matter here: the run leaves the package in the
@@ -1133,7 +1133,7 @@ often it has happened and `lastRecycleAt` says when.
 
 **A server you added to Claude Code by hand, through `dnx`, offers no skill.** Its first start after
 an install or an upgrade was a package download, slow enough for Claude Code to keep it on the earlier
-protocol, which has no MCP skills, for up to seven days. Run `dnx claude-roslyn-lsp@1.2.0 --yes doctor`
+protocol, which has no MCP skills, for up to seven days. Run `dnx claude-roslyn-lsp@1.2.1 --yes doctor`
 once, set `MCP_PROTOCOL_NEGOTIATION=auto`, and select **Reconnect** on the server in `/mcp` — see
 [From the MCP server itself](#from-the-mcp-server-itself). Plugin users are not affected: the plugin
 installs the skill itself.

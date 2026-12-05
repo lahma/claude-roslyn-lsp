@@ -173,6 +173,20 @@ internal sealed record DocumentDiagnosticRequest
     public TextDocumentRef TextDocument { get; init; } = new();
 }
 
+/// <summary>
+/// <c>textDocument/_vs_getProjectContexts</c>: which projects hold a document (C83).
+/// </summary>
+/// <remarks>
+/// The parameter is named <c>_vs_textDocument</c> and is a <c>TextDocumentItem</c> of which Roslyn reads
+/// only the URI (<c>VSGetProjectContextsParams.cs</c> in dotnet/roslyn), so the URI is all that is sent.
+/// </remarks>
+internal sealed record ProjectContextsRequest
+{
+    /// <summary>The document.</summary>
+    [JsonPropertyName("_vs_textDocument")]
+    public TextDocumentRef TextDocument { get; init; } = new();
+}
+
 /// <summary>One <c>previousResultId</c> entry of a workspace pull (C12).</summary>
 internal sealed record PreviousResultIdShape
 {

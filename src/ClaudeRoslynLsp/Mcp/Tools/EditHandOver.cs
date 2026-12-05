@@ -37,11 +37,13 @@ namespace ClaudeRoslynLsp.Mcp.Tools;
 /// project only when the project is evaluated again (C33), which an open cannot hurry: a document no
 /// project has would only be put in misc-files mode (C28). Until then a type moved into it is missing
 /// from the workspace — the file it left has already been handed over — and every user of the type
-/// reports it so, where 1.2.0 happened not to (C82). The tool therefore asks Roslyn about
-/// each created and each deleted file until it has, or no longer has, the document —
-/// <c>textDocument/documentSymbol</c> is refused with "Document is null" for a closed file no project
-/// holds — inside <see cref="RoslynToolContext.ProjectCatchUpBudget"/>, and a file still lagging
-/// after it is named in the answer rather than waited for longer.
+/// reports it so, where 1.2.0 happened not to (C82). The evaluation adds the file one target framework
+/// at a time, so "a project has it" is not yet "every consumer sees it" (C83). The tool therefore asks
+/// Roslyn which projects hold each created and each deleted file
+/// (<c>textDocument/_vs_getProjectContexts</c>) until a created one has every context an existing
+/// document of its project has and a deleted one has none, inside
+/// <see cref="RoslynToolContext.ProjectCatchUpBudget"/>, and a file still lagging after it is named in
+/// the answer rather than waited for longer.
 /// </para>
 /// </remarks>
 internal static class EditHandOver
@@ -100,7 +102,8 @@ internal static class EditHandOver
     }
 
     /// <summary>
-    /// Waits, inside a budget, for Roslyn's projects to hold every created file and no deleted one.
+    /// Waits, inside a budget, for Roslyn's projects to hold every created file in each of their target
+    /// frameworks and no deleted file in any.
     /// </summary>
     /// <remarks>
     /// Only the files C33's project nudge is sent for are waited on — a <c>.cs</c> file with a project
@@ -110,28 +113,29 @@ internal static class EditHandOver
     /// </remarks>
     /// <param name="engine">The Roslyn session.</param>
     /// <param name="files">The files the plan changed, after they were written.</param>
-    /// <param name="root">The workspace root, where the search for a project file stops.</param>
+    /// <param name="guard">The workspace root, where the search for a project file stops, and how paths compare.</param>
     /// <param name="budget">How long to wait in all.</param>
     /// <param name="cancellationToken">The client's cancellation, which ends the wait and nothing else.</param>
     /// <returns>The workspace-relative paths Roslyn had not caught up with when the budget ran out.</returns>
     internal static async Task<IReadOnlyList<string>> AwaitProjectsAsync(
         IRoslynEngine engine,
         IReadOnlyList<PlannedFile> files,
-        string root,
+        WorkspacePathGuard guard,
         TimeSpan budget,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(engine);
         ArgumentNullException.ThrowIfNull(files);
-        ArgumentNullException.ThrowIfNull(root);
+        ArgumentNullException.ThrowIfNull(guard);
 
-        var pending = ExpectedMembership(files, root);
+        var pending = ExpectedMembership(files, guard.Root);
 
         if (pending.Count == 0)
         {
             return [];
         }
 
+        var membership = new ProjectMembership(engine, files, guard);
         var started = Stopwatch.GetTimestamp();
 
         try
@@ -140,9 +144,7 @@ internal static class EditHandOver
             {
                 for (var index = pending.Count - 1; index >= 0; index--)
                 {
-                    var (uri, _, present) = pending[index];
-
-                    if (await IsInWorkspaceAsync(engine, uri, cancellationToken).ConfigureAwait(false) == present)
+                    if (await membership.IsSettledAsync(pending[index], cancellationToken).ConfigureAwait(false))
                     {
                         pending.RemoveAt(index);
                     }
@@ -200,18 +202,16 @@ internal static class EditHandOver
     /// <summary>The created files a project has to gain and the deleted ones it has to lose.</summary>
     /// <param name="files">The files the plan changed.</param>
     /// <param name="root">The workspace root.</param>
-    private static List<(string Uri, string RelativePath, bool Present)> ExpectedMembership(
-        IReadOnlyList<PlannedFile> files,
-        string root)
+    private static List<Expectation> ExpectedMembership(IReadOnlyList<PlannedFile> files, string root)
     {
-        var expected = new List<(string Uri, string RelativePath, bool Present)>();
+        var expected = new List<Expectation>();
 
         void Expect(string path, string relativePath, bool present, FileChangeType type)
         {
             if (FileWatchBridge.NeedsProjectNudge(path, (int) type)
-                && FileWatchBridge.NearestProjectFile(path, root) is not null)
+                && FileWatchBridge.NearestProjectFile(path, root) is { } project)
             {
-                expected.Add((WorkspacePathGuard.ToUri(path), relativePath, present));
+                expected.Add(new Expectation(path, WorkspacePathGuard.ToUri(path), relativePath, present, project));
             }
         }
 
@@ -237,10 +237,12 @@ internal static class EditHandOver
 
     /// <summary>Whether Roslyn's workspace holds a closed document, or null when it would not say.</summary>
     /// <remarks>
-    /// Any answer to <c>textDocument/documentSymbol</c> means it does; a refusal means no project
-    /// holds the file — "Document is null when it was required" on the pin (C82) — except a
-    /// "content modified" or "cancelled", which is the workspace moving under the question and is
-    /// asked again on the next round.
+    /// The fallback for a Roslyn that refuses <c>textDocument/_vs_getProjectContexts</c>. Any answer to
+    /// <c>textDocument/documentSymbol</c> means some project holds the file, and a refusal — "Document is
+    /// null when it was required" on the pin (C82) — means none does. "Some" is not "every framework's"
+    /// (C83), so this is right for a project with one target framework and early for one with more.
+    /// "Content modified" or "cancelled" is the workspace moving under the question, asked again on the
+    /// next round.
     /// </remarks>
     /// <param name="engine">The Roslyn session.</param>
     /// <param name="uri">The document.</param>
@@ -255,6 +257,170 @@ internal static class EditHandOver
         catch (RoslynRequestException exception)
         {
             return exception.IsRetryable ? null : false;
+        }
+    }
+
+    /// <summary>A file the edit created or deleted, and the project file whose evaluation adds or removes it.</summary>
+    /// <param name="Path">The absolute path.</param>
+    /// <param name="Uri">Its <c>file:</c> URI.</param>
+    /// <param name="RelativePath">The workspace-relative path the note names.</param>
+    /// <param name="Present">True for a file the project has to gain, false for one it has to lose.</param>
+    /// <param name="ProjectFile">The nearest project file above it, as C33's nudge chose it.</param>
+    private sealed record Expectation(string Path, string Uri, string RelativePath, bool Present, string ProjectFile);
+
+    /// <summary>
+    /// What "every framework's project holds it" means for one project file: the contexts an existing
+    /// document of the project has, or failing that how many target frameworks its file states (D78).
+    /// </summary>
+    /// <param name="Ids">The project-context ids an existing document has, when one answered.</param>
+    /// <param name="Count">How many non-misc contexts are needed when no document answered.</param>
+    private sealed record ExpectedContexts(IReadOnlySet<string>? Ids, int Count)
+    {
+        /// <summary>Whether a created file's contexts include every one expected.</summary>
+        /// <param name="held">Its non-misc contexts.</param>
+        internal bool IsMetBy(IReadOnlyList<ProjectContext> held) =>
+            Ids is { } ids
+                ? ids.All(id => held.Any(context => string.Equals(context.Id, id, StringComparison.Ordinal)))
+                : held.Count >= Count;
+    }
+
+    /// <summary>
+    /// Asks Roslyn which projects hold a created or deleted file, and compares that with what an existing
+    /// document of the same project file has (C83).
+    /// </summary>
+    /// <remarks>
+    /// A project's evaluation adds a new document one target framework at a time, so a request about
+    /// the document itself answers as soon as the first framework has it, while a consumer compiled
+    /// against another still reports the type missing — seconds, on the fixture's two-framework
+    /// project. <c>textDocument/_vs_getProjectContexts</c> answers with one context per project holding
+    /// the file, so a created file is in once it has every context an existing document of the same
+    /// project file has: the file the type was moved out of when the edit rewrote one, else another C#
+    /// file beside it or at the project's root, else as many as the project file states frameworks. A
+    /// deleted file is out when no project holds it. A Roslyn that refuses the request falls back to
+    /// <c>textDocument/documentSymbol</c> for the rest of the wait.
+    /// </remarks>
+    /// <param name="engine">The Roslyn session.</param>
+    /// <param name="files">The files the plan changed.</param>
+    /// <param name="guard">The workspace root, and how paths compare.</param>
+    private sealed class ProjectMembership(IRoslynEngine engine, IReadOnlyList<PlannedFile> files, WorkspacePathGuard guard)
+    {
+        /// <summary>How many existing documents are asked before a project's framework count is used instead.</summary>
+        private const int MaxReferences = 4;
+
+        private readonly Dictionary<string, ExpectedContexts> _expected = new(guard.PathComparer);
+        private bool _contextsRefused;
+
+        /// <summary>Whether a file is where the edit put it, in or out of every project it belongs to.</summary>
+        /// <param name="expectation">The file.</param>
+        /// <param name="cancellationToken">The client's cancellation.</param>
+        internal async Task<bool> IsSettledAsync(Expectation expectation, CancellationToken cancellationToken)
+        {
+            if (!_contextsRefused)
+            {
+                try
+                {
+                    var held = Held(await engine.ProjectContextsAsync(expectation.Uri, cancellationToken).ConfigureAwait(false));
+
+                    if (!expectation.Present)
+                    {
+                        return held.Count == 0;
+                    }
+
+                    if (held.Count == 0)
+                    {
+                        return false;
+                    }
+
+                    var expected = await ExpectedAsync(expectation, cancellationToken).ConfigureAwait(false);
+                    return expected.IsMetBy(held);
+                }
+                catch (RoslynRequestException exception) when (exception.IsRetryable)
+                {
+                    return false;
+                }
+                catch (RoslynRequestException)
+                {
+                    _contextsRefused = true;
+                }
+            }
+
+            return await IsInWorkspaceAsync(engine, expectation.Uri, cancellationToken).ConfigureAwait(false) == expectation.Present;
+        }
+
+        /// <summary>The contexts of the solution's own projects, without Roslyn's misc-files project (C28).</summary>
+        private static IReadOnlyList<ProjectContext> Held(IReadOnlyList<ProjectContext>? contexts) =>
+            contexts is null ? [] : [.. contexts.Where(context => !context.IsMiscellaneous)];
+
+        /// <summary>What a created file's contexts have to include, once per project file.</summary>
+        private async Task<ExpectedContexts> ExpectedAsync(Expectation expectation, CancellationToken cancellationToken)
+        {
+            if (_expected.TryGetValue(expectation.ProjectFile, out var known))
+            {
+                return known;
+            }
+
+            foreach (var candidate in ReferenceCandidates(expectation).Take(MaxReferences))
+            {
+                var held = Held(await engine
+                    .ProjectContextsAsync(WorkspacePathGuard.ToUri(candidate), cancellationToken)
+                    .ConfigureAwait(false));
+
+                if (held.Count > 0)
+                {
+                    return _expected[expectation.ProjectFile] = new ExpectedContexts(
+                        held.Select(context => context.Id).ToHashSet(StringComparer.Ordinal),
+                        held.Count);
+                }
+            }
+
+            var frameworks = WorkspaceProjects.ReadTargetFrameworks(expectation.ProjectFile).Count;
+            return _expected[expectation.ProjectFile] = new ExpectedContexts(null, Math.Max(1, frameworks));
+        }
+
+        /// <summary>
+        /// Existing C# files of the same project file: those the edit rewrote in place first, then others
+        /// beside the new file and at the project's root, never one the edit created, moved or deleted.
+        /// </summary>
+        private IEnumerable<string> ReferenceCandidates(Expectation expectation)
+        {
+            var planned = new HashSet<string>(guard.PathComparer);
+
+            foreach (var file in files)
+            {
+                planned.Add(file.Path);
+
+                if (file.MovedToPath is { } moved)
+                {
+                    planned.Add(moved);
+                }
+            }
+
+            var rewritten = files
+                .Where(file => IsRewrittenDocument(file) && file.Path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
+                .Select(file => file.Path);
+
+            var beside = new[] { Path.GetDirectoryName(expectation.Path), Path.GetDirectoryName(expectation.ProjectFile) }
+                .OfType<string>()
+                .Distinct(guard.PathComparer)
+                .SelectMany(CSharpFilesIn)
+                .Where(path => !planned.Contains(path));
+
+            return rewritten
+                .Concat(beside)
+                .Where(path => guard.PathComparer.Equals(FileWatchBridge.NearestProjectFile(path, guard.Root), expectation.ProjectFile));
+        }
+
+        /// <summary>The C# files directly in a directory, or none when it cannot be listed.</summary>
+        private static string[] CSharpFilesIn(string directory)
+        {
+            try
+            {
+                return Directory.GetFiles(directory, "*.cs", SearchOption.TopDirectoryOnly);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                return [];
+            }
         }
     }
 }

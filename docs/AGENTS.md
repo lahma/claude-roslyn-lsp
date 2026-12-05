@@ -27,7 +27,8 @@ and a one-component Blazor fixture, and are what D126 is built on. C79 was probe
 published 1.1.0 binary on a throwaway Blazor and MVC solution, the Razor counterpart of the fixture.
 C80-C82 were observed on 2026-12-05 by a probe that applied renames, moves and deletions through
 the MCP half's engine and pulled callers at once, against the fixture, the Razor fixture and
-Quartz.NET, and are what D128 is built on.
+Quartz.NET, and are what D128 is built on; C83, the same day, by a probe that polled a created file's
+project contexts back to back after a CI failure on Linux showed C82's signal was one framework's.
 They are cited from code
 comments and tests by number. Add to that file, never restate a fact in an instruction file; a
 finding that changes on a pin bump gets re-verified there with the new date.

@@ -147,9 +147,10 @@ watcher's window produced (D128, C80), a repeated solution pull that comes back 
 being held for ever (C58),
 `fixDiagnostics IDE0005 scope: "solution"` touching exactly one file, an
 `applyCodeAction "Move type to Rectangle.cs"` whose new file becomes resolvable and whose user in
-another project stays clean in every pull for two seconds after the answer (C82), and a `formatCode`
+another project stays clean in every pull for two seconds after the answer (C82, C83), and a `formatCode`
 that is idempotent on a file written badly on purpose. The rename's pulls fail on 1.2.0; the move's
-user does not, and fails only on a hand-over that does not wait for the new file's project (D128).
+user does not, and fails only on a hand-over that does not wait for every framework's project to have
+the new file (D128) — which CI on Linux caught when the wait trusted the first one (C83).
 
 `RazorLiveTests` points an engine of its own at a copy of `tests/fixtures/RazorSolution` and requires
 `getDiagnostics` to report its broken component's CS1061 at the component's own position, line 1
@@ -199,7 +200,8 @@ pull 0.2-0.6 s, because a held pass is complete once it has re-streamed what the
 finds the broken component in 2.6 s. On 2026-12-05 a
 position on a usage resolved in 22 ms, `getSymbolSource` answered in 12-50 ms and
 `getCallHierarchy` in 26-32 ms. With D128 the applied rename's three caller pulls answered clean in
-105-222 ms, and "Move type" takes 1.6 s, most of it Roslyn adding the new file to its project.
+105-288 ms, and "Move type" takes 1.6-1.9 s, most of it Roslyn adding the new file to both of
+`Hello.Core`'s framework projects.
 
 The shared session, on the same fixture: the host loads in 4.2 s and the second half is **ready in
 0.0-0.1 s**, because attaching costs a pipe connect and a handshake the host answers out of its own.

@@ -948,9 +948,10 @@ public class McpToolsLiveTests : IDisposable
                           + string.Join(", ", moved.Files!.Select(file => file.Path)));
 
         // D128: the type left Square.cs the moment the apply answered, and the answer waited for
-        // Rectangle.cs to join Hello.Core (C82) — so its user never sees it missing. Through the
-        // watcher alone it reported CS0234 from about 0.3 s, when Square.cs's change landed, until
-        // the project evaluation added the new file about a second after the write.
+        // Rectangle.cs to be in both of Hello.Core's framework projects (C83) — so its user, compiled
+        // against net10.0, never sees it missing. Handed over without the wait it reported CS0234
+        // until the evaluation had added the file (C82); waiting only for the first framework, which
+        // documentSymbol answers for, it still did on Linux CI whenever net10.0 came second.
         var watching = Stopwatch.StartNew();
         var pulls = 0;
 

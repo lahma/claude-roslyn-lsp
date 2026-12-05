@@ -70,13 +70,27 @@ document already open is somebody's (D91, D112) and is left alone; an attached e
 through the host's ledger like any other.
 
 A created or deleted `.cs` file is another case. It joins or leaves its project only on the evaluation
-C33's nudge starts: about one second on the fixture, 2.2 s in Quartz's six-framework core project
-(C82). An open would only make it a misc file (C28). Handing the old file over at once made a moved
-type vanish for that second, where 1.2.0, by an ordering inside Roslyn, never showed it missing. So
-the answer waits: for each file C33's nudge was sent for, `textDocument/documentSymbol` every 100 ms
-— refused for a closed file no project holds — for `RoslynToolContext.ProjectCatchUpBudget` (10 s) at
-most. A file still lagging then is named in the note rather than waited for. "Move type" answers in
-1.2-1.7 s instead of 0.17 s.
+C33's nudge starts (C82), and an open would only make it a misc file (C28). Handing the old file over
+at once made a moved type vanish until then, where 1.2.0, by an ordering inside Roslyn, never showed it
+missing. So the answer waits, for each file C33's nudge was sent for, polling every 100 ms for
+`RoslynToolContext.ProjectCatchUpBudget` (10 s) at most. A file still lagging then is named in the
+note rather than waited for.
+
+*Amended 2026-12-05 (C83), after CI on Linux failed the move phase with CS0234:* the evaluation adds
+a file one target framework at a time. On the fixture, a framework held a new file alone for up to
+3.6 s, and `textDocument/documentSymbol`, the first signal used, answers once one framework has it.
+So the wait asks `textDocument/_vs_getProjectContexts`, which lists every project — every framework
+— holding the file, and is `null` when none does.
+- **A created file** is in once it has every context an existing document of its project file has:
+  the file the type was moved out of when the edit rewrote one, else another C# file beside it or at
+  the project's root, else as many as the project file states frameworks (D78). Roslyn's misc-files
+  project never counts.
+- **A deleted file** is out when no project holds it.
+- **A Roslyn that refuses the request** is asked `documentSymbol` instead, which is right for a project
+  with one framework.
+
+"Move type" answers in 1.3-4.8 s on the fixture instead of 0.17 s. The fixture's two frameworks hold
+the new file by then; Quartz.NET's six took 3.3-27.3 s (C83), so the note is a real outcome there.
 
 An edit made outside these tools — an agent's own `Edit`, a shell — still reaches Roslyn through the
 watcher, with C80's window.

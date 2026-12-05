@@ -823,7 +823,8 @@ and pulled callers with `getDiagnostics scope: "file"` back to back. On copies o
 six-framework core project and `Plugin/History/LoggingJobHistoryPlugin.cs` in `Quartz.Plugins`). Read
 alongside dotnet/roslyn at that commit: `LspDidChangeWatchedFilesHandler.cs`,
 `ProjectSystemProject.cs` and its `BatchingDocumentCollection`, `LspWorkspaceManager.cs`,
-`LanguageServerWorkspace.cs`. D128 is built on these three.
+`LanguageServerWorkspace.cs`; for C83, `LanguageServerProjectLoader.cs`, `LoadedProject.cs` and
+`GetTextDocumentWithContextHandler.cs`. D128 is built on these four.
 
 - **C80** **A file change reaches Roslyn's workspace a few hundred milliseconds after
   `workspace/didChangeWatchedFiles`, and nothing says when.**
@@ -870,9 +871,38 @@ alongside dotnet/roslyn at that commit: `LspDidChangeWatchedFilesHandler.cs`,
     -32000 "Value cannot be null. (Parameter 'Document is null when it was required for
     textDocument/documentSymbol')", and it is answered from the evaluation on, and the other way round
     for a deleted file. A user of the new type in another project was clean from the first pull after
-    the first answer, 30 ms later on Quartz.NET.
+    the first answer, 30 ms later on Quartz.NET. *Corrected the same day by C83:* "answered" means
+    *one* target framework's project has the file, not all of them, and a user compiled against
+    another still misses the type. That is how CI on Linux failed the move phase (run 47535923835,
+    CS0234 for `Rectangle`). The times above are to the first framework.
   - **A moved type.** With the file it left handed over at once (C81) and nothing waited for, a user
     of the moved type in another project reported CS0234 from the first pull until 976 ms, 10 pulls.
     Through the watcher alone, in two runs, the old file's change never landed before the new file
     had joined: Roslyn applied it behind the project's reload. So 1.2.0's "Move type" showed no
     window, by an ordering inside Roslyn rather than anything the adapter did.
+- **C83** **A project's evaluation adds or removes a file one target framework at a time, and
+  `textDocument/_vs_getProjectContexts` says which frameworks hold it.**
+  - **Why.** `LanguageServerProjectLoader` reloads a project by walking its `ProjectFileInfo`s, one per
+    target framework, and `LoadedProject.UpdateWithNewProjectInfoAsync` applies each in a batch scope of
+    its own, so the workspace changes once per framework. `GetTextDocumentWithContextHandler` answers
+    `textDocument/_vs_getProjectContexts` from `Solution.GetDocumentIds(uri)`: one entry per project —
+    per framework — holding the file, or `null` when none does.
+  - **On the wire.** The request is `{"_vs_textDocument":{"uri":…}}` (`VSGetProjectContextsParams`; only
+    the URI is read) and the pin answers it for closed documents. `Hello.Core/Calculator.cs` has two
+    entries, `{"_vs_label":"Hello.Core (netstandard2.0)","_vs_id":"<guid>|<project path>
+    ($netstandard2.0)","_vs_kind":2,"_vs_is_miscellaneous":false}` and its `net10.0` twin, beside
+    `_vs_key` and `_vs_defaultIndex`. `Hello.App/Program.cs` has one, Quartz.NET's
+    `src/Quartz/SystemTime.cs` six (net9.0 to net462 and netstandard2.0). A file no project holds is
+    answered `null`.
+  - **Growing, on the fixture.** New files in `Hello.Core` were polled back to back, both requests
+    about 1.3 ms a round, Windows. 14 of 16 creates were seen in one framework's project alone, for
+    0.8 ms to 3.6 s, five of them for 2.5-3.6 s. Both frameworks held the file 1.3-4.8 s after the
+    write. The first was `net10.0` seven times in eight and `netstandard2.0` once, which held it alone
+    for 2.8 s: the window in which `Hello.App`, a `net10.0` consumer, reports CS0234. Deletions went
+    from two to `null` in 1.2-3.7 s, through one framework in 3 of 8 for up to 2.4 s.
+  - **On Quartz.NET's core project**, all six frameworks held a new file 3.3, 5.5, 7.9 and 27.3 s after
+    the write. The first create, a few seconds after the load was reported, had five at 15.1 s and
+    the sixth only 12 s later. Deletions went from six to `null` in 2.3-3.4 s, through every count
+    in between.
+  - **`documentSymbol` is a one-framework signal.** It was answered whenever one framework held the
+    file, and refused twice for a deleted file that one framework still held.

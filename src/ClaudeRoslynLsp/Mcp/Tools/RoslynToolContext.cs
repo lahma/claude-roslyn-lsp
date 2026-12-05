@@ -79,9 +79,9 @@ internal sealed class RoslynToolContext
     /// ones it deleted (D128).
     /// </summary>
     /// <remarks>
-    /// Ten seconds, against a project evaluation that added a new file to the fixture's project in
-    /// about one and to Quartz.NET's six-framework core project in 2.2 (C82). Settable so that a test
-    /// of what happens when it runs out does not have to spend it.
+    /// Ten seconds, against a project evaluation that added a new file to both frameworks of the
+    /// fixture's project within 1.3-4.8 s and to Quartz.NET's six-framework core project's first in
+    /// 2.2 (C82, C83). Settable so that a test of what happens when it runs out does not have to spend it.
     /// </remarks>
     internal TimeSpan ProjectCatchUpBudget { get; init; } = TimeSpan.FromSeconds(10);
 
@@ -209,11 +209,11 @@ internal sealed class RoslynToolContext
         // D128: the watcher event above reaches Roslyn's workspace a few hundred milliseconds later
         // (C80), and the next tool call is usually sooner. So the rewritten documents are handed over
         // now, in Roslyn's queue (C81), and the answer waits for created and deleted files to be in
-        // or out of their projects (C82).
+        // or out of every framework's project (C82, C83).
         await EditHandOver.HandOverAsync(Engine, changed).ConfigureAwait(false);
 
         var lagging = await EditHandOver
-            .AwaitProjectsAsync(Engine, changed, Guard.Root, ProjectCatchUpBudget, cancellationToken)
+            .AwaitProjectsAsync(Engine, changed, Guard, ProjectCatchUpBudget, cancellationToken)
             .ConfigureAwait(false);
 
         return Bound(new EditResult(

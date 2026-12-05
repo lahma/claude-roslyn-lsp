@@ -155,7 +155,7 @@ public class EditHandOverTests
     }
 
     [Test]
-    public async Task ACreatedFileIsWaitedForUntilItsProjectHasIt()
+    public async Task ACreatedFileIsWaitedForUntilEveryFrameworkHasIt()
     {
         using var workspace = TempWorkspace.Create("handover-create");
         workspace.File_("Core/Core.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\" />");
@@ -163,31 +163,105 @@ public class EditHandOverTests
         var created = workspace.Path_("Core", "Rectangle.cs");
         var (context, engine) = Create(workspace);
 
-        var refusals = 2;
-        engine.DocumentSymbolFailure = uri =>
-            uri == WorkspacePathGuard.ToUri(created) && refusals-- > 0 ? NoDocument() : null;
+        // The evaluation adds it to one framework's project and then to the other's (C83); the file
+        // the type was moved out of says which two to expect.
+        var answers = Script(engine, new()
+        {
+            [source] = [[Net10, NetStandard]],
+            [created] = [null, [NetStandard], [NetStandard, Net10]],
+        });
 
         var result = await context.ApplyEditAsync("applyCodeAction", "key", MoveRectangle(source, created), preview: false, Cancellation);
 
         Assert.That(result.Applied, Is.True);
         Assert.That(result.Note, Is.EqualTo(EditResult.AppliedNote));
-
-        // Refused twice while the project was evaluated again (C33, C82), then answered.
-        Assert.That(engine.Calls.Count(call => call == nameof(FakeRoslynEngine.DocumentSymbolAsync)), Is.EqualTo(3));
+        Assert.That(answers[created], Is.EqualTo(3), "one framework's project holding it was taken for all of them");
 
         // The file it was moved out of is handed over; the new one only joins through its project.
         Assert.That(engine.OpenedTexts.Select(opened => opened.Uri), Is.EqualTo(new[] { WorkspacePathGuard.ToUri(source) }));
+        Assert.That(engine.Calls, Does.Not.Contain(nameof(FakeRoslynEngine.DocumentSymbolAsync)));
     }
 
     [Test]
-    public async Task ACreatedFileRoslynNeverTakesInIsNamedOnceTheBudgetIsSpent()
+    public async Task RoslynsMiscFilesProjectDoesNotCountAsAFramework()
+    {
+        using var workspace = TempWorkspace.Create("handover-misc");
+        workspace.File_("Core/Core.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\" />");
+        var source = workspace.File_("Core/Shapes.cs", "class Square;\nclass Rectangle;\n");
+        var created = workspace.Path_("Core", "Rectangle.cs");
+        var (context, engine) = Create(workspace);
+
+        // A client that opened the new file before its project had it put it in misc files (C28).
+        var answers = Script(engine, new()
+        {
+            [source] = [[Net10, NetStandard]],
+            [created] = [[Misc, Net10], [Misc, Net10], [Net10, NetStandard]],
+        });
+
+        var result = await context.ApplyEditAsync("applyCodeAction", "key", MoveRectangle(source, created), preview: false, Cancellation);
+
+        Assert.That(result.Note, Is.EqualTo(EditResult.AppliedNote));
+        Assert.That(answers[created], Is.EqualTo(3));
+    }
+
+    [Test]
+    public async Task WithNoRewrittenFileAnotherFileOfTheProjectSaysWhichFrameworksToExpect()
+    {
+        using var workspace = TempWorkspace.Create("handover-beside");
+        workspace.File_("Core/Core.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\" />");
+        var beside = workspace.File_("Core/Circle.cs", "class Circle;\n");
+        var created = workspace.Path_("Core", "Square.cs");
+        var (context, engine) = Create(workspace);
+
+        var answers = Script(engine, new()
+        {
+            [beside] = [[Net10, NetStandard]],
+            [created] = [[Net10], [Net10], [Net10, NetStandard]],
+        });
+
+        var result = await context.ApplyEditAsync("applyCodeAction", "key", CreateFile(created, "class Square;\n"), preview: false, Cancellation);
+
+        Assert.That(result.Note, Is.EqualTo(EditResult.AppliedNote));
+        Assert.That(answers[beside], Is.EqualTo(1), "an existing document's contexts are asked for once");
+        Assert.That(answers[created], Is.EqualTo(3));
+    }
+
+    [Test]
+    public async Task WithNoDocumentToCompareTheProjectFilesFrameworksAreCounted()
+    {
+        using var workspace = TempWorkspace.Create("handover-frameworks");
+        workspace.File_("Core/Core.csproj", "<Project><PropertyGroup><TargetFrameworks>net10.0;netstandard2.0</TargetFrameworks></PropertyGroup></Project>");
+        var excluded = workspace.File_("Core/Excluded.cs", "class Excluded;\n");
+        var created = workspace.Path_("Core", "Square.cs");
+        var (context, engine) = Create(workspace);
+
+        // The only other C# file is in no project, so the project file's two frameworks decide (D78).
+        var answers = Script(engine, new()
+        {
+            [excluded] = [null],
+            [created] = [[Net10], [Net10, NetStandard]],
+        });
+
+        var result = await context.ApplyEditAsync("applyCodeAction", "key", CreateFile(created, "class Square;\n"), preview: false, Cancellation);
+
+        Assert.That(result.Note, Is.EqualTo(EditResult.AppliedNote));
+        Assert.That(answers[created], Is.EqualTo(2));
+    }
+
+    [Test]
+    public async Task ACreatedFileRoslynNeverFinishesAddingIsNamedOnceTheBudgetIsSpent()
     {
         using var workspace = TempWorkspace.Create("handover-lagging");
         workspace.File_("Core/Core.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\" />");
         var source = workspace.File_("Core/Shapes.cs", "class Square;\nclass Rectangle;\n");
         var created = workspace.Path_("Core", "Rectangle.cs");
         var (context, engine) = Create(workspace, TimeSpan.FromMilliseconds(250));
-        engine.DocumentSymbolFailure = _ => NoDocument();
+
+        Script(engine, new()
+        {
+            [source] = [[Net10, NetStandard]],
+            [created] = [[NetStandard]],
+        });
 
         var result = await context.ApplyEditAsync("applyCodeAction", "key", MoveRectangle(source, created), preview: false, Cancellation);
 
@@ -198,20 +272,21 @@ public class EditHandOverTests
     }
 
     [Test]
-    public async Task ADeletedFileIsWaitedForUntilItsProjectHasLostIt()
+    public async Task ADeletedFileIsWaitedForUntilNoProjectHoldsIt()
     {
         using var workspace = TempWorkspace.Create("handover-delete");
         workspace.File_("Core/Core.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\" />");
         var doomed = workspace.File_("Core/Old.cs", "class Old;\n");
         var (context, engine) = Create(workspace);
 
-        // Still held for two answers, then a "content modified" that says nothing either way, then gone.
-        var answers = 0;
-        engine.DocumentSymbolFailure = _ => ++answers switch
+        // Both frameworks, then one, then a "content modified" that says nothing either way, then none.
+        var asked = 0;
+        engine.ProjectContexts = _ => ++asked switch
         {
-            <= 2 => null,
-            3 => new RoslynRequestException("textDocument/documentSymbol", JsonRpcErrors.ContentModified, "Content modified"),
-            _ => NoDocument(),
+            1 => [Net10, NetStandard],
+            2 => [NetStandard],
+            3 => throw new RoslynRequestException("textDocument/_vs_getProjectContexts", JsonRpcErrors.ContentModified, "Content modified"),
+            _ => null,
         };
 
         var result = await context.ApplyEditAsync(
@@ -223,9 +298,32 @@ public class EditHandOverTests
 
         Assert.That(result.Applied, Is.True);
         Assert.That(result.Note, Is.EqualTo(EditResult.AppliedNote));
-        Assert.That(answers, Is.EqualTo(4));
+        Assert.That(asked, Is.EqualTo(4));
         Assert.That(File.Exists(doomed), Is.False);
         Assert.That(engine.OpenedTexts, Is.Empty);
+    }
+
+    [Test]
+    public async Task ARoslynWithoutProjectContextsIsAskedForTheDocumentInstead()
+    {
+        using var workspace = TempWorkspace.Create("handover-fallback");
+        workspace.File_("Core/Core.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\" />");
+        var source = workspace.File_("Core/Shapes.cs", "class Square;\nclass Rectangle;\n");
+        var created = workspace.Path_("Core", "Rectangle.cs");
+        var (context, engine) = Create(workspace);
+
+        // The fake refuses _vs_getProjectContexts as an unknown method unless a test scripts it.
+        var refusals = 2;
+        engine.DocumentSymbolFailure = uri =>
+            uri == WorkspacePathGuard.ToUri(created) && refusals-- > 0 ? NoDocument() : null;
+
+        var result = await context.ApplyEditAsync("applyCodeAction", "key", MoveRectangle(source, created), preview: false, Cancellation);
+
+        Assert.That(result.Note, Is.EqualTo(EditResult.AppliedNote));
+
+        // Asked once, refused, and not asked again; then the document itself: refused twice (C82), answered.
+        Assert.That(engine.Calls.Count(call => call == nameof(FakeRoslynEngine.ProjectContextsAsync)), Is.EqualTo(1));
+        Assert.That(engine.Calls.Count(call => call == nameof(FakeRoslynEngine.DocumentSymbolAsync)), Is.EqualTo(3));
     }
 
     [Test]
@@ -242,6 +340,7 @@ public class EditHandOverTests
         // No project evaluation will ever add it, so there is nothing to wait for (C33's nudge is not sent).
         Assert.That(result.Note, Is.EqualTo(EditResult.AppliedNote));
         Assert.That(engine.Calls, Does.Not.Contain(nameof(FakeRoslynEngine.DocumentSymbolAsync)));
+        Assert.That(engine.Calls, Does.Not.Contain(nameof(FakeRoslynEngine.ProjectContextsAsync)));
     }
 
     /// <summary>A context over a scriptable engine, with the project budget a test chooses.</summary>
@@ -262,6 +361,51 @@ public class EditHandOverTests
 
         return (context, engine);
     }
+
+    /// <summary>The fixture's two-framework project, as the pin names its contexts (C83).</summary>
+    private static readonly ProjectContext Net10 = new() { Label = "Core (net10.0)", Id = "a|Core.csproj ($net10.0)" };
+
+    private static readonly ProjectContext NetStandard = new() { Label = "Core (netstandard2.0)", Id = "b|Core.csproj ($netstandard2.0)" };
+
+    private static readonly ProjectContext Misc = new() { Label = "Miscellaneous Files", Id = "c|misc", IsMiscellaneous = true };
+
+    /// <summary>
+    /// Scripts <c>textDocument/_vs_getProjectContexts</c> per file: each call takes the next answer, and
+    /// the last one repeats. Returns how many times each file was asked about.
+    /// </summary>
+    private static Dictionary<string, int> Script(FakeRoslynEngine engine, Dictionary<string, ProjectContext[]?[]> answers)
+    {
+        var asked = answers.Keys.ToDictionary(path => path, _ => 0, StringComparer.Ordinal);
+        var byUri = answers.ToDictionary(entry => WorkspacePathGuard.ToUri(entry.Key), entry => entry.Key, StringComparer.Ordinal);
+
+        engine.ProjectContexts = uri =>
+        {
+            if (!byUri.TryGetValue(uri, out var path))
+            {
+                return null;
+            }
+
+            var index = asked[path]++;
+            var script = answers[path];
+            return script[Math.Min(index, script.Length - 1)];
+        };
+
+        return asked;
+    }
+
+    /// <summary>A code action that creates one file with some text in it (C21).</summary>
+    private static WorkspaceEdit CreateFile(string created, string text) => new()
+    {
+        DocumentChanges =
+        [
+            new DocumentChange { Kind = "create", Uri = WorkspacePathGuard.ToUri(created) },
+            new DocumentChange
+            {
+                TextDocument = new OptionalVersionedTextDocumentIdentifier { Uri = WorkspacePathGuard.ToUri(created) },
+                Edits = [new LspTextEdit { Range = Range(0, 0, 0, 0), NewText = text }],
+            },
+        ],
+    };
 
     /// <summary>What the pin answers for a closed file no project holds (C82).</summary>
     private static RoslynRequestException NoDocument() =>

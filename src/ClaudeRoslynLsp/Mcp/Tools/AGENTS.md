@@ -1,0 +1,114 @@
+# Agent instructions: what the read tools make of Roslyn's answers
+
+> **Read this when:** you change what a `path:line:col` address names, or what `findImplementations`,
+> `getSymbolSource` or `getCallHierarchy` make of what Roslyn answers.
+>
+> One of the co-located instruction files indexed from the repository-root
+> [`AGENTS.md`](../../../../AGENTS.md); read that first. What every tool shares — the tool table,
+> adding a tool, symbol addressing, statuses, the result budget and the agent skill — is in
+> [`../AGENTS.md`](../AGENTS.md), and the engine the tools ask through in
+> [`../Engine/AGENTS.md`](../Engine/AGENTS.md). This file holds the decisions that are about one
+> tool's answer each; it was split out when `Mcp/AGENTS.md` reached its size budget.
+
+## What a position names
+
+**D123 — A `path:line:col` address names the symbol at that position: on a usage, the symbol used
+there.** A bug fix, decided 2026-12-05 (task pns7). `ToolLookup` used to snap every position to the
+innermost `documentSymbol` node around it and ask Roslyn at that node's name, so the call to
+`Compute()` inside `CallOnce()` meant `CallOnce`: `findReferences` listed CallOnce's references and
+`renameSymbol` renamed CallOnce and wrote it to disk. No test pointed at a usage. Now a position on a
+declaration's name is that declaration, as before, and so is the start of its range, where the `LSP`
+tool's `documentSymbol` points, which on an interface member with no modifier is its return type.
+Anywhere else the lookup asks `textDocument/definition` at the exact position
+(`IRoslynEngine.DefinitionAsync`). It expects `Location[]`, because D14 declares no link support, and
+reads links as well. An answer means the address names what is used there. References,
+implementations, rename and hover are asked at the caller's own position, where Roslyn resolves the
+symbol under it (C73). The match is described from the definition:
+- by its `documentSymbol` node when it has one, so a usage and its declaration resolve alike;
+- by the name off its own line when it has none, as for a local or a parameter;
+- by the name off the caller's line when it is outside the workspace (C25, C69), with a note saying
+  where rather than an invented path.
+
+What reads the declaration itself goes to `ResolvedSymbol.DeclarationUri`: `getTypeMembers`,
+`getSymbolSource`, and `getCallHierarchy`, which Roslyn prepares only at a declaration (C75). Only an
+answer of nothing — whitespace, a keyword, a modifier — falls back to the declaration around the
+position. The hover `resolveSymbol` reports for a usage is taken where the caller pointed, so a
+`var` or a local reports its type. That makes `resolveSymbol(path:line:col)` the "what is this, and
+what type is it" question for clients without the `LSP` tool, which is why no type-at-position tool
+was added (task pns7's third item). `ServerInstructions` is unchanged, because "a position" always
+read as the symbol at it; this makes the behaviour match the reading.
+
+## Implementations
+
+**D119 — `findImplementations` is an eleventh tool, not an argument of `findReferences`.** Decided
+2026-11-28 (task srn3) on this repository's own solution, through Claude Code's `LSP` tool:
+`IRoslynEngine.EnsureReadyAsync` answers `textDocument/implementation` with exactly its three
+implementing members, `Stream` in `DuplexStream.cs` with the four classes here that derive from it,
+`IRoslynEngine` with its three types and a source-generated part, and an override in a sealed class
+with itself — where `findReferences` on the same member lists 29 locations, the three
+implementations among the call sites and the doc comments. Changing an interface or a virtual member
+starts with that list; Codex, Gemini CLI and Cursor have no `LSP` tool to ask (D4), and Claude Code
+makes one call instead of two. An option on `findReferences` was refused because it hides a
+different question inside a tool named for another; supertypes stay out, because the base list is
+on the declaration line `resolveSymbol` and `findReferences` already show, and so did call
+hierarchy, because `findReferences` answers who calls — until D125. The cost is `tools/list`: 1,970
+characters, 666 of them the description and input schema a model reads and the rest the output
+schema, so `ToolSchemaTests`' ceiling rose from 23,000 to 25,000 for this tool and nothing else. What
+the tool makes of Roslyn's answer follows C70. An empty range at a name is widened to the name, read
+off the line that is read anyway. A location outside the workspace is dropped, as `findReferences`
+drops one, and an answer made only of those says so. An answer that is only the symbol's own
+declaration — Roslyn's answer when nothing implements, overrides or derives from it — says that too,
+because a list of one reads as one implementation. The two `find` tools share
+`Mcp/Tools/WorkspaceLocations` for the guard, the per-framework de-duplication (C24), the order and
+the line, and it reads each file of a page once where `findReferences` used to read a file once per
+reference.
+
+## One declaration's source
+
+**D124 — `getSymbolSource` returns one declaration's lines, so a model reads a member instead of a
+file.** Decided 2026-12-05 (task pns7). Codex, Gemini CLI and Cursor have no other way to see one
+method than reading its whole file, and Claude Code's `LSP` tool has no source operation either. The
+`symbol` resolves as every one does, `kind` narrowing a name, and each part of a partial type is a
+candidate in the usual ambiguity. The extent is the `documentSymbol` node whose name holds the
+declaration (`ToolLookup.NamedAt`). It is read in whole lines and extended upward over the `///`
+lines and whole-line attribute lists directly above, because a C# outline range is the syntax node,
+attributes in and doc comment out, and a field's is its declarator alone (C74). A local function has
+a node and works. A local, a parameter, a lambda or a record's positional parameter has none; that is
+an error naming `resolveSymbol` and `findReferences`, with the enclosing declaration's position. A
+symbol in metadata or a generated document is an error saying where it is. The text is what Roslyn
+holds when a client has the document open (`OpenTextAsync`, D112's question), and the decoded file
+otherwise: lines verbatim, joined with `\n`. A declaration over D116's budget is cut at whole lines
+by `ResultBudget.Fit`, and `hasMore` and the note give the `offset` to read on from. `startLine` and
+`endLine` always describe the whole declaration. The tool costs 1,471 characters of `tools/list`, 768
+of them description and input schema.
+
+## Callers and callees
+
+**D125 — `getCallHierarchy` answers one level of callers or callees, grouped by member; there is
+still no type-hierarchy tool.** Decided 2026-12-05 (task pns7), superseding D119's "call hierarchy
+stays out, because `findReferences` answers who calls". It does not answer in the shape impact
+analysis walks: references are places, callers are members, and the next step of "what does this
+change affect" starts from a member's name, so each entry carries the 1-based position of its own to
+pass back as `symbol`. Callees have no other source short of reading the body, and Codex, Gemini CLI
+and Cursor have no `LSP` tool to ask (D4).
+
+- **The requests.** `direction` is `callers` (the default) or `callees`. `prepareCallHierarchy` is
+  asked at the declaration the address resolved to, because Roslyn prepares only there and answers
+  null at a call (C75). Then `incomingCalls` or `outgoingCalls` once per distinct item, `data` handed
+  back verbatim.
+- **De-duplication.** Items and calls are de-duplicated by (uri, selectionRange), their call lines
+  merged, as D58 does on the LSP side (C24).
+- **An entry.** Its name, kind, the containing type Roslyn gives as `detail`, path, line and column,
+  and the call lines quoted as a reference's are. They are read from the caller's file for a caller
+  and from the symbol's for a callee, where LSP 3.17 puts `fromRanges`.
+- **The workspace boundary.** A caller outside the workspace is dropped and counted, as
+  `findReferences` drops one. A callee outside it is kept and marked `external`, although the pin
+  reports only callees declared in source (C75).
+- **Paging and size.** Paged as `findReferences` is and cut by D116. An empty answer says nothing in
+  the workspace calls it, and that a call through an interface is reported for the interface member.
+- **Cost.** 2,500 characters of `tools/list`, 886 of them description and input schema. With
+  D124's, `ToolSchemaTests`' ceiling rose from 25,000 to 29,000 for these two tools and nothing else.
+
+A type-hierarchy tool stays out although Roslyn has answered `prepareTypeHierarchy` since
+dotnet/roslyn#83011 (C75), for D119's reason: supertypes are on the declaration line `resolveSymbol`
+and `getSymbolSource` show, and subtypes are `findImplementations`.

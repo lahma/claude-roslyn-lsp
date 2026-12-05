@@ -137,5 +137,27 @@ internal sealed class NotWiredRoslynEngine : IRoslynEngine
     public Task<string?> HoverAsync(string uri, LspPosition position, CancellationToken cancellationToken) =>
         throw NotWired();
 
+    /// <inheritdoc />
+    public Task<IReadOnlyList<LspLocation>> DefinitionAsync(
+        string uri,
+        LspPosition position,
+        CancellationToken cancellationToken) => throw NotWired();
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<CallHierarchyItem>> PrepareCallHierarchyAsync(
+        string uri,
+        LspPosition position,
+        CancellationToken cancellationToken) => throw NotWired();
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<CallHierarchyIncomingCall>> IncomingCallsAsync(
+        CallHierarchyItem item,
+        CancellationToken cancellationToken) => throw NotWired();
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<CallHierarchyOutgoingCall>> OutgoingCallsAsync(
+        CallHierarchyItem item,
+        CancellationToken cancellationToken) => throw NotWired();
+
     private static McpException NotWired() => new(Message);
 }

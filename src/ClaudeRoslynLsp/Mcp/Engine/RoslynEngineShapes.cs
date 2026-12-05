@@ -62,6 +62,30 @@ internal sealed record LspLocation
     public LspRange Range { get; init; } = new();
 }
 
+/// <summary>
+/// An LSP <c>LocationLink</c>: the other shape <c>textDocument/definition</c> may answer with.
+/// </summary>
+/// <remarks>
+/// The authored <c>initialize</c> declares <c>linkSupport: false</c> (D14), so the pinned server
+/// answers <c>Location[]</c>; LSP 3.17 still lets a server answer links, and a build that did would
+/// otherwise read as "no definition" and send every usage address to its enclosing declaration
+/// (D123). Reading both costs one record.
+/// </remarks>
+internal sealed record LspLocationLink
+{
+    /// <summary>The target document's URI.</summary>
+    [JsonPropertyName("targetUri")]
+    public string TargetUri { get; init; } = string.Empty;
+
+    /// <summary>The whole target declaration.</summary>
+    [JsonPropertyName("targetRange")]
+    public LspRange TargetRange { get; init; } = new();
+
+    /// <summary>The part of it to select: the name.</summary>
+    [JsonPropertyName("targetSelectionRange")]
+    public LspRange? TargetSelectionRange { get; init; }
+}
+
 /// <summary>One replacement inside a document.</summary>
 internal sealed record LspTextEdit
 {
@@ -363,6 +387,75 @@ internal sealed record DocumentSymbolNode
     /// <summary>Nested symbols.</summary>
     [JsonPropertyName("children")]
     public DocumentSymbolNode[]? Children { get; init; }
+}
+
+/// <summary>One <c>CallHierarchyItem</c>: a member that calls or is called (D125).</summary>
+/// <remarks>
+/// <c>data</c> is Roslyn's — a symbol key, a project id and a document (C24) — and the next
+/// <c>callHierarchy/*</c> request has to hand it back verbatim, so it is kept as a
+/// <see cref="JsonElement"/> and never modelled, as a code action's is (C18). A multi-targeted
+/// project answers one item per target framework, identical but for the project id inside it.
+/// </remarks>
+internal sealed record CallHierarchyItem
+{
+    /// <summary>Roslyn's display name: <c>Calculator.Compute()</c>.</summary>
+    [JsonPropertyName("name")]
+    public string Name { get; init; } = string.Empty;
+
+    /// <summary>The LSP <c>SymbolKind</c> number.</summary>
+    [JsonPropertyName("kind")]
+    public int Kind { get; init; }
+
+    /// <summary>LSP symbol tags (1 = Deprecated), passed back as they came.</summary>
+    [JsonPropertyName("tags")]
+    public int[]? Tags { get; init; }
+
+    /// <summary>The containing type, namespace-qualified: <c>Hello.Core.Calculator</c>.</summary>
+    [JsonPropertyName("detail")]
+    public string? Detail { get; init; }
+
+    /// <summary>The document the member is declared in.</summary>
+    [JsonPropertyName("uri")]
+    public string Uri { get; init; } = string.Empty;
+
+    /// <summary>The whole declaration.</summary>
+    [JsonPropertyName("range")]
+    public LspRange Range { get; init; } = new();
+
+    /// <summary>The member's name: the identity D58 de-duplicates by.</summary>
+    [JsonPropertyName("selectionRange")]
+    public LspRange SelectionRange { get; init; } = new();
+
+    /// <summary>Roslyn's opaque payload, round-tripped verbatim.</summary>
+    [JsonPropertyName("data")]
+    public JsonElement? Data { get; init; }
+}
+
+/// <summary>One <c>callHierarchy/incomingCalls</c> answer: a caller and where it makes the calls.</summary>
+internal sealed record CallHierarchyIncomingCall
+{
+    /// <summary>The calling member.</summary>
+    [JsonPropertyName("from")]
+    public CallHierarchyItem From { get; init; } = new();
+
+    /// <summary>The calls, in the caller's own document (LSP 3.17, <c>CallHierarchyIncomingCall</c>).</summary>
+    [JsonPropertyName("fromRanges")]
+    public LspRange[] FromRanges { get; init; } = [];
+}
+
+/// <summary>One <c>callHierarchy/outgoingCalls</c> answer: a callee and where it is called.</summary>
+internal sealed record CallHierarchyOutgoingCall
+{
+    /// <summary>The called member.</summary>
+    [JsonPropertyName("to")]
+    public CallHierarchyItem To { get; init; } = new();
+
+    /// <summary>
+    /// The calls, in the document of the item the request was made for — not the callee's (LSP 3.17,
+    /// <c>CallHierarchyOutgoingCall</c>).
+    /// </summary>
+    [JsonPropertyName("fromRanges")]
+    public LspRange[] FromRanges { get; init; } = [];
 }
 
 /// <summary>The formatting options a <c>textDocument/formatting</c> request carries.</summary>

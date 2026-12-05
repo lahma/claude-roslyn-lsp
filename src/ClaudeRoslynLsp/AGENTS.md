@@ -6,7 +6,8 @@
 >
 > One of the co-located instruction files indexed from the repository-root [`AGENTS.md`](../../AGENTS.md).
 > Read that first: it carries the hard rules, the commands, the package budget and the decision index.
-> `Adapter/`, `Adapter/Sharing/`, `Roslyn/`, `Mcp/`, `Mcp/Engine/` and `Edits/` each have their own.
+> `Adapter/`, `Adapter/Sharing/`, `Roslyn/`, `Mcp/`, `Mcp/Engine/`, `Mcp/Tools/` and `Edits/` each have
+> their own.
 
 ## Source layout
 
@@ -67,10 +68,12 @@ src/ClaudeRoslynLsp/        One production project; AssemblyName claude-roslyn-l
                             it launches a Roslyn of its own and composes the mediation's components
                             around it, with WorkspaceLoadTracker and WorkspaceProjects (D78)
                             answering getWorkspaceStatus
-  Mcp/Tools/                The five tool classes behind the eleven tools (D20, D119), the
-                            RoslynToolContext they all take, ToolLookup, WorkspaceLocations (what the
-                            two find tools share, D119), DiagnosticQuery, DocumentSession, ToolErrors,
-                            and ToolArgumentNames (the call filter that refuses unknown names, D109)
+  Mcp/Tools/                The five tool classes behind the thirteen tools (D20, D119, D124, D125),
+                            the RoslynToolContext they all take, ToolLookup (what an address names,
+                            D63, D123), WorkspaceLocations (what the two find tools share, D119),
+                            DeclarationSource (D124), CallHierarchyQuery (D125), DiagnosticQuery,
+                            DocumentSession, ToolErrors, and ToolArgumentNames (the call filter that
+                            refuses unknown names, D109)
   Mcp/Models/               Result records and RoslynToolJsonContext (camelCase, D7)
   Edits/                    The only place in the product that writes a source file (D21):
                             WorkspacePathGuard, TextFileCodec, TextOffsets, WorkspaceEditApplier +

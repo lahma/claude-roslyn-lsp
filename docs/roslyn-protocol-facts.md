@@ -621,3 +621,60 @@ wire: nothing on this machine had written a cache to observe.
       payload ships `Microsoft.NET.ProjectData.dll`.
     - **5.13.0-1.26514.10, nuget.org's newest on 2026-12-05,** is `d82b7f7d`. It has #84790 and
       #85107, and neither #86148 nor #86298.
+
+## The read tools against the pin (2026-12-05)
+
+Observed on the wire against 5.12.0-1.26426.8, the pin, through `OwnedRoslynEngine` and the
+`HelloSolution` fixture (`McpToolsLiveTests`, which prints every answer quoted here), with the C#
+handlers read in dotnet/roslyn `main` for the why.
+
+- **C73** **At a usage, Roslyn answers about the symbol used there; `textDocument/definition` says
+  which one that is.**
+  - `definition` at the call `calculator.Compute()` in `Caller.cs` answered `Location[]` — D14
+    declares no link support — with one location: `Calculator.cs`, the range of the name `Compute`
+    (`17:15-17:22`, zero-based), not an empty range as `implementation` sends (C70). At `var` it named
+    the inferred class; at `Console.WriteLine` a decompiled `MetadataAsSource` file (C25).
+  - `references`, `prepareRename`/`rename` and `implementation` asked at that same position acted on
+    `Compute`: the same references as asking at its declaration, a rename preview touching
+    `Calculator.cs`, `Caller.cs`, `Program.cs` and `ShapeTests.cs`, and at `shape.Area()` the two
+    implementations of `IShape.Area`. Hover there is the symbol as used:
+    `(local variable) Calculator? calculator` on a local, `class Hello.Core.Calculator?` on its `var`,
+    `void Console.WriteLine(int value) (+ 19 overloads)` on a call.
+  - So the position a model hands over is the one to ask at, and the definition is only needed to
+    describe what it named (D123). 1.1.0 instead sent the enclosing declaration's name, which made
+    every one of those questions about `CallOnce`.
+- **C74** **A C# outline range is the declaration's syntax node: attributes in, doc comment out, and a
+  field is its declarator.** `DocumentSymbolsHandler` takes C# items from
+  `CSharpSolutionExplorerSymbolTreeItemProvider` with `range` = `DeclarationNode.Span` and
+  `selectionRange` = the name token; observed on `Hello.App/Declarations.cs`:
+  - A class, a property and a method start at their first attribute (`[Serializable]`,
+    `[Obsolete(…)]`); the `///` lines above are trivia and outside every range.
+  - A field's node is its `VariableDeclaratorSyntax`: `_count = 1`, without its modifiers, type,
+    attributes or semicolon. An enum member is `Light = 1`, without the comma. A positional record
+    is one node over its whole line, with no child for `X` or `Y` (whose `workspace/symbol` entry
+    points into the parameter list).
+  - A local function is a child of the member that declares it (`Add(int, int) : int`, kind 6).
+  - `name` and `detail` are the same text, a signature: `Compute() : int`, `_count : int`,
+    `Sum(int, int) : int`, a type by its bare name. A file-scoped namespace runs to the end of the file.
+  - So `getSymbolSource` reads whole lines and walks up over `///` and attribute lines (D124).
+- **C75** **Call hierarchy is prepared at a declaration only, reports source callees only, and repeats
+  a caller per target framework.**
+  - `prepareCallHierarchy` at `Compute`'s name answered one item (`Calculator.Compute()`, kind 6,
+    `detail` `Hello.Core.Calculator`, a `data` of `SymbolKeyData`, `ProjectGuid`, `TextDocument`); at
+    the call `calculator.Compute()` and at the local `calculator` it answered `null`. A class
+    (`Rectangle`) answered `null`; a property, a field and a constructor each answered an item, and a
+    field's incoming calls are the members that read it.
+  - On multi-targeted `Hello.Core` the item came **once** — C24 found two on the WP0 build — while
+    `incomingCalls` listed `Caller.CallOnce()`, the caller inside that project, twice, and the callers
+    in single-target projects once. De-duplicating both answers by (uri, selectionRange) still holds.
+  - A call through an interface is reported for the interface member: `Program.Main` calls
+    `shape.Area()`, and is a caller of `IShape.Area`, not of `Circle.Area`.
+  - `outgoingCalls` of `Program.Main` listed the implicit `Calculator()` constructor (at the class
+    name), `Compute`, `Circle(double)` and `IShape.Area()`, in body order, and **not**
+    `Console.WriteLine`: callees outside source are not reported. The call to the `[GeneratedRegex]`
+    partial `Digits()` is reported at its declaration in `Patterns.cs`, not in generated source.
+  - `fromRanges` are in the caller's file for incoming calls and in the asked item's file for
+    outgoing ones, as LSP 3.17 says.
+  - The pin answers `textDocument/prepareTypeHierarchy` too — Roslyn has since dotnet/roslyn#83011
+    (2026-04-07): at `IShape` one item, kind 11, `detail` `Hello.Core`, the whole declaration as its
+    range, and a `data` payload of the same shape. D125 records why no tool asks it.

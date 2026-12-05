@@ -42,8 +42,10 @@ public class ToolInventoryTests
         "findReferences",
         "fixDiagnostics",
         "formatCode",
+        "getCallHierarchy",
         "getCodeActions",
         "getDiagnostics",
+        "getSymbolSource",
         "getTypeMembers",
         "getWorkspaceStatus",
         "renameSymbol",
@@ -61,12 +63,12 @@ public class ToolInventoryTests
     ];
 
     [Test]
-    public void ExactlyElevenToolsAreDeclaredAcrossTheFiveToolClasses()
+    public void ExactlyThirteenToolsAreDeclaredAcrossTheFiveToolClasses()
     {
         Assert.That(ToolTestHost.ToolTypes.Count, Is.EqualTo(5));
         Assert.That(ToolTestHost.ToolMethods.Count, Is.EqualTo(ExpectedToolNames.Length));
         Assert.That(ToolTestHost.Tools.Count, Is.EqualTo(ExpectedToolNames.Length));
-        Assert.That(ExpectedToolNames.Length, Is.EqualTo(11));
+        Assert.That(ExpectedToolNames.Length, Is.EqualTo(13));
     }
 
     [Test]
@@ -88,6 +90,8 @@ public class ToolInventoryTests
     [TestCase("getTypeMembers", "Get type members")]
     [TestCase("findReferences", "Find references")]
     [TestCase("findImplementations", "Find implementations")]
+    [TestCase("getSymbolSource", "Get symbol source")]
+    [TestCase("getCallHierarchy", "Get call hierarchy")]
     [TestCase("getDiagnostics", "Get diagnostics")]
     [TestCase("getCodeActions", "Get code actions")]
     [TestCase("applyCodeAction", "Apply code action")]
@@ -103,7 +107,7 @@ public class ToolInventoryTests
     }
 
     /// <summary>
-    /// The seven read tools. <c>destructiveHint</c> must be <b>absent</b>: the SDK omits it unless the
+    /// The nine read tools. <c>destructiveHint</c> must be <b>absent</b>: the SDK omits it unless the
     /// attribute sets it, and a destructive hint on a read-only tool is noise in front of a decision
     /// <c>readOnlyHint</c> has already made.
     /// <para>
@@ -117,6 +121,8 @@ public class ToolInventoryTests
     [TestCase("getTypeMembers")]
     [TestCase("findReferences")]
     [TestCase("findImplementations")]
+    [TestCase("getSymbolSource")]
+    [TestCase("getCallHierarchy")]
     [TestCase("getDiagnostics")]
     [TestCase("getCodeActions")]
     public void ReadToolsAreReadOnlyIdempotentAndSayNothingAboutDestruction(string name)
@@ -333,6 +339,8 @@ public class ToolInventoryTests
     [TestCase("getTypeMembers", false)]
     [TestCase("findReferences", false)]
     [TestCase("findImplementations", false)]
+    [TestCase("getSymbolSource", false)]
+    [TestCase("getCallHierarchy", false)]
     [TestCase("getDiagnostics", false)]
     [TestCase("getCodeActions", false)]
     public void PreviewExistsOnEveryMutatingToolAndOnNoOther(string name, bool expected)

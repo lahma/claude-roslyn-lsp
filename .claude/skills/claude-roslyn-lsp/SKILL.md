@@ -3,12 +3,12 @@ name: claude-roslyn-lsp
 description: >-
   Navigate, refactor and check C# through the claude-roslyn-lsp adapter, which fronts Microsoft's
   Roslyn language server. Use when a task touches C# symbols rather than C# text — renaming a type
-  or member across a solution, finding callers or implementations, listing what a type has on it,
-  asking whether an edit still compiles, fixing one warning everywhere it occurs, organising usings
-  or formatting — and the adapter is attached as an MCP server (`resolveSymbol`, `findReferences`,
-  `findImplementations`, `getTypeMembers`, `getDiagnostics`, `getCodeActions`, `applyCodeAction`,
-  `fixDiagnostics`, `renameSymbol`, `formatCode`, `getWorkspaceStatus`), as an LSP server behind the
-  built-in `LSP` tool, or both. Covers the order the calls go in: the symbol before the grep, a semantic rename
+  or member across a solution, finding callers or implementations, reading one member, listing what
+  a type has on it, asking whether an edit still compiles, fixing one warning everywhere it occurs,
+  organising usings or formatting — and the adapter is attached as an MCP server (`resolveSymbol`,
+  `findReferences`, `findImplementations`, `getCallHierarchy`, `getSymbolSource`, `getTypeMembers`,
+  `getDiagnostics`, `getCodeActions`, `applyCodeAction`, `fixDiagnostics`, `renameSymbol`,
+  `formatCode`, `getWorkspaceStatus`), as an LSP server behind the built-in `LSP` tool, or both. Covers the order the calls go in: the symbol before the grep, a semantic rename
   before an edit, a design-time diagnostic pass before a build, and what to do while the solution
   is still loading.
 license: MIT
@@ -32,14 +32,28 @@ it reports the same identifier in a comment, a string and an unrelated namespace
 - *Where is this declared, and what is its signature?* — `resolveSymbol`. It takes a name
   (`IScheduler.Start`, matched as a dot-segment suffix), so you do not need a line number to start
   from, and ambiguity comes back as every candidate rather than as a guess.
+- *What is this, and what type is it?* — `resolveSymbol` with the `path:line:col` you are looking at.
+  A position names the symbol used there — on a call, the method called; on a local or a `var`,
+  its declaration — and the signature it reports is the hover at that position, so it says the type.
 - *Who calls it? What breaks if I change it?* — `findReferences`, with the source line beside each
   hit and a per-file summary. This is the call that decides whether a change is a two-line edit or a
   refactoring.
+- *Which members call it, and who calls those?* — `getCallHierarchy`: one entry per calling member
+  with the lines of its calls, and the entry's own position to pass back as `symbol` for the next
+  level up. `direction: "callees"` lists what a member calls. A call through an interface is listed
+  under the interface member, so ask about that member too. In Claude Code the `LSP` tool's incoming
+  and outgoing calls answer the same question; without it, this is the only way short of reading
+  every body.
 - *What implements this interface, overrides this member, derives from this class?* —
   `findImplementations`, each with its declaration line. `findReferences` lists those too, but
   buried among the call sites.
 - *What does this type have on it?* — `getTypeMembers`, which answers without reading the file at
   all, and answers for a type in a NuGet package or the BCL just as well as for one in the checkout.
+- *What does this method actually do?* — `getSymbolSource`, by name or position: that one
+  declaration, with its doc comment and attributes, instead of a whole file in context. A long one
+  comes back cut at a whole line with the `offset` to read on from. Read the file itself when you need
+  what is around the member, or when you are about to edit it — Claude Code's `Edit` wants a `Read` of
+  the file first.
 - *Then the built-in `LSP` tool, by position* — hover, go to definition, type definition,
   implementation, incoming and outgoing calls. It needs a file, a line and a character for every
   call. **`resolveSymbol` is where those come from.** Resolving the symbol first and passing the
@@ -60,7 +74,8 @@ finds them a project at a time. Go in this order:
 3. Edit the declaration and each implementation it listed — or, for a rename, one `renameSymbol`,
    which reaches them all.
 4. `getDiagnostics` with `scope: "solution"` and `minSeverity: "error"` for what the list cannot
-   show: the callers. `findReferences` finds those before the change, if you would rather know first.
+   show: the callers. `getCallHierarchy` or `findReferences` finds those before the change, if you
+   would rather know first.
 
 ## Renames and moves
 

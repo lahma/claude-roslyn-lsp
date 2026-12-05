@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 
+using ClaudeRoslynLsp.Adapter;
 using ClaudeRoslynLsp.Edits;
 using ClaudeRoslynLsp.Mcp.Engine;
 using ClaudeRoslynLsp.Mcp.Models;
@@ -11,10 +12,30 @@ namespace ClaudeRoslynLsp.Mcp.Tools;
 /// A symbol that has been located: everything a tool needs to ask Roslyn the next question, plus the
 /// model-facing description of it.
 /// </summary>
+/// <remarks>
+/// Where to <em>ask</em> and where the symbol is <em>declared</em> are the same place for a name and
+/// for a position on a declaration, and two places for a position on a usage (D123): Roslyn resolves
+/// the symbol under the caret, so references, implementations, rename, hover and call hierarchy are
+/// asked at the caller's own position, while what reads the declaration itself —
+/// <c>getTypeMembers</c>, <c>getSymbolSource</c> — goes to <see cref="DeclarationUri"/>.
+/// </remarks>
 /// <param name="Uri">The document's <c>file:</c> URI.</param>
 /// <param name="Position">The zero-based position to send.</param>
 /// <param name="Match">The 1-based, workspace-relative description.</param>
-internal sealed record ResolvedSymbol(string Uri, LspPosition Position, SymbolMatch Match);
+internal sealed record ResolvedSymbol(string Uri, LspPosition Position, SymbolMatch Match)
+{
+    /// <summary>The document the symbol is declared in, or null when that is not in the workspace.</summary>
+    internal string? DeclarationUri { get; init; } = Uri;
+
+    /// <summary>A position on the declaration's name, or null when it is not in the workspace.</summary>
+    internal LspPosition? DeclarationPosition { get; init; } = Position;
+
+    /// <summary>
+    /// Where the symbol is declared when that is outside the workspace — <c>outside the workspace</c>,
+    /// or a generated document by its hint name — for a tool to say rather than invent a path.
+    /// </summary>
+    internal string? Elsewhere { get; init; }
+}
 
 /// <summary>
 /// Turning a <c>symbol</c> argument into a place in a file, and the small translations every tool
@@ -34,6 +55,13 @@ internal sealed record ResolvedSymbol(string Uri, LspPosition Position, SymbolMa
 /// A name lookup therefore drops a constructor whose own type is among the candidates (D63): the
 /// type's name means the type, and the constructor stays reachable as <c>EditCache.EditCache</c>,
 /// with <c>kind: constructor</c>, or by position.
+/// </para>
+/// <para>
+/// A position names the symbol at it (D123). On a declaration's name, or at the start of its range,
+/// that is the declaration; anywhere else Roslyn is asked for the definition at the exact position,
+/// and only an answer of nothing — whitespace, a keyword, a modifier — falls back to the declaration
+/// around it. Snapping every position to its enclosing declaration, as 1.1.0 did, made a position on a
+/// call mean the calling method, and <c>renameSymbol</c> renamed that one.
 /// </para>
 /// </remarks>
 internal static class ToolLookup
@@ -223,40 +251,194 @@ internal static class ToolLookup
         var symbols = await context.Engine.DocumentSymbolAsync(uri, cancellationToken).ConfigureAwait(false);
         var node = InnermostAt(symbols, position);
 
-        if (node is not null)
+        // On a declaration's name the address is that declaration, and so it is at the start of the
+        // declaration's range, which is where the LSP tool's documentSymbol points: on an interface
+        // member with no modifier that is the return type, which has a definition of its own.
+        if (node is not null && (Contains(node.SelectionRange, position) || node.Range.Start == position))
         {
-            return new ResolvedSymbol(
-                uri,
-                node.SelectionRange.Start,
-                new SymbolMatch(
-                    node.Name,
-                    node.Name,
-                    KindName(node.Kind),
-                    relative,
-                    node.SelectionRange.Start.OneBasedLine,
-                    node.SelectionRange.Start.OneBasedColumn,
-                    node.SelectionRange.End.OneBasedLine,
-                    node.SelectionRange.End.OneBasedColumn,
-                    Signature: node.Detail));
+            return AtDeclaration(uri, relative, node);
         }
 
-        // A local variable, a parameter or a lambda has no documentSymbol node, and a position
-        // address must still work for it — that is most of what a caller coming from the LSP tool is
-        // pointing at. The name is read off the line, which is textual and therefore always available.
+        // D123: anywhere else the address names what is used there, and Roslyn resolves that from the
+        // caller's own position — the references, the rename and the hover are asked there.
+        var definitions = await context.Engine.DefinitionAsync(uri, position, cancellationToken).ConfigureAwait(false);
+
+        if (definitions.Count > 0)
+        {
+            return await AtUsageAsync(context, address, uri, position, (path, relative, symbols), definitions, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        // Nothing is defined there — whitespace, a keyword, a modifier — so the address means the
+        // declaration it sits in, as every position did before D123.
+        if (node is not null)
+        {
+            return AtDeclaration(uri, relative, node);
+        }
+
+        // Outside every declaration and naming nothing: what is on the line is all there is.
         var name = IdentifierAt(path, address.Line, address.Column);
 
-        return new ResolvedSymbol(
-            uri,
-            position,
-            new SymbolMatch(
-                name,
-                name,
-                "unknown",
-                relative,
-                address.Line,
-                address.Column,
-                address.Line,
-                address.Column + Math.Max(name.Length, 1)));
+        return new ResolvedSymbol(uri, position, Unknown(name, relative, address.Line, address.Column));
+    }
+
+    /// <summary>The address as the declaration a <c>documentSymbol</c> node describes, asked about at its name.</summary>
+    /// <param name="uri">The document.</param>
+    /// <param name="relative">Its workspace-relative path.</param>
+    /// <param name="node">The declaration.</param>
+    private static ResolvedSymbol AtDeclaration(string uri, string relative, DocumentSymbolNode node) =>
+        new(uri, node.SelectionRange.Start, Describe(node, relative) with { Signature = node.Detail });
+
+    /// <summary>
+    /// The address as a usage of what Roslyn's definition names: asked about where the caller pointed,
+    /// described from its declaration (D123).
+    /// </summary>
+    /// <remarks>
+    /// The signature is left for <c>resolveSymbol</c>'s hover, which is asked at the caller's position
+    /// and so says what is there — a <c>var</c>'s type, a local's type, the overload actually called.
+    /// A declaration in the workspace with a <c>documentSymbol</c> node is described by that node, so a
+    /// usage and its declaration resolve to the same match; one without — a local, a parameter — by its
+    /// name off its own line. One outside the workspace keeps the name off the caller's line and says
+    /// where it is (C25, C69), as <c>WorkspaceLocations</c> does, rather than inventing a path.
+    /// </remarks>
+    /// <param name="context">The tool context.</param>
+    /// <param name="address">The address as given.</param>
+    /// <param name="uri">The caller's document.</param>
+    /// <param name="position">The caller's position.</param>
+    /// <param name="document">The caller's document as a path, a relative path and its symbols.</param>
+    /// <param name="definitions">What Roslyn's definition answered, in its order.</param>
+    /// <param name="cancellationToken">The client's cancellation.</param>
+    private static async Task<ResolvedSymbol> AtUsageAsync(
+        RoslynToolContext context,
+        SymbolAddress address,
+        string uri,
+        LspPosition position,
+        (string Path, string Relative, IReadOnlyList<DocumentSymbolNode> Symbols) document,
+        IReadOnlyList<LspLocation> definitions,
+        CancellationToken cancellationToken)
+    {
+        LspLocation? target = null;
+        string? targetPath = null;
+
+        // A partial declaration answers once per part; the first one in the workspace describes it.
+        foreach (var definition in definitions)
+        {
+            if (context.Guard.TryResolve(definition.Uri, out targetPath, out _))
+            {
+                target = definition;
+                break;
+            }
+        }
+
+        if (target is null || targetPath is null)
+        {
+            var name = IdentifierAt(document.Path, address.Line, address.Column);
+
+            return new ResolvedSymbol(uri, position, Unknown(name, document.Relative, address.Line, address.Column))
+            {
+                DeclarationUri = null,
+                DeclarationPosition = null,
+                Elsewhere = Elsewhere(definitions[0].Uri),
+            };
+        }
+
+        var targetUri = WorkspacePathGuard.ToUri(targetPath);
+        var targetRelative = context.Guard.ToRelative(targetPath);
+
+        var targetSymbols = context.Guard.PathComparer.Equals(targetPath, document.Path)
+            ? document.Symbols
+            : await context.Engine.DocumentSymbolAsync(targetUri, cancellationToken).ConfigureAwait(false);
+
+        if (NamedAt(targetSymbols, target.Range.Start) is { } declared)
+        {
+            return new ResolvedSymbol(uri, position, Describe(declared, targetRelative))
+            {
+                DeclarationUri = targetUri,
+                DeclarationPosition = declared.SelectionRange.Start,
+            };
+        }
+
+        var start = target.Range.Start;
+        var local = IdentifierAt(targetPath, start.OneBasedLine, start.OneBasedColumn);
+
+        return new ResolvedSymbol(uri, position, Unknown(local, targetRelative, start.OneBasedLine, start.OneBasedColumn))
+        {
+            DeclarationUri = targetUri,
+            DeclarationPosition = start,
+        };
+    }
+
+    /// <summary>A declaration as a match: Roslyn's name for it, its kind, and its name's range.</summary>
+    /// <param name="node">The declaration.</param>
+    /// <param name="relative">The workspace-relative file it is in.</param>
+    private static SymbolMatch Describe(DocumentSymbolNode node, string relative) =>
+        new(
+            node.Name,
+            node.Name,
+            KindName(node.Kind),
+            relative,
+            node.SelectionRange.Start.OneBasedLine,
+            node.SelectionRange.Start.OneBasedColumn,
+            node.SelectionRange.End.OneBasedLine,
+            node.SelectionRange.End.OneBasedColumn);
+
+    /// <summary>
+    /// A symbol with no <c>documentSymbol</c> node — a local, a parameter, a lambda, or one declared
+    /// outside the workspace — as a match named off a line, which is textual and always available.
+    /// </summary>
+    /// <param name="name">The name read off the line.</param>
+    /// <param name="relative">The workspace-relative file.</param>
+    /// <param name="line">The 1-based line.</param>
+    /// <param name="column">The 1-based column.</param>
+    private static SymbolMatch Unknown(string name, string relative, int line, int column) =>
+        new(name, name, "unknown", relative, line, column, line, column + Math.Max(name.Length, 1));
+
+    /// <summary>
+    /// Where a declaration outside the workspace is, in words: a generated document by its hint name
+    /// (C69), anything else as outside the workspace — a decompiled metadata file (C25), or a source
+    /// file a project outside the root holds.
+    /// </summary>
+    /// <param name="uri">The definition's URI.</param>
+    internal static string Elsewhere(string uri)
+    {
+        if (Uri.TryCreate(uri, UriKind.Absolute, out var parsed)
+            && string.Equals(parsed.Scheme, GeneratedDocuments.Scheme, StringComparison.OrdinalIgnoreCase))
+        {
+            var hint = Uri.UnescapeDataString(parsed.Segments[^1]);
+            return $"in source generated during the build ({hint}), outside the workspace";
+        }
+
+        return "outside the workspace, in a referenced assembly or a file outside the workspace root";
+    }
+
+    /// <summary>
+    /// The declaration whose name holds a position — never the one whose body does, which is
+    /// <see cref="InnermostAt"/>'s question — or <see langword="null"/> when no declaration is named
+    /// there: a local, a parameter, a lambda.
+    /// </summary>
+    /// <param name="symbols">The document's symbol tree.</param>
+    /// <param name="position">The zero-based position.</param>
+    internal static DocumentSymbolNode? NamedAt(IReadOnlyList<DocumentSymbolNode> symbols, LspPosition position)
+    {
+        ArgumentNullException.ThrowIfNull(symbols);
+        ArgumentNullException.ThrowIfNull(position);
+
+        foreach (var symbol in symbols)
+        {
+            if (Contains(symbol.SelectionRange, position))
+            {
+                return symbol;
+            }
+
+            if (symbol.Children is { Length: > 0 } children
+                && Contains(symbol.Range, position)
+                && NamedAt(children, position) is { } named)
+            {
+                return named;
+            }
+        }
+
+        return null;
     }
 
     private static async Task<IReadOnlyList<ResolvedSymbol>> ByNameAsync(

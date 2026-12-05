@@ -37,6 +37,7 @@ missing (C30) and a fixture that could not restore would load with no references
 | `Rectangle` inside `Square.cs` | Offers `Move type to Rectangle.cs`, which resolves to a `create` file operation followed by edits into a file that does not exist yet (C21) — the shape the MCP half's edit applier has to handle. |
 | `Program.cs`'s `int x = "s";` | CS0029, at severity 1. The live tests assert it arrives as a `publishDiagnostics` after `didOpen` and **disappears** within 2 s of a `didChange` that fixes it. Without a real error the diagnostics bridge could be a no-op and every test would still pass. |
 | `Hello.App/Patterns.cs`'s `[GeneratedRegex]` partial `Digits()` (added 2026-11-28) | Navigation into its implementing half answers a `roslyn-source-generated:` location (C69), which the adapter turns into a file the client can read (D120). The regular-expression generator ships with the SDK, so the fixture gains generated code without a package. `AdapterLiveTests` and `SharedEngineLiveTests` assert that implementation on it answers a readable file holding the member, and that a hover on that file is answered about it. |
+| `Hello.App/Declarations.cs` (added 2026-12-05) | One of each declaration whose outline range Roslyn draws differently (C74): a class, a property and a method with attributes, a field whose range is its declarator alone, a local function, an enum's members, a positional record. `McpToolsLiveTests` asserts that `getSymbolSource` returns each whole, doc comment and attributes included, and `getCallHierarchy` reads the field's two readers. It is in `Hello.App` because a positional record does not compile for `Hello.Core`'s `netstandard2.0` half. |
 | `Hello.Tests` is a real xunit project | The fixture mirrors a normal repository: a second reference edge, a project the fallback's keep-the-tests rule (D42) can be observed on, and something a solution scan must not mistake for the repository's own solution. Nothing here ever runs these tests. |
 
 ### What the copies do to it
@@ -61,6 +62,9 @@ code would still compile.
 - **Keep `Patterns.Digits()` a `[GeneratedRegex]` partial in a project that targets .NET 7 or later**
   — not `Hello.Core`, whose `netstandard2.0` half has no such generator. Without it, no live test
   meets generated code.
+- **Keep every attribute and doc comment in `Declarations.cs` on a line of its own**, and its field
+  with a doc comment and an attribute above it: those lines are what `getSymbolSource` has to put
+  back around a range that leaves them out.
 - **Do not add a `nuget.config`.** The repository's own reaches the fixture and is correct for it;
   a second one would be a second place to fix when a feed moves. (Checked: `dotnet restore` of
   `HelloSolution.slnx` is green without one.)

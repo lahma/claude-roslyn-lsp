@@ -5,15 +5,18 @@
 >
 > One of the co-located instruction files indexed from the repository-root
 > [`AGENTS.md`](../../../AGENTS.md); read that first. The engine behind the tools is in
-> [`Engine/AGENTS.md`](Engine/AGENTS.md), and the edit applier the four mutating tools share in
+> [`Engine/AGENTS.md`](Engine/AGENTS.md), what the read tools make of Roslyn's answers in
+> [`Tools/AGENTS.md`](Tools/AGENTS.md), and the edit applier the four mutating tools share in
 > [`../Edits/AGENTS.md`](../Edits/AGENTS.md).
 
 ## The tool surface
 
-Eleven tools: the ten D20 froze, and `findImplementations` (D119). Names are camelCase verb-noun; lines and columns are **1-based** in and
+Thirteen tools: the ten D20 froze, `findImplementations` (D119), `getSymbolSource` (D124) and
+`getCallHierarchy` (D125). Names are camelCase verb-noun; lines and columns are **1-based** in and
 out; paths are workspace-relative with forward slashes; every tool sets `UseStructuredContent` and
 every result carries `status` (`ok` / `loading` / `failed`) and an optional `note` in the same place
-(D66). Every `symbol`-shaped argument accepts a name or a `path:line:col` address (D63).
+(D66). Every `symbol`-shaped argument accepts a name or a `path:line:col` address (D63), and a
+position names the symbol at it (D123).
 
 | Tool | Annotations | What it does |
 |---|---|---|
@@ -22,6 +25,8 @@ every result carries `status` (`ok` / `loading` / `failed`) and an optional `not
 | `getTypeMembers` | readOnly, idempotent | `type`, `maxResults?` → a type's members without reading the file. |
 | `findReferences` | readOnly, idempotent | `symbol`, `includeDeclaration?`, `maxResults?`, `offset?` → semantic references with the source line beside each, a `byFile` summary, de-duplicated across target frameworks (C24), paged. |
 | `findImplementations` | readOnly, idempotent | `symbol`, `maxResults?`, `offset?` → the declarations that implement, override or derive from an interface, a class or a member, with the line beside each, de-duplicated across target frameworks, paged as `findReferences` is (D119). |
+| `getSymbolSource` | readOnly, idempotent | `symbol`, `kind?`, `offset?` → one declaration's lines with its doc comment and attributes, cut at whole lines with `offset` to read on (D124). |
+| `getCallHierarchy` | readOnly, idempotent | `symbol`, `direction?`, `maxResults?`, `offset?` → one level of callers or callees, an entry per member with its call lines, de-duplicated across target frameworks, paged (D125). |
 | `getDiagnostics` | readOnly, idempotent | `scope?`, `path?`, `project?`, `minSeverity?`, `includeAnalyzers?`, `ids?`, `maxResults?` → compiler and (opt-in) analyzer diagnostics for a file, a project or the solution, in about a second (D67). Carries the design-time caveat. |
 | `getCodeActions` | readOnly, idempotent | `path`, `line`, `col`, `endLine?`, `endCol?`, `kind?` → the lightbulb list, with a stable `id`, `diagnosticIds` and `fixAllScopes` per entry (D64). |
 | `applyCodeAction` | **destructive**, not idempotent | `path`, `line`, `col`, `id?`, `title?`, `endLine?`, `endCol?`, `fixAllScope?`, `preview` → resolves and applies one action, optionally across the document, project or solution. |
@@ -29,36 +34,19 @@ every result carries `status` (`ok` / `loading` / `failed`) and an optional `not
 | `fixDiagnostics` | **destructive**, idempotent | `diagnosticId`, `scope?`, `path?`, `project?`, `preview` → finds a site of the diagnostic, then Roslyn's own fix-all across that scope (D65). |
 | `formatCode` | mutating, not destructive, idempotent | `paths?`, `project?`, `organizeUsings?`, `preview` → `textDocument/formatting`, honouring `.editorconfig` — its `end_of_line` and `insert_final_newline` included (D113) — never shelling out to `dotnet format`. |
 
-All eleven declare `openWorldHint: false`. The four mutating tools all take `preview` (default `false`),
+All thirteen declare `openWorldHint: false`. The four mutating tools all take `preview` (default `false`),
 return the same `EditResult` shape, and answer an applied edit with one fixed sentence (D62).
 
 **D20 — The MCP tool table and its annotations.** Settled by WP5a; the table is *The tool surface*
 above and the arguments are **D60-D69**. camelCase verb-noun names, 1-based positions,
 workspace-relative paths, structured content, and a `preview` flag on every mutating tool. Amended
 2026-11-28 by D119, which adds an eleventh tool: the 1.0.0 contract allows adding one, and the ten
-this froze keep their names, arguments, annotations and result shapes.
+this froze keep their names, arguments, annotations and result shapes. D124 and D125 added a twelfth
+and a thirteenth on the same terms on 2026-12-05.
 
-**D119 — `findImplementations` is an eleventh tool, not an argument of `findReferences`.** Decided
-2026-11-28 (task srn3) on this repository's own solution, through Claude Code's `LSP` tool:
-`IRoslynEngine.EnsureReadyAsync` answers `textDocument/implementation` with exactly its three
-implementing members, `Stream` in `DuplexStream.cs` with the four classes here that derive from it,
-`IRoslynEngine` with its three types and a source-generated part, and an override in a sealed class
-with itself — where `findReferences` on the same member lists 29 locations, the three
-implementations among the call sites and the doc comments. Changing an interface or a virtual member
-starts with that list; Codex, Gemini CLI and Cursor have no `LSP` tool to ask (D4), and Claude Code
-makes one call instead of two. An option on `findReferences` was refused because it hides a
-different question inside a tool named for another; supertypes stay out, because the base list is
-on the declaration line `resolveSymbol` and `findReferences` already show, and so does call
-hierarchy, because `findReferences` answers who calls. The cost is `tools/list`: 1,970 characters,
-666 of them the description and input schema a model reads and the rest the output schema, so
-`ToolSchemaTests`' ceiling rose from 23,000 to 25,000 for this tool and nothing else. What the tool
-makes of Roslyn's answer follows C70. An empty range at a name is widened to the name, read off the
-line that is read anyway. A location outside the workspace is dropped, as `findReferences` drops
-one, and an answer made only of those says so. An answer that is only the symbol's own declaration
-— Roslyn's answer when nothing implements, overrides or derives from it — says that too, because a
-list of one reads as one implementation. The two `find` tools share `Mcp/Tools/WorkspaceLocations`
-for the guard, the per-framework de-duplication (C24), the order and the line, and it reads each
-file of a page once where `findReferences` used to read a file once per reference.
+D119 (`findImplementations`), D124 (`getSymbolSource`) and D125 (`getCallHierarchy`) — what each
+read tool makes of Roslyn's answer — are in [`Tools/AGENTS.md`](Tools/AGENTS.md), with D123, what a
+position names.
 
 ## Adding a tool
 
@@ -109,7 +97,8 @@ arrives — stderr logs it — and puts no byte on stdout, the channel it would 
 1-based.** The name form is what fixes the behaviour this product exists to fix — a name survives an
 edit that moves the declaration, and a model that can write `resolveSymbol("IScheduler.Start")`
 never greps for a line number first. The position form is what makes these tools compose with Claude
-Code's own `LSP` tool, which reports and consumes positions. `Mcp/SymbolAddress` parses the position
+Code's own `LSP` tool, which reports and consumes positions; what a position names — on a usage,
+the symbol used there — is D123, in [`Tools/AGENTS.md`](Tools/AGENTS.md#what-a-position-names). `Mcp/SymbolAddress` parses the position
 form from the **right**, because a Windows drive letter is a colon too. A dotted name matches as a
 dot-segment suffix, so `IScheduler.Start` matches `Quartz.IScheduler.Start` and `Scheduler.Start`
 does not; the qualifier is checked against Roslyn's container text (`in IScheduler (project …)`),

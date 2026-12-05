@@ -1,3 +1,38 @@
+# 1.2.0
+
+- The 1.1 surface is kept whole: every tool, argument, environment variable, verb and plugin option
+  of 1.1.0 works as it did. This release adds two tools, `getSymbolSource` and `getCallHierarchy`,
+  and serves the C# in Razor files.
+- **A `path:line:col` now names the symbol at that position.** Pointed at a usage, such as a call or a
+  local, it used to mean the method around it. So `findReferences` answered for the wrong symbol,
+  and `renameSymbol` renamed the calling method and wrote it to disk. It now means what is used
+  there. `resolveSymbol` at a position reports that symbol and the type there, which is how a client
+  without an `LSP` tool asks "what is this".
+- `getSymbolSource` returns one declaration's source, with its doc comment and attributes, by name or
+  position, so an agent reads one member instead of a whole file. A long one is cut at a whole line
+  with the `offset` to read on from.
+- `getCallHierarchy` lists who calls a member, or what it calls, one level at a time. Each entry is a
+  member, with its call lines and its own position to ask about next. Claude Code's `LSP` tool
+  already answered this; Codex, Gemini CLI and Cursor now can too.
+- `getDiagnostics` at project and solution scope streams Roslyn's analysis pass. A call answers
+  within 40 s with what has been found and how many projects that covers, the pass keeps going in
+  the background, and a repeat call is near-instant. Quartz.NET answers whole on the first call.
+  OrchardCore's 239 projects used to be refused; they now answer with their coverage, and whole by
+  the third call.
+- The C# in Razor files is served. `findReferences` and `renameSymbol` reach `.razor` and `.cshtml`
+  files, attributes included, and `getDiagnostics` reports a component's C# errors at their Razor
+  positions at every scope. A solution with a broken component used to be reported clean. The
+  plugin and the Copilot CLI, OpenCode and Neovim configurations map both extensions, so Claude
+  Code's `LSP` tool and the diagnostics after an edit work there too.
+- A `CLAUDE_ROSLYN_LSP_*` number, flag or log level that cannot be used still falls back to its
+  default, but now says so on stderr and in `doctor`.
+- Roslyn stays pinned at 5.12.0-1.26426.8 on purpose. nuget.org's newest build counts a
+  project-data cache as a loaded project, but predates the fix that gives such a load its
+  references, so it would answer from projects that cannot see `System`.
+- If you add the `mcp` server to Claude Code by hand through `dnx`, run
+  `dotnet dnx claude-roslyn-lsp@1.2.0 --yes doctor` once after upgrading, for the reason 1.1.0 gives
+  below.
+
 # 1.1.0
 
 - The 1.0 surface is kept whole: every tool, argument, environment variable, verb and plugin option

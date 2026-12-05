@@ -1,8 +1,9 @@
 # Agent instructions: writing source files
 
 > **Read this when:** you change how a source file is read, edited or written back — the codec, the
-> offsets, the path guard, the planner and the applier, the diff, the preview cache, or the
-> `.editorconfig` rules `formatCode` applies.
+> offsets, the path guard, the planner and the applier, the diff, the preview cache, the
+> `.editorconfig` rules `formatCode` applies, or how Roslyn is handed what was written
+> (`Mcp/Tools/EditHandOver`).
 >
 > One of the co-located instruction files indexed from the repository-root
 > [`AGENTS.md`](../../../AGENTS.md); read that first. Two guards against writing the wrong text sit
@@ -15,6 +16,8 @@
 **D21 — The MCP server applies its own edits.** Settled by WP5a as **D61** and **D62**. It is the
 LSP *client* in that direction, so it writes files itself, preserving BOM and line endings, and then
 tells Roslyn what changed — including C33's synthetic project event, which WP5b's engine owns (D75).
+*Amended 2026-12-05 by D128:* telling is not enough, and the tool answers only once Roslyn's
+workspace holds what was written.
 
 **D61 — Reading and writing a source file is a component, not two `File` calls.**
 `Edits/TextFileCodec` decodes bytes to a string and reports how to write them back;
@@ -40,6 +43,43 @@ more hunks" is information, silence is not; it is budgeted in characters as well
 because the result it travels in is (D116). Every applied result carries one fixed sentence, *Files
 were changed on disk; re-read a file before editing it.*, because Claude Code's own `Edit` tool
 refuses a file that changed since its last `Read` and the refusal is undiagnosable from its message.
+
+## Handing the write to Roslyn
+
+**D128 — An applied edit is in Roslyn's workspace before the tool answers: each rewritten document is
+opened with its new text and closed again at once, and a created or deleted file is waited for, ten
+seconds at most.** Decided 2026-12-05 (task 8g27). D21's watcher event reaches the workspace 0.2-0.4 s
+later on the fixture and up to 1.5 s later on Quartz.NET (C80), and the skill sends an agent to
+`getDiagnostics scope: "file"` straight after an edit. That call opens the caller with its new text
+(D67) and compiled it against the old declaration, so it reported a real symbol missing: CS1061,
+"'Calculator' does not contain a definition for 'Calculate'". Three signals were measured.
+- **`workspace/diagnostic/refresh`.** It arrives about two seconds after a text change, after the
+  window has closed. It does not arrive for a project change, and OrchardCore sends it with nothing
+  edited (C77, C80). Waiting for it would cost two seconds and prove nothing.
+- **Holding the written files open until Roslyn caught up.** It works, but leaves a trace: a workspace
+  pull skips open documents (C15), the watcher ignores them (D56), and D112 compares against them. And
+  there is still no signal for "caught up".
+- **Opening and closing at once.** This needs neither, because the close does not revert a document
+  to the text it had before: it gives it a loader over the file this process has just written. Both
+  are mutating notifications, ordered ahead of any later request (C81). 29 of 29 immediate pulls were
+  clean, on the fixture, a Razor component and Quartz.NET.
+
+`Mcp/Tools/EditHandOver` does it in `RoslynToolContext.ApplyEditAsync`, after D21's notification, for
+every `.cs`, `.razor` and `.cshtml` file rewritten in place, with the text read back from disk. A
+document already open is somebody's (D91, D112) and is left alone; an attached engine's opens go
+through the host's ledger like any other.
+
+A created or deleted `.cs` file is another case. It joins or leaves its project only on the evaluation
+C33's nudge starts: about one second on the fixture, 2.2 s in Quartz's six-framework core project
+(C82). An open would only make it a misc file (C28). Handing the old file over at once made a moved
+type vanish for that second, where 1.2.0, by an ordering inside Roslyn, never showed it missing. So
+the answer waits: for each file C33's nudge was sent for, `textDocument/documentSymbol` every 100 ms
+— refused for a closed file no project holds — for `RoslynToolContext.ProjectCatchUpBudget` (10 s) at
+most. A file still lagging then is named in the note rather than waited for. "Move type" answers in
+1.2-1.7 s instead of 0.17 s.
+
+An edit made outside these tools — an agent's own `Edit`, a shell — still reaches Roslyn through the
+watcher, with C80's window.
 
 ## Layout rules
 

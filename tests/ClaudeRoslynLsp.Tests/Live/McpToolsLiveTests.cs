@@ -780,6 +780,31 @@ public class McpToolsLiveTests : IDisposable
         Assert.That(applied.Applied, Is.True);
         Assert.That(applied.Files, Is.Not.Null);
 
+        // D128: a caller's file pull straight after the apply — no settle, no retry — sees the renamed
+        // declaration. Through the watcher alone each of these reported CS1061 ("'Calculator' does not
+        // contain a definition for 'Calculate'") for 0.2-0.4 s (C80), which is exactly when the skill
+        // tells an agent to look.
+        foreach (var caller in new[] { McpToolsLiveFixture.CrlfBomFile, "Hello.Tests/ShapeTests.cs", "Hello.App/Program.cs" })
+        {
+            var pull = await TimedAsync(
+                $"getDiagnostics(file, {caller}) at once",
+                () => DiagnosticTools.GetDiagnosticsAsync(
+                    Context,
+                    scope: "file",
+                    path: caller,
+                    minSeverity: "error",
+                    cancellationToken: Cancellation));
+
+            Assert.That(pull.Status, Is.EqualTo(ToolStatus.Ok));
+            Assert.That(
+                (pull.Diagnostics ?? []).Select(entry => $"{entry.Id} {entry.Message}"),
+                Has.All.StartsWith("CS0029 ").Using(StringComparison.Ordinal),
+                $"{caller} was compiled against the declaration from before the rename");
+        }
+
+        // Handed over and closed again: nothing the apply did is left open (C15, D100).
+        Assert.That(Context.Engine.IsDocumentOpen(Uri("Hello.Core/Calculator.cs")), Is.False);
+
         var changed = applied.Files!.Select(file => file.Path).ToArray();
 
         _output.WriteLine("  files                         " + string.Join(", ", changed));
@@ -884,6 +909,24 @@ public class McpToolsLiveTests : IDisposable
 
         Assert.That(File.Exists(rectangle), Is.False, "Rectangle.cs should not exist yet");
 
+        // A user of the type in another project, written by hand here rather than in the fixture,
+        // because the navigation phases count what the fixture holds. It is in the workspace once its
+        // own pull is clean: until its project has been evaluated again it is a misc file that
+        // cannot see Hello.Core (C28, C33).
+        const string User = "Hello.App/RectangleUser.cs";
+
+        File.WriteAllText(
+            _fixture.Path_(User),
+            "namespace Hello.App;\n\npublic static class RectangleUser\n{\n    public static double Area(Hello.Core.Rectangle rectangle) => rectangle.Width * rectangle.Height;\n}\n");
+
+        await Context.Engine.NotifyFilesChangedAsync([new FileChange(Uri(User), FileChangeType.Created)], Cancellation);
+
+        await WaitForAsync(
+            async () => (await DiagnosticTools.GetDiagnosticsAsync(
+                Context, scope: "file", path: User, minSeverity: "error", cancellationToken: Cancellation)).Diagnostics is { Count: 0 },
+            TimeSpan.FromSeconds(20),
+            $"{User} never compiled cleanly against Rectangle in Square.cs");
+
         var (line, column) = Position("Hello.Core/Square.cs", "public sealed class Rectangle", "Rectangle");
 
         var moved = await TimedAsync(
@@ -903,6 +946,29 @@ public class McpToolsLiveTests : IDisposable
 
         _output.WriteLine("  files                         "
                           + string.Join(", ", moved.Files!.Select(file => file.Path)));
+
+        // D128: the type left Square.cs the moment the apply answered, and the answer waited for
+        // Rectangle.cs to join Hello.Core (C82) — so its user never sees it missing. Through the
+        // watcher alone it reported CS0234 from about 0.3 s, when Square.cs's change landed, until
+        // the project evaluation added the new file about a second after the write.
+        var watching = Stopwatch.StartNew();
+        var pulls = 0;
+
+        while (watching.Elapsed < TimeSpan.FromSeconds(2))
+        {
+            var pull = await DiagnosticTools.GetDiagnosticsAsync(
+                Context, scope: "file", path: User, minSeverity: "error", cancellationToken: Cancellation);
+            pulls++;
+
+            Assert.That(
+                (pull.Diagnostics ?? []).Select(entry => $"{entry.Id} {entry.Message}"),
+                Is.Empty,
+                $"{User} lost Rectangle {watching.Elapsed.TotalMilliseconds:F0} ms after the move answered");
+
+            await Task.Delay(50, Cancellation);
+        }
+
+        _output.WriteLine($"  {User} clean in {pulls} pulls over 2 s");
 
         // C33 in the engine: a created .cs file is invisible to Roslyn until the owning project is
         // reported changed, so the new type has to become resolvable without a restart.

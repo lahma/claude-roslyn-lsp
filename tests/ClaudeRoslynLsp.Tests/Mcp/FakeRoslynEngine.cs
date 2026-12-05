@@ -314,8 +314,12 @@ internal sealed class FakeRoslynEngine : IRoslynEngine
     {
         Calls.Add(nameof(OpenDocumentAsync));
         OpenDocuments.Add(uri);
+        OpenedTexts.Add((uri, text));
         return Task.CompletedTask;
     }
+
+    /// <summary>Every document opened, with the text it was opened with, in order.</summary>
+    internal List<(string Uri, string Text)> OpenedTexts { get; } = [];
 
     /// <inheritdoc />
     public Task CloseDocumentAsync(string uri, CancellationToken cancellationToken)
@@ -343,9 +347,20 @@ internal sealed class FakeRoslynEngine : IRoslynEngine
     {
         Calls.Add(nameof(DocumentSymbolAsync));
 
+        if (DocumentSymbolFailure?.Invoke(uri) is { } failure)
+        {
+            return Task.FromException<IReadOnlyList<DocumentSymbolNode>>(failure);
+        }
+
         return Task.FromResult<IReadOnlyList<DocumentSymbolNode>>(
             DocumentSymbols.TryGetValue(uri, out var symbols) ? symbols : []);
     }
+
+    /// <summary>
+    /// What <c>textDocument/documentSymbol</c> fails with for a URI, when anything: Roslyn refuses it for
+    /// a closed file no project holds (C82).
+    /// </summary>
+    internal Func<string, Exception?>? DocumentSymbolFailure { get; set; }
 
     /// <inheritdoc />
     public Task NotifyFilesChangedAsync(IReadOnlyList<FileChange> changes, CancellationToken cancellationToken)

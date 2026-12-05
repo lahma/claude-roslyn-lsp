@@ -179,6 +179,25 @@ public class RazorLiveTests
             rename.Files!.Select(static edited => edited.Path),
             Is.EquivalentTo(RenamedFiles));
         Assert.That(rename.Diff, Contains.Substring("+<p class=\"greeting\">@greeter.Greet(Name)</p>").Using(StringComparison.Ordinal));
+
+        // D128: applied, the component's own pull straight after the answer sees the renamed method.
+        // Through the watcher alone it reported CS1061 for 0.2-0.3 s (C80), as the C# callers did.
+        var applied = await EditTools.RenameSymbolAsync(context, "Greeter.SayHello", "Greet", cancellationToken: Cancellation);
+
+        Assert.That(applied.Applied, Is.True);
+
+        var component = await DiagnosticTools.GetDiagnosticsAsync(
+            context,
+            scope: "file",
+            path: "Razor.Web/Components/Hello.razor",
+            minSeverity: "error",
+            cancellationToken: Cancellation);
+
+        Assert.That(component.Status, Is.EqualTo(ToolStatus.Ok));
+        Assert.That(
+            (component.Diagnostics ?? []).Select(static entry => $"{entry.Id} {entry.Message}"),
+            Is.Empty,
+            "Hello.razor was compiled against Greeter from before the rename");
     }
 
     /// <summary>Copies a directory tree, skipping build output.</summary>

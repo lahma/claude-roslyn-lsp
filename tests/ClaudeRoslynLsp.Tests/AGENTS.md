@@ -142,17 +142,21 @@ answering `IShape` with exactly `Circle` and `Square` once each (C70), the call 
 through `$/progress`, a warm `scope: "project"` call complete without waiting out Roslyn's hold, and
 a file pull that opens and closes it — C13, C14, C76, C77, D126), a `getCodeActions` list carrying the
 folded fix-all scopes, a `renameSymbol` previewed and then applied across four files with a CRLF+BOM
-file coming back CRLF+BOM, a repeated solution pull that comes back complete rather than being held
-for ever (C58),
+file coming back CRLF+BOM and the three callers' file pulls straight after it free of the CS1061 the
+watcher's window produced (D128, C80), a repeated solution pull that comes back complete rather than
+being held for ever (C58),
 `fixDiagnostics IDE0005 scope: "solution"` touching exactly one file, an
-`applyCodeAction "Move type to Rectangle.cs"` whose new file becomes resolvable, and a `formatCode`
-that is idempotent on a file written badly on purpose.
+`applyCodeAction "Move type to Rectangle.cs"` whose new file becomes resolvable and whose user in
+another project stays clean in every pull for two seconds after the answer (C82), and a `formatCode`
+that is idempotent on a file written badly on purpose. The rename's pulls fail on 1.2.0; the move's
+user does not, and fails only on a hand-over that does not wait for the new file's project (D128).
 
 `RazorLiveTests` points an engine of its own at a copy of `tests/fixtures/RazorSolution` and requires
 `getDiagnostics` to report its broken component's CS1061 at the component's own position, line 1
 column 13, at solution, project and file scope — the error the workspace pull alone never reports
 (C78, D126) — and `findReferences` and a `renameSymbol` preview of the C# method a component calls
-to reach `Hello.razor` at its Razor position (C79, D127).
+to reach `Hello.razor` at its Razor position (C79, D127); the rename then applied, `Hello.razor`'s
+own file pull straight after it is clean (D128).
 
 **D59 — The fixture does not compile, the live tests are one method, and the LiveTest target is CI's
 only real Roslyn.** `tests/fixtures/HelloSolution` is shaped like somebody else's repository — three
@@ -194,7 +198,8 @@ pull 0.2-0.6 s, because a held pass is complete once it has re-streamed what the
 (C77); the whole run, with the read tools' phases, is 17 s. `RazorLiveTests` loads in 3.1-3.6 s and
 finds the broken component in 2.6 s. On 2026-12-05 a
 position on a usage resolved in 22 ms, `getSymbolSource` answered in 12-50 ms and
-`getCallHierarchy` in 26-32 ms.
+`getCallHierarchy` in 26-32 ms. With D128 the applied rename's three caller pulls answered clean in
+105-222 ms, and "Move type" takes 1.6 s, most of it Roslyn adding the new file to its project.
 
 The shared session, on the same fixture: the host loads in 4.2 s and the second half is **ready in
 0.0-0.1 s**, because attaching costs a pipe connect and a handshake the host answers out of its own.

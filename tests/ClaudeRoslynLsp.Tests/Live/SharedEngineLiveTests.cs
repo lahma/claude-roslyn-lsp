@@ -236,8 +236,15 @@ public class SharedEngineLiveTests
             cancellationToken: Cancellation);
 
         Assert.That(diagnostics.Status, Is.EqualTo(ToolStatus.Ok));
+        Assert.That(diagnostics.Incomplete, Is.False);
         Assert.That(diagnostics.Diagnostics ?? [], Has.Some.Matches<DiagnosticEntry>(entry => entry!.Id == "CS0029"));
-        _output.WriteLine($"mcp solution diagnostics        {diagnostics.Diagnostics!.Count} entries, CS0029 present");
+
+        // D126: the pass was forwarded with the attached engine's own token, and the host routed every
+        // streamed report back to it (C76) — the response itself carries none.
+        Assert.That(engine.StreamedWorkspaceReports, Is.GreaterThan(0), "no report reached the attached engine through the host");
+        _output.WriteLine(
+            $"mcp solution diagnostics        {diagnostics.Diagnostics!.Count} entries, CS0029 present, "
+            + $"{engine.StreamedWorkspaceReports} report(s) streamed through the host");
 
         await StaleClientTextIsRefusedAsync(context, host);
 

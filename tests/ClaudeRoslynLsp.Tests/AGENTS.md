@@ -121,7 +121,8 @@ which is C38 re-measured.
 `SharedEngineLiveTests` covers the **shared engine** (D23, D85-D94) as one lifecycle, over its own
 copy of the fixture and its own adapter home: an `lsp` session hosts and an `mcp` engine attaches, both
 answer, a solution-wide `getDiagnostics` from the attached side works (which is D90's option routing
-proving itself, because it answers emptily and successfully if the override never reaches the host),
+proving itself, because it answers emptily and successfully if the override never reaches the host)
+with every report streamed back to it through the host under its own token (D126),
 Roslyn is killed and both halves answer again without the attached one having launched anything, the
 host is stopped and the attached engine takes ownership, and then the whole thing runs again the other
 way round — which is the order the plugin actually produces. The assertion that carries it is the
@@ -137,13 +138,20 @@ answering `IShape` with exactly `Circle` and `Square` once each (C70), the call 
 `renameSymbol` preview (D123, C73), `getSymbolSource` on each declaration shape in
 `Declarations.cs` (C74), `getCallHierarchy` with `Compute`'s three callers once each and
 `Program.Main`'s callees in body order (C75), both halves of
-`getDiagnostics` (a `fullSolution` workspace pull for the closed `Program.cs`, and a file pull that
-opens and closes it — C13, C14), a `getCodeActions` list carrying the folded fix-all scopes, a
-`renameSymbol` previewed and then applied across four files with a CRLF+BOM file coming back
-CRLF+BOM, a repeated solution pull that comes back at all rather than being held for ever (C58),
+`getDiagnostics` (a `fullSolution` workspace pull for the closed `Program.cs` whose reports all arrive
+through `$/progress`, a warm `scope: "project"` call complete without waiting out Roslyn's hold, and
+a file pull that opens and closes it — C13, C14, C76, C77, D126), a `getCodeActions` list carrying the
+folded fix-all scopes, a `renameSymbol` previewed and then applied across four files with a CRLF+BOM
+file coming back CRLF+BOM, a repeated solution pull that comes back complete rather than being held
+for ever (C58),
 `fixDiagnostics IDE0005 scope: "solution"` touching exactly one file, an
 `applyCodeAction "Move type to Rectangle.cs"` whose new file becomes resolvable, and a `formatCode`
 that is idempotent on a file written badly on purpose.
+
+`RazorLiveTests` points an engine of its own at a copy of `tests/fixtures/RazorSolution` and requires
+`getDiagnostics` to report its broken component's CS1061 at the component's own position, line 1
+column 13, at solution, project and file scope — the error the workspace pull alone never reports
+(C78, D126).
 
 **D59 — The fixture does not compile, the live tests are one method, and the LiveTest target is CI's
 only real Roslyn.** `tests/fixtures/HelloSolution` is shaped like somebody else's repository — three
@@ -179,7 +187,11 @@ after the fix, `Triangle.cs` found 1.4 s after being written, definition answere
 load 4.0-4.4 s, `getWorkspaceStatus` 10 ms, `resolveSymbol` 1.1 s cold, `findReferences` 0.6 s,
 a solution-wide diagnostic pull 2.1 s, `renameSymbol` 0.2 s to preview and 20 ms to apply,
 `applyCodeAction` 0.17 s, `formatCode` 29 ms, Roslyn peak working set 373 MB, whole run 28 s — of
-which 20 s is two deliberately-held workspace pulls proving C58 comes back at all. On 2026-12-05 a
+which 20 s was two held workspace pulls proving C58 comes back at all. Streamed (D126), the first
+solution pull is 2.5-3.5 s for 30 reports, a project pull after it 22-52 ms and a repeated solution
+pull 0.2-0.6 s, because a held pass is complete once it has re-streamed what the answered one did
+(C77); the whole run, with the read tools' phases, is 17 s. `RazorLiveTests` loads in 3.1-3.6 s and
+finds the broken component in 2.6 s. On 2026-12-05 a
 position on a usage resolved in 22 ms, `getSymbolSource` answered in 12-50 ms and
 `getCallHierarchy` in 26-32 ms.
 

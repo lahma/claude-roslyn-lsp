@@ -661,8 +661,32 @@ public class McpToolsLiveTests : IDisposable
         Assert.That(cs0029.Path, Is.EqualTo("Hello.App/Program.cs"));
         Assert.That(cs0029.Severity, Is.EqualTo("error"));
         Assert.That(cs0029.Line, Is.EqualTo(Line("Hello.App/Program.cs", "int x = \"s\";")));
+        Assert.That(solution.Incomplete, Is.False);
+
+        // D126: every report arrived through $/progress under the pass's token, not in the response (C76).
+        var streamed = _fixture.Engine.StreamedWorkspaceReports;
+        Assert.That(streamed, Is.GreaterThan(0), "the workspace pull did not stream");
 
         _output.WriteLine($"  {cs0029.Path}:{cs0029.Line}  {cs0029.Id}  {cs0029.Message}");
+        _output.WriteLine($"  streamed reports              {streamed}");
+
+        // A project-scoped call reads the same pass and answers on that project's completion. Warm, it
+        // is complete as soon as the pass has re-streamed what the last answered one did (C77), rather
+        // than after a held pull's ten seconds.
+        var project = await TimedAsync(
+            "getDiagnostics(scope: project, Hello.App)",
+            () => DiagnosticTools.GetDiagnosticsAsync(
+                Context,
+                scope: "project",
+                project: "Hello.App",
+                minSeverity: "error",
+                cancellationToken: Cancellation));
+
+        Assert.That(project.Status, Is.EqualTo(ToolStatus.Ok));
+        Assert.That(project.Incomplete, Is.False);
+        Assert.That(project.Diagnostics!, Has.All.Matches<DiagnosticEntry>(entry => entry!.Path.StartsWith("Hello.App/", StringComparison.Ordinal)));
+        Assert.That(project.Diagnostics!, Has.Exactly(1).Matches<DiagnosticEntry>(entry => entry!.Id == "CS0029"));
+        Assert.That(_fixture.Engine.StreamedWorkspaceReports, Is.GreaterThan(streamed), "the project call did not stream a pass");
 
         // C13: the same file, asked about by name, is not open — so the tool has to open it, pull and
         // close it again, and a build where that stopped working answers zero items successfully.
@@ -814,9 +838,9 @@ public class McpToolsLiveTests : IDisposable
 
         Assert.That(analyzers.Diagnostics ?? [], Has.Some.Matches<DiagnosticEntry>(entry => entry!.Path == "Hello.Core/Calculator.cs"));
 
-        // C58: with nothing changed since the last solution pull, Roslyn holds the next one. It has
-        // to come back anyway, with the answer it gave before, rather than hanging the tool call for
-        // ever — which is what an unbounded pull did.
+        // C58: with nothing changed since the last solution pull, Roslyn holds the next one — after
+        // streaming the whole set again (C77). It has to come back anyway, complete, rather than
+        // hanging the tool call for ever, which is what an unbounded pull did (D83, D126).
         var repeated = await TimedAsync(
             "getDiagnostics(scope: solution) with nothing changed",
             () => DiagnosticTools.GetDiagnosticsAsync(
@@ -826,6 +850,7 @@ public class McpToolsLiveTests : IDisposable
                 cancellationToken: Cancellation));
 
         Assert.That(repeated.Status, Is.EqualTo(ToolStatus.Ok));
+        Assert.That(repeated.Incomplete, Is.False);
         Assert.That(repeated.Diagnostics ?? [], Has.Some.Matches<DiagnosticEntry>(entry => entry!.Id == "CS0029"));
 
         // The fix reaches the whole solution; the *site* is looked for in the file the caller named,

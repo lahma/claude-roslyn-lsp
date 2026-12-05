@@ -81,7 +81,8 @@ finds them a project at a time. Go in this order:
 
 `renameSymbol` is a solution-wide semantic rename: it crosses projects, follows overrides and
 interface implementations, and touches nothing that merely shares the name. A search and replace
-does the opposite of all three.
+does the opposite of all three. It also reaches the C# in `.razor` and `.cshtml` files: a call in a
+component's markup, or a component parameter used as an attribute (`<Hello Name="…">`).
 
 - **Never rename a C# symbol with `sed`, `perl -pi`, or an `Edit` per file.** The declaration is the
   easy part; the call sites in another project, the override two types down and the interface member
@@ -165,8 +166,9 @@ and the next call reloads it.
 
 ## When not to use it
 
-- **Non-C# files.** Razor, XAML, JSON, YAML, MSBuild files and shell scripts are not in the semantic
-  model. Read and edit them directly.
+- **Non-C# files.** XAML, JSON, YAML, MSBuild files and shell scripts are not in the semantic model.
+  Read and edit them directly. Razor is half in: the C# inside `.razor` and `.cshtml` files is
+  (references, renames, diagnostics), and the markup around it is not.
 - **Generated code under `obj/`, `bin/` or a generator's output directory.** Diagnostics from there
   are filtered out on purpose, and editing it is editing something that is about to be overwritten.
 - **A project that does not restore.** Nothing semantic works until it does; run the restore or the

@@ -296,6 +296,26 @@ public class ServerRequestHandlerTests
             Contains.Substring("window/_roslyn_somethingNew").Using(StringComparison.Ordinal));
     }
 
+    /// <summary>
+    /// D127: Razor's HTML projection is refused on purpose. That refusal is what stops Razor
+    /// forwarding HTML-side requests to a client with no HTML server, and C# in Razor files does not
+    /// depend on it (C79). It is a named row, so Razor's per-document repeats are not logged as unknown.
+    /// </summary>
+    [Test]
+    public void RazorsHtmlProjectionIsRefusedOnPurpose()
+    {
+        var harness = new HandlerHarness();
+
+        Assert.That(harness.Handle("""
+            {"jsonrpc":"2.0","id":13,"method":"razor/updateHtml","params":{"textDocument":{"uri":"file:///c:/s/App/Hello.razor"},"checksum":"Ty7s8XMQroK3E6dyL0DAUg==","text":"<p></p>"}}
+            """), Is.EqualTo(ServerMessageOutcome.MethodNotFound));
+
+        var error = harness.SingleAnswer().GetProperty("error");
+
+        Assert.That(error.GetProperty("code").GetInt32(), Is.EqualTo(JsonRpcErrors.MethodNotFound));
+        Assert.That(harness.Forwarded, Is.Empty);
+    }
+
     /// <summary>A notification cannot be answered, so an unknown one is dropped rather than refused.</summary>
     [Test]
     public void AnUnknownServerNotificationIsDroppedSilently()

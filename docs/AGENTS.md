@@ -23,7 +23,9 @@ it is re-verified on the wire when that pin arrives. C73-C75 were observed by th
 (2026-12-05) through the MCP half's live tests: what Roslyn answers at a usage, the outline ranges a
 declaration's source is cut from, and call hierarchy on the pin. C76-C78 were observed on 2026-12-05 by a
 probe streaming the workspace pull against the fixture, Quartz.NET (21 projects), OrchardCore (239)
-and a one-component Blazor fixture, and are what D126 is built on. They are cited from code
+and a one-component Blazor fixture, and are what D126 is built on. C79 was probed with the
+published 1.1.0 binary on a throwaway Blazor and MVC solution, the Razor counterpart of the fixture.
+They are cited from code
 comments and tests by number. Add to that file, never restate a fact in an instruction file; a
 finding that changes on a pin bump gets re-verified there with the new date.
 

@@ -15,7 +15,9 @@
       "command": "/usr/local/bin/claude-roslyn-lsp",
       "args": ["lsp"],
       "extensionToLanguage": {
-        ".cs": "csharp"
+        ".cs": "csharp",
+        ".razor": "aspnetcorerazor",
+        ".cshtml": "aspnetcorerazor"
       },
       "startupTimeout": 120000,
       "shutdownTimeout": 10000,

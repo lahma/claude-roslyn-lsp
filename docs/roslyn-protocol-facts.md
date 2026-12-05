@@ -148,6 +148,8 @@ multi-targeted), against **Quartz.NET** (`Quartz.slnx`, 30 projects) and against
 
 - **C24** Call hierarchy duplicates results once per TFM of a multi-targeted project;
   `workspace/symbol` and `rename` de-duplicate. De-duplicate by (uri, selectionRange).
+  *Re-checked 2026-12-05 on the pin (C75):* `prepareCallHierarchy` now returns one item, but
+  incoming calls still repeat a caller once per framework, so the de-duplication stays.
 - **C25** Definition into a BCL symbol returns a real `file:` URI under
   `%TEMP%\MetadataAsSource\<hash>\DecompilationMetadataAsSourceFileProvider\<hash>\<Type>.cs`.
 - **C26** Roslyn advertises `semanticTokensProvider`, `codeLensProvider`, `inlayHintProvider`
@@ -621,6 +623,17 @@ wire: nothing on this machine had written a cache to observe.
       payload ships `Microsoft.NET.ProjectData.dll`.
     - **5.13.0-1.26514.10, nuget.org's newest on 2026-12-05,** is `d82b7f7d`. It has #84790 and
       #85107, and neither #86148 nor #86298.
+  - **Who can write one through us** (spike, 2026-12-05). The 1.1.0 binary was driven through `mcp`
+    with `EnableProjectDataOnBuild=true` in its environment, and `DOTNET_PROJECTDATA_CACHE_DIR`
+    pointed at a scratch folder:
+    - **A single-target SDK 11 project:** Roslyn's own design-time build wrote its cache
+      (`version=2.2`, with `[metadataReferences]`, `[analyzerReferences]` and `[frameworkPacks]`).
+      MSBuild reads the variable as a property, and the writer hooks `CoreCompile`.
+    - **A multi-targeted one (`net10.0;net8.0`):** only the per-framework slices
+      (`obj/Debug/<tfm>/<project>.slice`), and no cache. The merge runs after
+      `DispatchToInnerBuilds`, which a per-framework design-time build never reaches.
+    - **A project whose `global.json` resolves to SDK 10:** nothing, and it loaded normally.
+    - **The same runs without the variable:** nothing.
 
 ## The read tools against the pin (2026-12-05)
 
@@ -756,3 +769,45 @@ source-generated documents, then the project source). D126 is built on these thr
     interested in". The 1.1.0 binary's `getDiagnostics scope: "solution", minSeverity: "error"`
     accordingly reported 0 errors on such a solution (observed by the coordinating session the same
     day), and `scope: "file"` on the `.razor` file reported the error.
+
+## Razor files (2026-12-05)
+
+Probed with the published 1.1.0 binary against the pinned server, on a one-project
+`Microsoft.NET.Sdk.Web` solution (net10.0, SDK 11.0.100). `Hello.razor` calls `Greeter.Greet` in its
+markup and declares `[Parameter] Name`, `Page.razor` uses `<Hello Name="World" />`, `Broken.razor`
+calls a missing `Gret`, and an MVC view `Index.cshtml` calls `Greet` too.
+
+- **C79** **The pinned server serves the C# in Razor files by itself. The only client-side question
+  it asks, `razor/updateHtml`, can be refused.**
+  - **Where the support comes from.** `LanguageServerExportProviderBuilder.s_dllsToIncludeInMef`
+    names `Microsoft.VisualStudioCode.RazorExtension.dll` ("The Razor extension ships with Roslyn"),
+    and the pinned payload contains it with `Microsoft.CodeAnalysis.Razor.Compiler.dll` and
+    `Microsoft.CodeAnalysis.Remote.Razor.dll`. No launch argument is involved; C46's Razor cohost
+    registrations are this extension starting.
+  - **Over MCP:**
+    - `findReferences Greeter.Greet` lists `Hello.razor:1:30`, `Index.cshtml:4:13` and the
+      declaration, each with its Razor line as `lineText`.
+    - A `renameSymbol` preview of `Greet` edits all three files.
+    - Renaming `Hello.Name` edits the property, its use in `Hello.razor`'s markup, and the attribute
+      in `Page.razor` (`<Hello Who="World" />`).
+    - A file-scoped `getDiagnostics` of `Broken.razor` (opened with its disk text, pulled, closed)
+      returns CS1061 at `1:13` of the Razor file.
+    - `resolveSymbol Hello` finds the component at `Hello.razor:1:1`, with the container
+      `Components/Hello_razor.g.cs - App (net10.0)`.
+  - **Over LSP**, a `.razor` file opened with `languageId` `aspnetcorerazor`:
+    - hover at `Greet` answers `string Greeter.Greet(string name)`;
+    - definition answers `Greeter.cs`;
+    - references answers the same three files;
+    - the diagnostics bridge publishes CS1061 for `Broken.razor` and an empty set for `Hello.razor`.
+    
+    Roslyn's log shows `DocumentPullDiagnosticsEndpoint` computing them from the generated
+    `Components/*_razor.g.cs` documents (under `obj/Debug/net10.0/…/RazorSourceGenerator/`) and
+    translating them to the Razor file.
+  - **In 1.1.0, a solution-scoped `getDiagnostics` reported 0 errors on the same solution.** The
+    workspace pull skips Razor documents (C78). Only a document pull of the `.razor` file maps the
+    error, which is what D126 now does for the Razor files of a project or solution scope.
+  - **`razor/updateHtml`.** Razor sends it (`HtmlDocumentPublisher`) to synchronise a document's HTML
+    projection before it forwards an HTML-side request to the client (`HtmlRequestInvoker`, which
+    reuses the ordinary method names). Answered `-32601`, Razor logs "Error publishing Html text …
+    Html document contents will be stale" and forwards nothing, and every C# answer above was given
+    in that state.

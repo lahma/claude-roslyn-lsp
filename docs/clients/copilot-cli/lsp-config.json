@@ -4,7 +4,9 @@
       "command": "/usr/local/bin/claude-roslyn-lsp",
       "args": ["lsp"],
       "fileExtensions": {
-        ".cs": "csharp"
+        ".cs": "csharp",
+        ".razor": "aspnetcorerazor",
+        ".cshtml": "aspnetcorerazor"
       },
       "requestTimeoutMs": 180000
     }

@@ -125,6 +125,28 @@ users already have caches on disk. So:
   own design-time builds writing them, or a documented `Directory.Build.props` switch. Either needs
   SDK 11.0.100, the first SDK that ships the writer.
 
+## What the server carries: Razor
+
+**D127 — Razor files are served by the Razor support the pinned server carries. Clients are mapped
+to them, and the adapter refuses only the HTML projection.** The server puts
+`Microsoft.VisualStudioCode.RazorExtension.dll` into its own composition by name, and the payload
+ships it with the Razor compiler. So no second payload, pin or launch flag is needed (C79).
+Measured through 1.1.0 with no change on our side:
+- `findReferences` and `renameSymbol` reach into `.razor` and `.cshtml` files at Razor positions,
+  attributes included.
+- A file-scoped `getDiagnostics` reports a C# error in a component where it stands.
+- An LSP client that opens a `.razor` file gets hover, definition, references and published
+  diagnostics.
+
+What was missing was the mapping. Claude Code sends a file to a server only for an extension mapped
+to it, so the plugin, the local plugin pack, Copilot CLI, OpenCode and Neovim now map `.razor` and
+`.cshtml` too. `razor/updateHtml` is refused on purpose, in a named row of `ServerRequestHandler`:
+- No client here has an HTML language server. Razor answers the refusal by marking its HTML stale
+  and forwarding no HTML-side request, so C# features are untouched.
+- Accepting it would invite HTML-side requests under ordinary method names that nothing here can
+  answer.
+- The row is named so Razor's per-document repeats are not logged as unknown methods.
+
 ## The launch
 
 **D31 — The adapter resolves the `dotnet` host itself and asks it what it has, once.** `DOTNET_ROOT`

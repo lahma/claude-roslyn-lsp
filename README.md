@@ -100,6 +100,16 @@ nothing for them.
 The 120-second readiness budget (`CLAUDE_ROSLYN_LSP_READY_TIMEOUT_SECONDS`) has roughly 2.5x headroom
 on a 239-project solution; raise it if yours is larger or is being loaded for the first time.
 
+**The C# in Razor files is served too.** Roslyn's language server carries its own Razor support, so
+the C# inside `.razor` and `.cshtml` files takes part:
+- `findReferences` and `renameSymbol` reach into components and views, attributes included. Renaming
+  a component parameter rewrites `<Hello Name="…">` where the component is used.
+- `getDiagnostics` reports a C# error at its place in the Razor file, at every scope.
+- The plugin maps both extensions, so Claude Code's `LSP` tool and the diagnostics after an edit work
+  there as well.
+
+The markup itself is not served: there is no HTML language server behind this adapter.
+
 ## Prerequisites
 
 **A .NET 10 runtime, and in practice the .NET 10 SDK.** Roslyn is a .NET 10 application and this
@@ -286,7 +296,7 @@ both name the same server.
     "csharp": {
       "command": "/usr/local/bin/claude-roslyn-lsp",
       "args": ["lsp"],
-      "fileExtensions": { ".cs": "csharp" },
+      "fileExtensions": { ".cs": "csharp", ".razor": "aspnetcorerazor", ".cshtml": "aspnetcorerazor" },
       "requestTimeoutMs": 180000
     }
   }
@@ -329,7 +339,7 @@ For the MCP half, `~/.copilot/mcp-config.json`:
   "lsp": {
     "csharp": {
       "command": ["/usr/local/bin/claude-roslyn-lsp", "lsp"],
-      "extensions": [".cs"]
+      "extensions": [".cs", ".razor", ".cshtml"]
     }
   }
 }
@@ -351,7 +361,7 @@ documentation. Reports welcome.
 ```lua
 vim.lsp.config('claude_roslyn_lsp', {
   cmd = { '/usr/local/bin/claude-roslyn-lsp', 'lsp' },
-  filetypes = { 'cs' },
+  filetypes = { 'cs', 'razor' },
   root_markers = { '.git' },
 })
 

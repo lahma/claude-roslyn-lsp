@@ -3,7 +3,7 @@
   "lsp": {
     "csharp": {
       "command": ["/usr/local/bin/claude-roslyn-lsp", "lsp"],
-      "extensions": [".cs"]
+      "extensions": [".cs", ".razor", ".cshtml"]
     }
   }
 }

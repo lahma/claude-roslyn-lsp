@@ -380,10 +380,12 @@ public class PluginManifestTests
     /// <summary>
     /// The file-extension mapping is what actually launches the LSP server. Without it the entry is
     /// configuration nothing ever triggers, and the failure is silent — no error, just an agent that
-    /// keeps using grep on C#.
+    /// keeps using grep on C#. Razor files are mapped too (D127): Claude Code sends a file to a server
+    /// only for an extension the server is mapped to, and without that the C# inside `.razor` and
+    /// `.cshtml` gets neither the `LSP` tool nor diagnostics after an edit.
     /// </summary>
     [Test]
-    public void TheLspServerIsMappedToCSharpFiles()
+    public void TheLspServerIsMappedToCSharpAndRazorFiles()
     {
         var root = FindRepositoryRoot();
 
@@ -392,6 +394,8 @@ public class PluginManifestTests
         var mapping = Server(plugin, "lspServers").GetProperty("extensionToLanguage");
 
         Assert.That(mapping.GetProperty(".cs").GetString(), Is.EqualTo("csharp"));
+        Assert.That(mapping.GetProperty(".razor").GetString(), Is.EqualTo("aspnetcorerazor"));
+        Assert.That(mapping.GetProperty(".cshtml").GetString(), Is.EqualTo("aspnetcorerazor"));
     }
 
     /// <summary>

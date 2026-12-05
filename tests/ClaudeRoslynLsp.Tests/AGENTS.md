@@ -151,7 +151,8 @@ that is idempotent on a file written badly on purpose.
 `RazorLiveTests` points an engine of its own at a copy of `tests/fixtures/RazorSolution` and requires
 `getDiagnostics` to report its broken component's CS1061 at the component's own position, line 1
 column 13, at solution, project and file scope — the error the workspace pull alone never reports
-(C78, D126).
+(C78, D126) — and `findReferences` and a `renameSymbol` preview of the C# method a component calls
+to reach `Hello.razor` at its Razor position (C79, D127).
 
 **D59 — The fixture does not compile, the live tests are one method, and the LiveTest target is CI's
 only real Roslyn.** `tests/fixtures/HelloSolution` is shaped like somebody else's repository — three

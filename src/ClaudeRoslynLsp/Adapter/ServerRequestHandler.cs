@@ -218,6 +218,26 @@ internal sealed partial class ServerRequestHandler
                 BackendChanged?.Invoke();
                 return ServerMessageOutcome.Consumed;
 
+            // D127: Razor cohosting publishes each document's HTML projection to the client, and
+            // once that succeeds it forwards HTML-side questions under the ordinary method names.
+            // No client here has an HTML language server, so the projection is refused. Razor then
+            // marks its HTML stale and forwards nothing, and C# inside .razor and .cshtml files keeps
+            // working (C79). The case is named so the refusal, which Razor repeats for every document
+            // it synchronises, is not logged as a method nobody has heard of.
+            case "razor/updateHtml":
+                if (!isRequest)
+                {
+                    return ServerMessageOutcome.Dropped;
+                }
+
+                Log.HtmlProjectionRefused(_logger);
+                answer(JsonRpcErrors.Error(
+                    idToken,
+                    JsonRpcErrors.MethodNotFound,
+                    $"{ServerVersion.Name} serves C# in Razor files and has no HTML language server for 'razor/updateHtml'."));
+
+                return ServerMessageOutcome.MethodNotFound;
+
             default:
                 if (!isRequest)
                 {
@@ -403,5 +423,12 @@ internal sealed partial class ServerRequestHandler
             Message = "Roslyn asked for a workspace edit to be applied, but the connected client does not " +
                       "declare workspace.applyEdit; it was declined rather than silently dropped.")]
         internal static partial void EditRefused(ILogger logger);
+
+        [LoggerMessage(
+            EventId = 1005,
+            Level = LogLevel.Debug,
+            Message = "Refused Razor's razor/updateHtml: there is no HTML language server here, and C# in " +
+                      "Razor files does not need one (D127).")]
+        internal static partial void HtmlProjectionRefused(ILogger logger);
     }
 }

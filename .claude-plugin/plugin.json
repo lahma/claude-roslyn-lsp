@@ -18,7 +18,9 @@
       "command": "dnx",
       "args": ["claude-roslyn-lsp@1.1.0", "--yes", "lsp"],
       "extensionToLanguage": {
-        ".cs": "csharp"
+        ".cs": "csharp",
+        ".razor": "aspnetcorerazor",
+        ".cshtml": "aspnetcorerazor"
       },
       "startupTimeout": 120000,
       "shutdownTimeout": 10000,

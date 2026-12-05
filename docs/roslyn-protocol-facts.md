@@ -584,3 +584,40 @@ because it is cited from the same code and would be re-verified from nowhere els
   cancellation the caller did not ask for into a `RoslynAcquisitionException` that says it timed out
   (D51), and `Adapter/BackendStartFailure` makes both owners count a cancellation as one only when the
   token they started it with says so.
+
+## Project data caches (2026-12-05)
+
+Read from dotnet/roslyn's sources and pull requests and from the pinned payload, not observed on the
+wire: nothing on this machine had written a cache to observe.
+
+- **C72** **The language server can initialise a project from `.lscache` project data instead of a
+  design-time build. Whether that is safe depends on the build.**
+  - **Where caches live.** `Microsoft.NET.ProjectData.Tasks` writes one cache per project, by
+    default under `%LOCALAPPDATA%\Microsoft\dotnet-projectdata\` (the platform's user cache
+    directory elsewhere; `DOTNET_PROJECTDATA_CACHE_DIR` overrides it). The file name is the SHA-1 of
+    the project path, lower-cased on Windows and macOS. It goes beside the project as
+    `<project>.csproj.lscache` instead when `EnableProjectDataInProjectFolder` is set, or when such a
+    file already exists. Source: `src/ProjectData/Microsoft.NET.ProjectData/UserFolderCachePath.cs`.
+  - **Who writes them.** The writer ships in SDK 11.0.100: `sdk/11.0.100/ProjectData/`, imported
+    from `Sdks/Microsoft.NET.Sdk/Sdk/Sdk.targets`. It is off unless `EnableProjectDataOnBuild=true`
+    or a host runs `/t:ProjectDataBuild`, which C# Dev Kit does. SDK 10.0.404 has no writer, so a
+    repository whose `global.json` resolves to SDK 10 (this one, Quartz.NET) cannot produce a cache.
+    OrchardCore, which rolls forward to the latest major, can.
+  - **How the server reads them.** `LanguageServerProjectLoader` queues a cache load
+    (`ProjectReloadPriority.CacheLoad`) ahead of each project's design-time build.
+    `LanguageServerProjectSystem.TryLoadProjectFromCacheAsync` turns the cache into a
+    `ProjectFileInfo`, and on a hit the design-time build becomes a background refresh.
+  - **The pull requests that matter:**
+    - **#84790** (merged 2026-08-20) is the reader. As merged, the load is reported done only after
+      every project's design-time build; its description says so.
+    - **#85107** (2026-09-10) counts a cache hit as a loaded project.
+    - **#86148** (2026-10-21) fixes cache loads that "were not loading metadata references", and
+      document folders.
+    - **#86298** (2026-11-04) is the change after which a cache load is actually faster than a
+      design-time build.
+  - **By build.** A package's nuspec names the commit it was built from (`<repository … commit=…>`),
+    and GitHub's compare API says whether that commit contains a pull request's merge commit.
+    - **5.12.0-1.26426.8, the pin,** is `3aeb96c9`. It has #84790 and none of the other three. Its
+      payload ships `Microsoft.NET.ProjectData.dll`.
+    - **5.13.0-1.26514.10, nuget.org's newest on 2026-12-05,** is `d82b7f7d`. It has #84790 and
+      #85107, and neither #86148 nor #86298.

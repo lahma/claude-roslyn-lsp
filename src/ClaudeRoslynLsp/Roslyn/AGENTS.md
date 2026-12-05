@@ -103,6 +103,28 @@ C3), runs the host RID's server with `--help` to derive the feature flags (D26),
 block between the `// <generated pin>` markers with LF endings and no BOM. It then reminds you that
 `CHANGELOG.md` names the pinned version — `RoslynServerManifestTests` fails if it does not.
 
+**D122 — The pin moves only to a build that loads `.lscache` project data with its references, and
+until then this adapter writes no project data.** dotnet/roslyn's ProjectData work lets the language
+server initialise a project from a cache instead of a design-time build (C72). It is the same idea as
+mrpmorris/Roslynk's compiler-argument cache, but upstream and shared with C# Dev Kit and the SDK. It
+is not safe in every build that reads it:
+- The pinned 5.12.0-1.26426.8 reads caches but still waits for every design-time build before the
+  solution counts as loaded, so a cache changes nothing and harms nothing.
+- From #85107, a cache hit counts as loaded, which opens the readiness gate (D46).
+- Until #86148, a cache load carried no metadata references. Every answer before the background
+  design-time build would come from projects that cannot see `System`: CS0246 everywhere and empty
+  navigation, which is C27's failure with another cause.
+
+nuget.org's newest build on 2026-12-05, 5.13.0-1.26514.10, has #85107 without #86148, and C# Dev Kit
+users already have caches on disk. So:
+- The next pin must contain #86148 and #86298, the change that makes a cache load faster than a
+  design-time build. That means a build from main after 2026-11-04.
+- Until a pin loads from the cache correctly, nothing here sets `EnableProjectDataOnBuild` for the
+  child.
+- Once one does, whether to produce caches is decided on a measurement. The options are the child's
+  own design-time builds writing them, or a documented `Directory.Build.props` switch. Either needs
+  SDK 11.0.100, the first SDK that ships the writer.
+
 ## The launch
 
 **D31 — The adapter resolves the `dotnet` host itself and asks it what it has, once.** `DOTNET_ROOT`

@@ -54,6 +54,23 @@ proof — a connect that fails deletes the file and hosts instead, so a reused p
 `CLAUDE_ROSLYN_LSP_SHARE=off` is the deliberate opt-out, for a machine where a pipe between two
 processes is not acceptable.
 
+**D121 — A shared host does not outlive its last client.** Considered on 2026-12-05 against
+mrpmorris/Roslynk, whose daemon keeps solutions loaded across sessions and evicts one after 30 idle
+minutes, and declined for three reasons.
+- **Nobody would own it.** The host is a process a client launched (D86), and a client ends its
+  servers when its session ends. A host that stayed would be a detached process holding a 0.3-2 GB
+  Roslyn (C38, C53) that no client knows about, found only later by `doctor` (D107) or a process
+  list. That is the orphan a developer box running a dozen sessions cannot afford.
+- **It serves a narrow case.** Two sessions open at once already share one Roslyn (D23). A lingering
+  host helps only a session that starts *after* the last one ended, on the same checkout: a worktree
+  is another solution path and therefore another key (D85).
+- **The cost it would hide is being removed upstream.** Roslyn's language server initialises
+  projects from `.lscache` project data instead of a design-time build (C72), and those builds are
+  most of a cold load (C53).
+
+Revisit this once a pin loads from that cache correctly (D122), if cold loads are still long enough
+to matter.
+
 **D102 — The session file says what the host's backend is doing, is rewritten atomically while live,
 and is readable by builds on either side of the change.** `SharedSession` gains `roslynProcessId`,
 `state` (`starting` | `running` | `dormant`), `lastActivityAt`, `baselineMegabytes`, `recycles`,

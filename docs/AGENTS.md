@@ -17,7 +17,9 @@ OrchardCore (239 projects) sessions through Claude Code 2.1.267. C55, C56, C62 a
 than protocol ones — a BCL path function that behaves differently off Windows, the order two
 operating systems report a dead backend in, what a fired `HttpClient` timeout looks like and how far
 it reaches — kept in the same file because they are cited from the
-same code and there is nowhere else they would be re-verified from. They are cited from code
+same code and there is nowhere else they would be re-verified from. C72 was read from dotnet/roslyn's
+sources and pull requests rather than observed: it records what a future pin must contain (D122), and
+it is re-verified on the wire when that pin arrives. They are cited from code
 comments and tests by number. Add to that file, never restate a fact in an instruction file; a
 finding that changes on a pin bump gets re-verified there with the new date.
 

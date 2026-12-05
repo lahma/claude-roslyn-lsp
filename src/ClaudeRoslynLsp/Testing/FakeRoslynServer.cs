@@ -249,7 +249,12 @@ internal sealed partial class FakeRoslynServer
                         ? responder(this, body)
                         : "null"u8.ToArray();
 
-                    Post(FakeRoslynScript.Response(idToken, result.Span));
+                    // A responder that streams first and answers later — or never, as Roslyn holds a
+                    // warm workspace pull (C58, C77) — answers through Answer itself.
+                    if (!result.Equals(FakeRoslynScript.Deferred))
+                    {
+                        Post(FakeRoslynScript.Response(idToken, result.Span));
+                    }
                 }
 
                 RunSteps(method);
@@ -311,6 +316,16 @@ internal sealed partial class FakeRoslynServer
             }
         });
     }
+
+    /// <summary>Sends a message a responder volunteers: a streamed partial result (C76), say.</summary>
+    /// <param name="body">The whole JSON-RPC message.</param>
+    internal void Send(ReadOnlyMemory<byte> body) => Post(body);
+
+    /// <summary>Answers a request whose responder returned <see cref="FakeRoslynScript.Deferred"/>.</summary>
+    /// <param name="idToken">The request's id, exactly as it arrived.</param>
+    /// <param name="result">The raw JSON result.</param>
+    internal void Answer(ReadOnlyMemory<byte> idToken, ReadOnlyMemory<byte> result) =>
+        Post(FakeRoslynScript.Response(idToken.Span, result.Span));
 
     /// <summary>Queues one message for the adapter.</summary>
     private void Post(ReadOnlyMemory<byte> body)

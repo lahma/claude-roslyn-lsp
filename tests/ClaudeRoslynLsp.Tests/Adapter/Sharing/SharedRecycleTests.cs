@@ -304,7 +304,7 @@ public class SharedRecycleTests
         await using var engine = AttachEngine(host, root);
 
         await ReadyAsync(engine);
-        await engine.WorkspaceDiagnosticAsync([], Cancellation);
+        await engine.WorkspaceDiagnosticAsync(null, TimeSpan.FromSeconds(30), Cancellation);
         Assert.That(engine.HasCachedWorkspaceReport, Is.True);
 
         host.Memory = 1500 * Megabyte;

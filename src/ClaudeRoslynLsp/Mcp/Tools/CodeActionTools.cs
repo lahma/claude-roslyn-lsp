@@ -461,7 +461,21 @@ internal sealed class CodeActionTools
             maxResults: 1,
             cancellationToken).ConfigureAwait(false);
 
-        return diagnostics.Diagnostics is { Count: > 0 } found ? found[0] : null;
+        if (diagnostics.Diagnostics is { Count: > 0 } found)
+        {
+            return found[0];
+        }
+
+        if (diagnostics.Incomplete)
+        {
+            // D126: the pass has not covered the scope yet, and "not found so far" is not "not there".
+            throw new McpException(
+                $"fixDiagnostics has not found {id} yet: Roslyn's analysis pass over the solution has not finished "
+                + "and continues in the background. Call fixDiagnostics again in a minute, or pass a path to a file "
+                + "that has the diagnostic, which is found in about a second.");
+        }
+
+        return null;
     }
 
     private static JsonElement DataOrThrow(CatalogedCodeAction action) =>

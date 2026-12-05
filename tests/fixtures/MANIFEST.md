@@ -8,6 +8,7 @@ fixture whose provenance nobody wrote down is a fixture nobody dares to re-captu
 | Fixture | Kind | Added | Provenance |
 |---|---|---|---|
 | `HelloSolution/` | Hand-written | 2026-09-10 (WP4) | Grown from the WP0 spike solution (`scratchpad/spikes/Fixture`) that the C-numbered protocol facts were observed against, then extended with `Hello.Tests` and doc comments. No captured bytes. |
+| `RazorSolution/` | Hand-written | 2026-12-05 (D126) | A minimal Blazor project, written for C78's probe and the Razor live check; see below. No captured bytes. |
 | `Directory.Build.props` | Hand-written | 2026-09-10 (WP4) | Empty on purpose — see the file. |
 | `Directory.Packages.props` | Hand-written | 2026-09-10 (WP4) | Switches central package management off for the fixture — see the file. |
 
@@ -70,3 +71,22 @@ code would still compile.
   `HelloSolution.slnx` is green without one.)
 - **Keep the package versions equal to the adapter test project's.** A restore of the fixture then
   finds a warm cache instead of downloading three packages inside the live test's budget.
+
+## RazorSolution
+
+One `Microsoft.NET.Sdk.Web` project on `net10.0`, the smallest solution with Razor components in it,
+copied to a temporary directory by `RazorLiveTests` like `HelloSolution` is by its suites, and under
+the same two `Directory.*.props` files. It exists because the workspace diagnostic pull says nothing
+about Razor files (C78): the only way to see a component's C# errors is a document pull of the
+`.razor` file, and a fixture without a broken component could not show whether that happens.
+
+**It does not compile, and that is the point**, as with `HelloSolution`: `Components/Broken.razor`
+calls `Greeter.Gret`, which does not exist — CS1061, reported by a document pull at line 1, column
+13 of the Razor file (0:12 on the wire), and by the workspace pull nowhere at all.
+
+| Part | Exists so that |
+|---|---|
+| `Greeter.SayHello` called from `Components/Hello.razor` | A component whose C# is right, so a Razor pull that reported everything as broken would be caught, and so navigation from a component into C# has a target (the LSP-side Razor check reuses the fixture). |
+| `Components/Broken.razor`'s `@greeter.Gret("x")` | The deliberate CS1061 above. Do not fix it. |
+| `Components/_Imports.razor` | Brings `Microsoft.AspNetCore.Components` and the project namespace into the components, as every real Blazor project does. |
+| `Program.cs` | The entry point a Web SDK project needs to build; it adds Razor components and nothing else. |

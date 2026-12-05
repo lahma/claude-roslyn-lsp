@@ -14,7 +14,7 @@
 
 **D60 — The tool layer talks to an interface, and the fake lives in the test project.**
 `Mcp/Engine/IRoslynEngine` is the whole of what the MCP half needs from a running Roslyn, expressed
-at the LSP level: twenty-six members, zero-based positions, `data` blobs passed through as
+at the LSP level: twenty-seven members, zero-based positions, `data` blobs passed through as
 `JsonElement`. Almost all of this product's judgement — symbol addressing, per-TFM de-duplication,
 code-action ids, diagnostic filtering, the edit applier, the preview cache — lives *above* that
 line, and none of it needs a quarter-gigabyte child process to be exercised; `FakeRoslynEngine`
@@ -122,4 +122,57 @@ of a session: with nothing cached, a timeout throws a sentence naming `scope: "p
 "file"` rather than answering with an empty list, because an empty list would say "nothing was
 found" about a solution nothing had looked at — which is the failure this product exists to remove.
 That path is not hypothetical: OrchardCore's 239 projects do not finish a first solution-wide pass
-inside 120 s (C61).
+inside 120 s (C61). *Amended 2026-12-05 by D126:* the pull is now a streamed pass that outlives the
+call, the 120 s wait and its refusal are gone, and a held pull is complete the moment it has
+re-streamed what the last answered pass did (C77); the bound and the scope confirmation stand.
+
+**D126 — A project- or solution-scoped diagnostic pull is a streamed pass that outlives the call,
+and a call answers inside 40 s with what has arrived and how much of its scope that covers.** Roslyn
+computes a workspace pull one source at a time and, given a `partialResultToken`, sends each report
+the moment it has it (C76), so waiting for the whole answer was a choice, and on a large solution the
+wrong one (C61).
+- **One pass, in the background.** The first project- or solution-scoped call starts a pass under a
+  fresh token; `Mcp/Engine/WorkspaceDiagnosticCache` merges what streams in, per URI — a pass's first
+  report replaces earlier passes', a second is another framework and sits beside it, `unchanged`
+  keeps, a complete pass drops what it no longer reports — and the engine forgets cache and pass when
+  the backend changes (D98) or a scope does (C57). A call waits `DiagnosticQuery.WorkspaceBudget` and
+  answers; the pass goes on, and the next call joins it. It ends when Roslyn answers; at
+  `OwnedRoslynEngine.PassCap` (15 min, against first passes of 35 s on Quartz.NET and 92 s on
+  OrchardCore); when the backend or scope changes; or, warm, once it has streamed every project file as
+  often as the last answered pass did — the moment Roslyn starts holding it (C77) — complete, and let go
+  at once rather than after D83's ten seconds. Silence before a pass's first report is Roslyn
+  computing, never a hold (C77): a rule that read it as one stopped OrchardCore's recomputing second
+  pass and answered "0 of 239". Only a stream that started, stopped short of the last answered pass
+  and then went a minute without a report (`OwnedRoslynEngine.StalledPass`) is let go, and says it
+  stopped. A pass that started before this engine told Roslyn a file
+  changed (a tool's edit, its watcher) is replaced by the next call rather than joined. Roslyn's
+  refreshes are not that signal: OrchardCore sends one every two seconds with nothing edited (C77).
+- **Coverage is counted in project files, and Roslyn's answer is the measure.** A project is analysed
+  once its file has reported per framework (C76): as often as in the last answered pass, else as often
+  as its file states frameworks (D78). A project-scoped call answers when its project is analysed, a
+  solution-scoped one complete only when the pass is. A project that failed to load is absent from the
+  stream (C77), so a complete pass names the listed projects it never reported, and a project-scoped
+  call about one is refused rather than answered with an empty list.
+- **Never a partial answer as the whole one.** Partial: `ok`, `hasMore`, and a note that leads with
+  how many projects are analysed after how long and that the pass continues. Nothing in scope yet:
+  `loading`, "not a clean result", and only `scope: "file"` as the faster question — project scope
+  reads the same pass, so D83's refusal that sent agents there is gone. `fixDiagnostics` reports "not
+  found yet" as that. No result field was added (D20): `DiagnosticsResult.Incomplete` is internal.
+- **Forty seconds** is a judgement about the agent, not a client's limit (Codex allows 300 s): long
+  enough for Quartz.NET to answer whole on its first call (a 35 s pass, plus C57's settle), short
+  enough that no call stands for a minute when a coverage the agent can act on would serve it better,
+  and the 120 s that ended in nothing showed waiting does not scale. OrchardCore answers "nothing
+  yet", then partial, then whole.
+- **Razor files are pulled as documents beside the pass** (`Mcp/Tools/RazorDocuments`), because the
+  workspace pull says nothing about them (C78): those of projects whose file names a Razor SDK, four at
+  a time inside the same budget, a cut counted in the note. What each file answered is kept until it or
+  `IRoslynEngine.ChangeCount` moves, so successive calls cover a set one call cannot — OrchardCore's
+  1,617 files — instead of starting again from the first. Per-document pulls were measured for C#
+  too and refused (C78): the whole pass's CPU for one framework of one project, a refresh per open
+  and close, and open documents a concurrent pass skips (C15).
+- **Through a shared host** the pass is forwarded with its token, and each `$/progress` carrying it
+  goes to that client only (D88, D89 in [`../../Adapter/Sharing/AGENTS.md`](../../Adapter/Sharing/AGENTS.md)).
+
+The scope round trip is D82's and D83's: after a change the cache is dropped, the pass starts after
+the refresh and the settle, and a pass Roslyn answers inside `ScopeConfirmBudget` that still looks
+like the old scope — no project reported, or the count from before — is sampled again.

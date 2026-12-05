@@ -52,6 +52,11 @@ namespace ClaudeRoslynLsp.Adapter.Sharing;
 /// already loaded.
 /// </description></item>
 /// <item><description>
+/// A <c>$/progress</c> whose token a client's forwarded request carried as its
+/// <c>partialResultToken</c> goes to that client and to nobody else (D126): it is that request's result,
+/// streamed (C76). The token is the client's own and crosses unchanged, as the request did.
+/// </description></item>
+/// <item><description>
 /// Documents are ref-counted per URI: <c>didOpen</c> reaches Roslyn on the first open from anyone,
 /// <c>didClose</c> on the last, and <c>didChange</c> always. Roslyn keeps one buffer per document, so
 /// a second <c>didOpen</c> is redundant and — much worse — a <c>didClose</c> from one client would
@@ -130,6 +135,7 @@ internal sealed partial class SharedRoslynHost : IAsyncDisposable
     private readonly Lock _lock = new();
     private readonly List<SharedClient> _clients = [];
     private readonly Dictionary<string, DocumentOwners> _documents = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, SharedClient> _partialResults = new(StringComparer.Ordinal);
     private readonly CancellationTokenSource _stopping = new();
     private readonly ISharedEngineHost _owner;
     private readonly ILogger _logger;
@@ -625,15 +631,28 @@ internal sealed partial class SharedRoslynHost : IAsyncDisposable
         var method = info.Method!;
         var cancellation = client.Register(info.Id, _stopping.Token);
 
+        // Registered before the request can reach Roslyn, so not one streamed report can arrive ahead of
+        // the route it needs (D126).
+        var partialResultToken = PartialResults.TryReadRequestToken(body, out var token) ? token : null;
+
+        if (partialResultToken is not null)
+        {
+            lock (_lock)
+            {
+                _partialResults[partialResultToken] = client;
+            }
+        }
+
         _owner.Gate.TryHold(info.Id, method, outcome =>
         {
             switch (outcome)
             {
                 case GateOutcome.Pass:
-                    _ = ForwardAsync(client, body, idToken, info.Id, method, cancellation);
+                    _ = ForwardAsync(client, body, idToken, info.Id, method, cancellation, partialResultToken);
                     break;
 
                 case GateOutcome.Cancelled:
+                    ReleasePartialResults(client, partialResultToken);
                     client.Complete(info.Id);
                     client.Post(JsonRpcErrors.Error(
                         idToken,
@@ -643,11 +662,29 @@ internal sealed partial class SharedRoslynHost : IAsyncDisposable
 
                 case GateOutcome.Failed:
                 default:
+                    ReleasePartialResults(client, partialResultToken);
                     client.Complete(info.Id);
                     client.Post(JsonRpcErrors.Error(idToken, JsonRpcErrors.InternalError, _owner.Gate.FailureMessage));
                     break;
             }
         });
+    }
+
+    /// <summary>Drops a finished request's partial result route, if it is still that client's.</summary>
+    private void ReleasePartialResults(SharedClient client, string? token)
+    {
+        if (token is null)
+        {
+            return;
+        }
+
+        lock (_lock)
+        {
+            if (_partialResults.TryGetValue(token, out var owner) && ReferenceEquals(owner, client))
+            {
+                _partialResults.Remove(token);
+            }
+        }
     }
 
     /// <summary>
@@ -667,7 +704,8 @@ internal sealed partial class SharedRoslynHost : IAsyncDisposable
         byte[] idToken,
         JsonRpcId id,
         string method,
-        CancellationTokenSource cancellation)
+        CancellationTokenSource cancellation,
+        string? partialResultToken)
     {
         try
         {
@@ -704,6 +742,9 @@ internal sealed partial class SharedRoslynHost : IAsyncDisposable
         }
         finally
         {
+            // After the reply is posted: every report Roslyn streamed came before its response on the one
+            // connection, and was routed while the read loop dispatched it (D126).
+            ReleasePartialResults(client, partialResultToken);
             client.Complete(id);
             cancellation.Dispose();
         }
@@ -959,6 +1000,12 @@ internal sealed partial class SharedRoslynHost : IAsyncDisposable
     {
         var info = LspMessageScanner.Scan(body);
 
+        if (string.Equals(info.Method, "$/progress", StringComparison.Ordinal))
+        {
+            RoutePartialResult(body);
+            return;
+        }
+
         if (info.Method is not { } method || !FannedOut.Contains(method))
         {
             return;
@@ -1020,6 +1067,32 @@ internal sealed partial class SharedRoslynHost : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Sends a streamed result to the one client whose request asked for it, and nowhere else (D126).
+    /// </summary>
+    /// <remarks>
+    /// Never fanned out: a report under another client's token is an answer to a question this client
+    /// did not ask, and an attached engine drops a token it does not know anyway. A token nobody holds —
+    /// the host's own work-done progress, a pass the owner runs itself — is the owner's business and has
+    /// already been handled by it.
+    /// </remarks>
+    private void RoutePartialResult(byte[] body)
+    {
+        if (!PartialResults.TryReadProgressToken(body, out var token))
+        {
+            return;
+        }
+
+        SharedClient? client;
+
+        lock (_lock)
+        {
+            _partialResults.TryGetValue(token, out client);
+        }
+
+        client?.Post(body);
+    }
+
     /// <summary>Sends one message to every attached client.</summary>
     private void Broadcast(byte[] body)
     {
@@ -1061,6 +1134,15 @@ internal sealed partial class SharedRoslynHost : IAsyncDisposable
         }
 
         ReleaseDocuments(client);
+
+        lock (_lock)
+        {
+            foreach (var token in _partialResults.Where(route => ReferenceEquals(route.Value, client)).Select(route => route.Key).ToArray())
+            {
+                _partialResults.Remove(token);
+            }
+        }
+
         client.CancelAll();
 
         await client.DisposeAsync().ConfigureAwait(false);

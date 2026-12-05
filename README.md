@@ -87,11 +87,15 @@ beside a model's tool calls on the same machine, so the memory is the side worth
 `COMPlus_gcServer` spelling — in the environment wins over both and is never overwritten, and
 `doctor` prints which of the three is in effect.
 
-**A solution-wide `getDiagnostics` is not a one-second call.** The per-file pass is; the first
-solution-wide one compiles every project, which took about a minute on Quartz.NET's 30 and did not
-finish inside the 120-second budget on OrchardCore's 239 — where it is refused with a sentence
-naming `scope: "project"` rather than answered with an empty list. Use file or project scope after
-an edit, and solution scope when you actually want the whole picture.
+**A solution-wide `getDiagnostics` is not a one-second call.** The per-file pass is; a project or
+solution call reads Roslyn's analysis pass over the whole solution, whose first run compiles every
+project — 35 s on Quartz.NET's 21 projects, 92 s on OrchardCore's 239. So a call waits at most 40
+seconds and answers with what has arrived and how much of the solution that covers, while the pass
+carries on in the background: the next call has more, and one after the pass has finished answers in
+about a second. A partial answer says so before anything else, and one with nothing analysed yet is
+`status: "loading"`, never an empty list that reads as "clean". The `.razor` and `.cshtml` files of
+Razor projects are checked one by one beside the pass, because Roslyn's solution-wide pull reports
+nothing for them.
 
 The 120-second readiness budget (`CLAUDE_ROSLYN_LSP_READY_TIMEOUT_SECONDS`) has roughly 2.5x headroom
 on a 239-project solution; raise it if yours is larger or is being loaded for the first time.
@@ -495,7 +499,7 @@ project exists to replace.
 | `findImplementations` | What implements, overrides or derives from an interface, a class or a member, each with its declaration line: the list to work through before changing an interface or a virtual member. De-duplicated across target frameworks, paged. | read-only, idempotent |
 | `getSymbolSource` | The source of one declaration — a method, a property, a type, an enum member — with its doc comment and attributes, instead of the whole file it is in. A long one is cut at whole lines, with the offset to read on from. | read-only, idempotent |
 | `getCallHierarchy` | Who calls a method, a constructor, a property or a field, or what it calls, one level at a time: one entry per member with the lines of its calls and a position to pass back for the next level. De-duplicated across target frameworks, paged. | read-only, idempotent |
-| `getDiagnostics` | Compiler errors and warnings — and, on request, IDE and CA analyzer diagnostics — for a file, a project or the whole solution. About a second for a file; the first solution-wide pass compiles every project and costs a minute or more. | read-only, idempotent |
+| `getDiagnostics` | Compiler errors and warnings — and, on request, IDE and CA analyzer diagnostics — for a file, a project or the whole solution. About a second for a file; a project or solution call waits up to 40 s for the first analysis pass and says how much it covers. | read-only, idempotent |
 | `getCodeActions` | The quick fixes and refactorings Roslyn offers at a position: the lightbulb list, each with a short stable id, the diagnostic ids it addresses, and the scopes its fix-all accepts. | read-only, idempotent |
 | `applyCodeAction` | Applies one of them, optionally across the document, the project or the whole solution. | **destructive**, not idempotent |
 | `renameSymbol` | A solution-wide semantic rename: overrides, interface implementations, other projects. Not a search and replace, and not a file rename. | write, **not** destructive, idempotent |

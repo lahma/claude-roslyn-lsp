@@ -1,0 +1,7 @@
+<p class="greeting">@greeter.SayHello(Name)</p>
+
+@code {
+    [Parameter] public string Name { get; set; } = "";
+
+    private readonly Greeter greeter = new();
+}

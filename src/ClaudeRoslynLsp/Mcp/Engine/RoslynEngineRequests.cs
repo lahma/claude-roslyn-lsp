@@ -191,6 +191,13 @@ internal sealed record WorkspaceDiagnosticRequest
     /// <summary>What the caller already has, so an unchanged document answers cheaply.</summary>
     [JsonPropertyName("previousResultIds")]
     public PreviousResultIdShape[] PreviousResultIds { get; init; } = [];
+
+    /// <summary>
+    /// The token every report is streamed under as it is computed, rather than held for the response
+    /// (LSP 3.17 <em>Partial Result Progress</em>; C76, D126).
+    /// </summary>
+    [JsonPropertyName("partialResultToken")]
+    public string? PartialResultToken { get; init; }
 }
 
 /// <summary><c>textDocument/didClose</c>.</summary>

@@ -18,6 +18,21 @@ internal enum DiagnosticScope
     Solution,
 }
 
+/// <summary>What a project- or solution-scoped pull found, and how much of the scope it covers (D126).</summary>
+/// <param name="Diagnostics">Every diagnostic kept, workspace-relative, C15's corrections applied.</param>
+/// <param name="Coverage">How far the workspace pass behind it had got.</param>
+/// <param name="Razor">What the Razor document pulls found (C78).</param>
+/// <param name="Documents">How many source documents in scope have reported, in this pass or an earlier one.</param>
+internal sealed record WorkspacePull(
+    IReadOnlyList<(string Path, RawDiagnostic Diagnostic)> Diagnostics,
+    WorkspaceDiagnosticCoverage Coverage,
+    RazorPull Razor,
+    int Documents)
+{
+    /// <summary>Whether this is the whole answer: the workspace scope covered, and every Razor file pulled.</summary>
+    internal bool Complete => Coverage.Complete && Razor.Checked == Razor.Total;
+}
+
 /// <summary>
 /// Pulling diagnostics out of Roslyn and reducing them to what a model asked for.
 /// </summary>
@@ -43,6 +58,13 @@ internal enum DiagnosticScope
 /// close from inside a single request: a solution-scoped pull says nothing about a file the LSP half
 /// currently has open. The result's note says so rather than letting it look like a clean file.
 /// </para>
+/// <para>
+/// <b>It skips Razor documents, and it can take minutes (D126).</b> The Razor files of the projects in
+/// scope are pulled one document at a time beside it (C78, <see cref="RazorDocuments"/>), and the
+/// workspace pull is a streamed pass the engine keeps running after the call has answered: a call
+/// waits <see cref="WorkspaceBudget"/> and then reports what has arrived together with how much of the
+/// scope that covers — never a partial list as if it were the whole one.
+/// </para>
 /// </remarks>
 internal static class DiagnosticQuery
 {
@@ -54,6 +76,29 @@ internal static class DiagnosticQuery
         "These are Roslyn design-time diagnostics, not a build. They are ~1s where a build is 10-60s and they are "
         + "what an IDE shows you — but they do not run source generators the way a build does, do not include "
         + "MSBuild errors, and do not run tests. Run `dotnet build` before claiming the solution compiles.";
+
+    /// <summary>
+    /// How long a project- or solution-scoped call waits for its scope to be covered before it answers
+    /// with what it has (D126).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Forty seconds, which is a judgement about the agent rather than any client's limit — Codex gives
+    /// a tool call 300 s by default (<c>DEFAULT_TOOL_TIMEOUT</c>, <c>codex-rs/codex-mcp/src/rmcp_client.rs</c>).
+    /// Long enough that a solution the size of Quartz.NET (21 projects) answers whole on its first
+    /// call: its first pass took 35 s (C76), and a call spends up to another 3.5 s before the wait
+    /// starts after a scope change (C57). Short enough that no call stands for a minute: past that an
+    /// agent is better served by a coverage it can act on — fix what has arrived, ask again — than by
+    /// more of the same wait, and the 120 s the first pull used to get, which ended in a refusal on
+    /// OrchardCore (C61), showed that waiting does not scale with the solution.
+    /// </para>
+    /// <para>
+    /// OrchardCore's 239 projects, whose first pass took 92 s and sent nothing for the first 39 (C76),
+    /// answer "nothing yet", then a partial list with its coverage, then whole. Every later call is
+    /// warm and answers as soon as the pass has re-streamed what it already knew (C77).
+    /// </para>
+    /// </remarks>
+    internal static readonly TimeSpan WorkspaceBudget = TimeSpan.FromSeconds(40);
 
     /// <summary>The extra caveat a workspace-scoped pull carries (C15).</summary>
     internal const string OpenDocumentsNote =
@@ -76,8 +121,9 @@ internal static class DiagnosticQuery
     /// Whether a diagnostic id is the compiler's rather than an analyzer's.
     /// </summary>
     /// <remarks>
-    /// <c>CS</c> followed by digits, and nothing else. The compiler's ids are the ones that mean
-    /// "this does not build"; IDE, CA, SA and everything else are style and quality rules whose
+    /// <c>CS</c> or <c>RZ</c> followed by digits, and nothing else. The compiler's ids are the ones that
+    /// mean "this does not build" — the C# compiler's, and the Razor compiler's, which a Razor document
+    /// pull reports beside them (C78); IDE, CA, SA and everything else are style and quality rules whose
     /// volume would drown them (C16 — IDE0005 arrives as a Hint over the whole using block, CA1822 as
     /// Information on every method that could be static). So they are opt-in, per call.
     /// </remarks>
@@ -86,7 +132,7 @@ internal static class DiagnosticQuery
     {
         ArgumentNullException.ThrowIfNull(id);
 
-        if (id.Length < 3 || id[0] != 'C' || id[1] != 'S')
+        if (id.Length < 3 || !(id.StartsWith("CS", StringComparison.Ordinal) || id.StartsWith("RZ", StringComparison.Ordinal)))
         {
             return false;
         }
@@ -128,10 +174,11 @@ internal static class DiagnosticQuery
 
     /// <summary>
     /// Runs a workspace-wide pull, raising the compiler scope first and applying C15's three
-    /// corrections to the answer.
+    /// corrections to the answer, with the scope's Razor files pulled beside it (C78).
     /// </summary>
     /// <param name="context">The tool context.</param>
-    /// <param name="projectDirectory">When set, only files under this directory are kept.</param>
+    /// <param name="projects">The solution's projects (D78).</param>
+    /// <param name="project">When set, the one project asked about: only files under its directory are kept.</param>
     /// <param name="includeAnalyzers">
     /// Whether the caller wants IDE/CA rules as well. C14 has two halves and this is the second
     /// (D82): the compiler scope makes a closed file's <em>compiler</em> errors reachable, and its
@@ -139,13 +186,26 @@ internal static class DiagnosticQuery
     /// running every analyzer over every file is the expensive half.
     /// </param>
     /// <param name="cancellationToken">The client's cancellation.</param>
-    internal static async Task<IReadOnlyList<(string Path, RawDiagnostic Diagnostic)>> ForWorkspaceAsync(
+    internal static async Task<WorkspacePull> ForWorkspaceAsync(
         RoslynToolContext context,
-        string? projectDirectory,
+        IReadOnlyList<WorkspaceProject> projects,
+        WorkspaceProject? project,
         bool includeAnalyzers,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(projects);
+
+        // Started first and run beside everything else, inside the same budget: a Razor file needs no
+        // scope raised, and the workspace pass is mostly waiting.
+        using var razorBudget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        razorBudget.CancelAfter(WorkspaceBudget);
+
+        var razor = RazorDocuments.PullAsync(
+            context,
+            RazorDocuments.Find(context, projects, project),
+            razorBudget.Token,
+            cancellationToken);
 
         await context.Engine
             .SetCompilerDiagnosticsScopeAsync(CompilerDiagnosticsScope.FullSolution, cancellationToken)
@@ -158,12 +218,20 @@ internal static class DiagnosticQuery
                 .ConfigureAwait(false);
         }
 
-        var report = await context.Engine.WorkspaceDiagnosticAsync([], cancellationToken).ConfigureAwait(false);
+        var answer = await context.Engine
+            .WorkspaceDiagnosticAsync(project?.Path, WorkspaceBudget, cancellationToken)
+            .ConfigureAwait(false);
+
+        var projectDirectory = project is null ? null : DirectoryOf(project.Path);
+        var comparison = context.Guard.PathComparer == StringComparer.OrdinalIgnoreCase
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
 
         var seen = new HashSet<string>(StringComparer.Ordinal);
+        var documents = new HashSet<string>(StringComparer.Ordinal);
         var results = new List<(string Path, RawDiagnostic Diagnostic)>();
 
-        foreach (var document in report.Items)
+        foreach (var document in answer.Items)
         {
             if (!context.Guard.TryResolve(document.Uri, out var full, out _))
             {
@@ -177,13 +245,12 @@ internal static class DiagnosticQuery
                 continue;
             }
 
-            if (projectDirectory is not null
-                && !full.StartsWith(projectDirectory, context.Guard.PathComparer == StringComparer.OrdinalIgnoreCase
-                    ? StringComparison.OrdinalIgnoreCase
-                    : StringComparison.Ordinal))
+            if (projectDirectory is not null && !full.StartsWith(projectDirectory, comparison))
             {
                 continue;
             }
+
+            documents.Add(relative);
 
             foreach (var diagnostic in document.Items)
             {
@@ -200,7 +267,87 @@ internal static class DiagnosticQuery
             }
         }
 
-        return results;
+        var razorPull = await razor.ConfigureAwait(false);
+        results.AddRange(razorPull.Diagnostics);
+
+        return new WorkspacePull(results, answer.Coverage, razorPull, documents.Count);
+    }
+
+    /// <summary>The directory of a project file, with a trailing separator, for prefix matching.</summary>
+    /// <param name="projectPath">The project file.</param>
+    internal static string DirectoryOf(string projectPath)
+    {
+        ArgumentNullException.ThrowIfNull(projectPath);
+
+        var directory = Path.GetDirectoryName(Path.GetFullPath(projectPath)) ?? projectPath;
+        return directory.EndsWith(Path.DirectorySeparatorChar) ? directory : directory + Path.DirectorySeparatorChar;
+    }
+
+    /// <summary>
+    /// What a workspace-scoped answer says about its own coverage, first, before the design-time
+    /// caveat (D126); null when it covers everything it was asked about.
+    /// </summary>
+    /// <remarks>
+    /// Never a scope that is not faster: project and solution scope read the same pass, so the only
+    /// cheaper question is one file's (D67), and that is what "nothing yet" points at.
+    /// </remarks>
+    /// <param name="pull">The pull.</param>
+    /// <param name="project">The project asked about, or null for the solution.</param>
+    /// <param name="found">How many diagnostics matched the caller's filters.</param>
+    internal static string? CoverageNote(WorkspacePull pull, WorkspaceProject? project, int found)
+    {
+        ArgumentNullException.ThrowIfNull(pull);
+
+        var coverage = pull.Coverage;
+        var notes = new List<string>(3);
+        var seconds = coverage.Elapsed.TotalSeconds.ToString("0", CultureInfo.InvariantCulture);
+        var progress = coverage.ProjectsTotal > 0
+            ? string.Create(
+                CultureInfo.InvariantCulture,
+                $"{coverage.ProjectsAnalysed} of {coverage.ProjectsTotal} projects analysed after {seconds} s")
+            : $"{seconds} s in";
+        var what = project is null ? "the solution" : project.Name;
+
+        if (!coverage.Complete)
+        {
+            var stopped = coverage.State == WorkspacePassState.Stopped
+                ? $" That pass stopped ({coverage.StopReason}); calling again starts another, which re-uses what Roslyn has already computed."
+                : " It continues in the background.";
+
+            const string AskAgain =
+                "Call getDiagnostics again in a minute; for one file, scope: \"file\" answers in about a second.";
+
+            notes.Add((found, project, coverage.ProjectsAnalysed) switch
+            {
+                (> 0, _, _) =>
+                    $"Partial answer for {what}: Roslyn's analysis pass over the solution has not finished ({progress}).{stopped} "
+                    + "These are the diagnostics that have arrived; projects not analysed yet may have errors that are not listed. "
+                    + "Call getDiagnostics again in a minute for the rest.",
+                (_, null, > 0) =>
+                    $"Nothing found so far for {what}, but Roslyn's analysis pass over it has not finished ({progress}).{stopped} "
+                    + "Projects not analysed yet may have errors, so this is not a clean result. " + AskAgain,
+                _ =>
+                    $"No answer yet for {what}: Roslyn's analysis pass over the solution has not reached it ({progress}).{stopped} "
+                    + "This is not a clean result — what has not been analysed has not been looked at. " + AskAgain,
+            });
+        }
+        else if (project is null && coverage.Unreported is { Count: > 0 } unreported)
+        {
+            var names = string.Join(", ", unreported.Take(3)) + (unreported.Count > 3 ? ", …" : string.Empty);
+
+            notes.Add(string.Create(
+                CultureInfo.InvariantCulture,
+                $"Roslyn's pass did not report {unreported.Count} of the solution's projects ({names}), so nothing is known about them; they usually failed to load, and getWorkspaceStatus lists the load errors."));
+        }
+
+        if (pull.Razor.Checked < pull.Razor.Total)
+        {
+            notes.Add(string.Create(
+                CultureInfo.InvariantCulture,
+                $"Checked {pull.Razor.Checked} of {pull.Razor.Total} Razor files before the time ran out; the others were not looked at."));
+        }
+
+        return notes.Count == 0 ? null : string.Join(" ", notes);
     }
 
     /// <summary>

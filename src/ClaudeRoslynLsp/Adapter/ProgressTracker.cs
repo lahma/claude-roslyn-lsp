@@ -87,7 +87,10 @@ internal sealed partial class ProgressTracker
         var token = TokenOf(parameters?.Token) ?? string.Empty;
         var value = parameters?.Value;
 
-        if (value is null)
+        // A value with no kind is not work-done progress but a streamed partial result — an attached
+        // client's workspace diagnostic report passing through a shared host (D126, C76) — and one log
+        // line per document is noise, not an account of the load.
+        if (value?.Kind is null)
         {
             return;
         }

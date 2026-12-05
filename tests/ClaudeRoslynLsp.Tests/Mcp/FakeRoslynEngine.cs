@@ -69,6 +69,18 @@ internal sealed class FakeRoslynEngine : IRoslynEngine
     /// <summary>What <c>workspace/diagnostic</c> answers.</summary>
     internal WorkspaceDiagnosticReport WorkspaceDiagnostics { get; set; } = new();
 
+    /// <summary>How much of its scope a <c>workspace/diagnostic</c> answer covers; the whole of it by default (D126).</summary>
+    internal WorkspaceDiagnosticCoverage WorkspaceCoverage { get; set; } = WorkspaceDiagnosticCoverage.Whole;
+
+    /// <inheritdoc />
+    public int ChangeCount { get; set; }
+
+    /// <summary>The project the last workspace pull asked about, or null for the solution.</summary>
+    internal string? WorkspaceDiagnosticProject { get; private set; }
+
+    /// <summary>The budget the last workspace pull was given.</summary>
+    internal TimeSpan? WorkspaceDiagnosticBudget { get; private set; }
+
     /// <summary>What <c>textDocument/hover</c> answers.</summary>
     internal string? Hover { get; set; }
 
@@ -261,13 +273,16 @@ internal sealed class FakeRoslynEngine : IRoslynEngine
     }
 
     /// <inheritdoc />
-    public Task<WorkspaceDiagnosticReport> WorkspaceDiagnosticAsync(
-        IReadOnlyList<PreviousResultId> previousResultIds,
+    public Task<WorkspaceDiagnosticAnswer> WorkspaceDiagnosticAsync(
+        string? projectPath,
+        TimeSpan budget,
         CancellationToken cancellationToken)
     {
         Calls.Add(nameof(WorkspaceDiagnosticAsync));
         WorkspaceDiagnosticCalls++;
-        return Task.FromResult(WorkspaceDiagnostics);
+        WorkspaceDiagnosticProject = projectPath;
+        WorkspaceDiagnosticBudget = budget;
+        return Task.FromResult(new WorkspaceDiagnosticAnswer(WorkspaceDiagnostics.Items, WorkspaceCoverage));
     }
 
     /// <inheritdoc />

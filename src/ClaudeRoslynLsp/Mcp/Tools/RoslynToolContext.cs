@@ -71,6 +71,9 @@ internal sealed class RoslynToolContext
     /// <summary>The preview-to-apply cache.</summary>
     internal EditCache Cache { get; }
 
+    /// <summary>What earlier calls found in each Razor file, until a change makes it stale (D126).</summary>
+    internal RazorResults RazorResults { get; } = new();
+
     /// <summary>
     /// Waits for the workspace, for as long as <c>CLAUDE_ROSLYN_LSP_READY_TIMEOUT_SECONDS</c> allows.
     /// </summary>

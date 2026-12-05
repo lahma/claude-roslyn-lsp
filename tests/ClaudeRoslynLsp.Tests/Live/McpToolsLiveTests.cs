@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
+using System.Text.Json;
 
 using ClaudeRoslynLsp.Mcp.Engine;
 using ClaudeRoslynLsp.Mcp.Models;
@@ -89,6 +90,9 @@ public class McpToolsLiveTests : IDisposable
         await NavigationPhaseAsync();
         await TypeByNamePhaseAsync();
         await ImplementationsPhaseAsync();
+        await UsagePositionPhaseAsync();
+        await SymbolSourcePhaseAsync();
+        await CallHierarchyPhaseAsync();
         await DiagnosticsPhaseAsync();
         await CodeActionPhaseAsync();
         await RenamePhaseAsync();
@@ -281,6 +285,359 @@ public class McpToolsLiveTests : IDisposable
         Assert.That(sealedClass.Implementations![0].Path, Is.EqualTo("Hello.Core/Circle.cs"));
         Assert.That(sealedClass.Note, Contains.Substring("own declaration").Using(StringComparison.Ordinal));
     }
+
+    /// <summary>
+    /// A position on a usage names the symbol used there, not the declaration around it (D123, C73).
+    /// </summary>
+    /// <remarks>
+    /// The call to <c>Compute()</c> inside <c>Caller.CallOnce()</c> is the address 1.1.0 got wrong: it
+    /// meant <c>CallOnce</c>, so a rename there renamed <c>CallOnce</c> and wrote it. Every question here
+    /// is asked at the caller's own position, so what is asserted is that Roslyn answers it about the
+    /// symbol under that position — the C73 fact the fix rests on.
+    /// </remarks>
+    private async Task UsagePositionPhaseAsync()
+    {
+        var (line, column) = Position(McpToolsLiveFixture.CrlfBomFile, "return calculator.Compute();", "Compute");
+        var callSite = $"{McpToolsLiveFixture.CrlfBomFile}:{line}:{column}";
+
+        await ProbeDefinitionAsync(McpToolsLiveFixture.CrlfBomFile, line, column);
+
+        var resolved = await TimedAsync(
+            $"resolveSymbol({callSite})",
+            () => SymbolTools.ResolveSymbolAsync(Context, callSite, cancellationToken: Cancellation));
+
+        var compute = resolved.Matches!.Single();
+        _output.WriteLine($"  {compute.Name} ({compute.Kind}) at {compute.Path}:{compute.Line}:{compute.Column}   {compute.Signature}");
+
+        Assert.That(compute.Name, Does.StartWith("Compute").Using(StringComparison.Ordinal));
+        Assert.That(compute.Kind, Is.EqualTo("method"));
+        Assert.That(compute.Path, Is.EqualTo("Hello.Core/Calculator.cs"));
+        Assert.That(compute.Line, Is.EqualTo(Line("Hello.Core/Calculator.cs", "public int Compute()")));
+        Assert.That(compute.Signature ?? string.Empty, Contains.Substring("Calculator.Compute()").Using(StringComparison.Ordinal));
+
+        // The same references as asking by name, and not CallOnce's one.
+        var byName = await SymbolTools.FindReferencesAsync(Context, "Calculator.Compute", cancellationToken: Cancellation);
+        var atCall = await TimedAsync(
+            $"findReferences({callSite})",
+            () => SymbolTools.FindReferencesAsync(Context, callSite, cancellationToken: Cancellation));
+
+        _output.WriteLine("  byFile                        " + string.Join(", ", atCall.ByFile!.Select(file => $"{file.Path} ({file.Count})")));
+
+        Assert.That(atCall.TotalCount, Is.EqualTo(byName.TotalCount));
+        Assert.That(atCall.References, Is.EqualTo(byName.References));
+
+        // A preview, which writes nothing: CallOnce is not in Calculator.cs or Program.cs, Compute is.
+        var rename = await TimedAsync(
+            $"renameSymbol({callSite}, preview: true)",
+            () => EditTools.RenameSymbolAsync(Context, callSite, "Evaluate", preview: true, cancellationToken: Cancellation));
+
+        var renamed = rename.Files!.Select(file => file.Path).ToArray();
+        _output.WriteLine("  files                         " + string.Join(", ", renamed));
+
+        Assert.That(rename.Applied, Is.False);
+        Assert.That(renamed, Does.Contain("Hello.Core/Calculator.cs"));
+        Assert.That(renamed, Does.Contain("Hello.App/Program.cs"));
+        Assert.That(
+            rename.Diff!.Split('\n').Any(diffLine => diffLine.StartsWith('-') && diffLine.Contains("CallOnce", StringComparison.Ordinal)),
+            Is.False,
+            "the preview changes a line that declares or calls CallOnce");
+
+        // Implementations at a usage: the interface member called through IShape in Program.Main.
+        var (shapeLine, shapeColumn) = Position("Hello.App/Program.cs", "Console.WriteLine(shape.Area());", "Area");
+        var area = await TimedAsync(
+            "findImplementations(at shape.Area())",
+            () => SymbolTools.FindImplementationsAsync(Context, $"Hello.App/Program.cs:{shapeLine}:{shapeColumn}", cancellationToken: Cancellation));
+
+        Assert.That(area.Symbol!.Path, Is.EqualTo("Hello.Core/IShape.cs"));
+        Assert.That(
+            area.Implementations!.Select(implementation => implementation.Path),
+            Is.EqualTo(["Hello.Core/Circle.cs", "Hello.Core/Square.cs"]));
+
+        // A local, and the var that declares it: the hover where the caller pointed says the type.
+        var (localLine, localColumn) = Position(McpToolsLiveFixture.CrlfBomFile, "return calculator.Compute();", "calculator");
+        var local = await TimedAsync(
+            "resolveSymbol(the local calculator)",
+            () => SymbolTools.ResolveSymbolAsync(Context, $"{McpToolsLiveFixture.CrlfBomFile}:{localLine}:{localColumn}", cancellationToken: Cancellation));
+
+        var variable = local.Matches!.Single();
+        _output.WriteLine($"  {variable.Name} ({variable.Kind}) at {variable.Path}:{variable.Line}:{variable.Column}   {variable.Signature}");
+
+        Assert.That(variable.Name, Is.EqualTo("calculator"));
+        Assert.That(variable.Line, Is.EqualTo(Line(McpToolsLiveFixture.CrlfBomFile, "var calculator = new Calculator();")));
+        Assert.That(variable.Signature ?? string.Empty, Contains.Substring("Calculator").Using(StringComparison.Ordinal));
+
+        var (varLine, varColumn) = Position(McpToolsLiveFixture.CrlfBomFile, "var calculator = new Calculator();", "var");
+        var type = await SymbolTools.ResolveSymbolAsync(Context, $"{McpToolsLiveFixture.CrlfBomFile}:{varLine}:{varColumn}", cancellationToken: Cancellation);
+        var named = type.Matches!.Single();
+        _output.WriteLine($"  var -> {named.Name} ({named.Kind}) at {named.Path}:{named.Line}   {named.Signature}");
+
+        Assert.That(named.Path, Is.EqualTo("Hello.Core/Calculator.cs"));
+        Assert.That(named.Kind, Is.EqualTo("class"));
+
+        // A symbol in a referenced assembly: the name off the line, and a note saying where it is.
+        var (consoleLine, consoleColumn) = Position("Hello.App/Program.cs", "Console.WriteLine(x);", "WriteLine");
+        var writeLine = await SymbolTools.ResolveSymbolAsync(Context, $"Hello.App/Program.cs:{consoleLine}:{consoleColumn}", cancellationToken: Cancellation);
+        _output.WriteLine($"  WriteLine -> {writeLine.Matches!.Single().Signature} / {writeLine.Note}");
+
+        Assert.That(writeLine.Matches!.Single().Name, Is.EqualTo("WriteLine"));
+        Assert.That(writeLine.Note, Contains.Substring("outside the workspace").Using(StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// <c>getSymbolSource</c> against the outline ranges the pinned server draws (D124, C74).
+    /// </summary>
+    private async Task SymbolSourcePhaseAsync()
+    {
+        await ProbeOutlineAsync("Hello.App/Declarations.cs");
+
+        var compute = await TimedAsync(
+            "getSymbolSource(Calculator.Compute)",
+            () => SymbolTools.GetSymbolSourceAsync(Context, "Calculator.Compute", cancellationToken: Cancellation));
+
+        Assert.That(compute.Status, Is.EqualTo(ToolStatus.Ok));
+        Assert.That(compute.Kind, Is.EqualTo("method"));
+        Assert.That(compute.Path, Is.EqualTo("Hello.Core/Calculator.cs"));
+        Assert.That(compute.StartLine, Is.EqualTo(Line("Hello.Core/Calculator.cs", "/// <summary>The answer.</summary>", skipDocComments: false)));
+        Assert.That(compute.EndLine, Is.EqualTo(compute.StartLine + 4));
+        Assert.That(
+            compute.Text,
+            Is.EqualTo("    /// <summary>The answer.</summary>\n    public int Compute()\n    {\n        return 21 * 2;\n    }"));
+
+        var field = await Source("Declarations._count");
+        Assert.That(field.Kind, Is.EqualTo("field"));
+        Assert.That(
+            field.Text,
+            Is.EqualTo("    /// <summary>A field, whose outline range is its declarator alone.</summary>\n    [NonSerialized]\n    private int _count = 1;"));
+
+        var property = await Source("Declarations.Total");
+        Assert.That(property.Kind, Is.EqualTo("property"));
+        Assert.That(property.Text, Is.EqualTo("    /// <summary>A property with an attribute.</summary>\n    [Obsolete(\"Read the field.\")]\n    public int Total => _count;"));
+
+        var method = await Source("Declarations.Sum");
+        Assert.That(method.Text, Does.StartWith("    /// <summary>A method with an attribute and a local function.</summary>\n").Using(StringComparison.Ordinal));
+        Assert.That(method.Text, Contains.Substring("    [Obsolete(\"Add them yourself.\")]\n    public int Sum(int left, int right)").Using(StringComparison.Ordinal));
+        Assert.That(method.Text, Does.EndWith("static int Add(int first, int second) => first + second;\n    }").Using(StringComparison.Ordinal));
+
+        var type = await Source("Declarations");
+        Assert.That(type.Kind, Is.EqualTo("class"));
+        Assert.That(type.Text, Does.StartWith("/// <summary>").Using(StringComparison.Ordinal));
+        Assert.That(type.Text, Contains.Substring("[Serializable]\npublic sealed class Declarations").Using(StringComparison.Ordinal));
+        Assert.That(type.Text, Does.EndWith("}").Using(StringComparison.Ordinal));
+
+        var member = await Source("Shade.Light");
+        Assert.That(member.Text, Is.EqualTo("    /// <summary>The first.</summary>\n    Light = 1,"));
+
+        var record = await Source("Point");
+        Assert.That(record.Text, Does.EndWith("public sealed record Point(int X, int Y);").Using(StringComparison.Ordinal));
+        Assert.That(record.Text, Does.StartWith("/// <summary>A record").Using(StringComparison.Ordinal));
+
+        // A local function has no workspace/symbol entry; at its call it resolves through definition.
+        var (addLine, addColumn) = Position("Hello.App/Declarations.cs", "return Add(left, right)", "Add");
+        var local = await Source($"Hello.App/Declarations.cs:{addLine}:{addColumn}");
+        Assert.That(local.Text, Contains.Substring("static int Add(int first, int second) => first + second;").Using(StringComparison.Ordinal));
+
+        // A record's positional parameter, by name, if workspace/symbol has it.
+        try
+        {
+            var x = await Source("Point.X");
+            _output.WriteLine($"  Point.X -> {x.Kind} lines {x.StartLine}-{x.EndLine}");
+        }
+        catch (ModelContextProtocol.McpException exception)
+        {
+            _output.WriteLine("  Point.X -> " + exception.Message);
+        }
+
+        async Task<SymbolSourceResult> Source(string symbol)
+        {
+            var result = await TimedAsync(
+                $"getSymbolSource({symbol})",
+                () => SymbolTools.GetSymbolSourceAsync(Context, symbol, cancellationToken: Cancellation));
+
+            _output.WriteLine($"  {result.Name} ({result.Kind}) {result.Path}:{result.StartLine}-{result.EndLine}");
+
+            foreach (var text in (result.Text ?? string.Empty).Split('\n'))
+            {
+                _output.WriteLine("    | " + text);
+            }
+
+            Assert.That(result.Status, Is.EqualTo(ToolStatus.Ok));
+            return result;
+        }
+    }
+
+    /// <summary>
+    /// <c>getCallHierarchy</c> against the fixture's three callers in three projects (D125, C75).
+    /// </summary>
+    private async Task CallHierarchyPhaseAsync()
+    {
+        await ProbeCallHierarchyAsync("Hello.Core/Calculator.cs", "public int Compute()", "Compute");
+        await ProbeCallHierarchyAsync(McpToolsLiveFixture.CrlfBomFile, "return calculator.Compute();", "Compute");
+        await ProbeCallHierarchyAsync("Hello.Core/Caller.cs", "return calculator.Compute();", "calculator");
+
+        var callers = await TimedAsync(
+            "getCallHierarchy(Calculator.Compute)",
+            () => SymbolTools.GetCallHierarchyAsync(Context, "Calculator.Compute", cancellationToken: Cancellation));
+
+        Report(callers);
+
+        // Three callers in three projects, once each although Hello.Core is multi-targeted (C24).
+        Assert.That(callers.Status, Is.EqualTo(ToolStatus.Ok));
+        Assert.That(
+            callers.Calls!.Select(call => call.Path),
+            Is.EqualTo(["Hello.App/Program.cs", "Hello.Core/Caller.cs", "Hello.Tests/ShapeTests.cs"]));
+
+        var callOnce = callers.Calls!.Single(call => call.Path == "Hello.Core/Caller.cs");
+        Assert.That(callOnce.Line, Is.EqualTo(Line("Hello.Core/Caller.cs", "public int CallOnce()")));
+        Assert.That(callOnce.Sites!.Select(site => site.LineText), Is.EqualTo(["return calculator.Compute();"]));
+
+        // The position an entry reports is one the next call can start from.
+        var next = await SymbolTools.GetCallHierarchyAsync(
+            Context, $"{callOnce.Path}:{callOnce.Line}:{callOnce.Column}", cancellationToken: Cancellation);
+
+        Report(next);
+        Assert.That(next.Symbol!.Path, Is.EqualTo("Hello.Core/Caller.cs"));
+        Assert.That(next.Calls!.Select(call => call.Path), Is.EqualTo(["Hello.Tests/ShapeTests.cs"]));
+
+        // At a usage: the call site in CallOnce asks about Compute (D123).
+        var (line, column) = Position(McpToolsLiveFixture.CrlfBomFile, "return calculator.Compute();", "Compute");
+        var atCall = await SymbolTools.GetCallHierarchyAsync(Context, $"{McpToolsLiveFixture.CrlfBomFile}:{line}:{column}", cancellationToken: Cancellation);
+        Report(atCall);
+
+        var callees = await TimedAsync(
+            "getCallHierarchy(Program.Main, callees)",
+            () => SymbolTools.GetCallHierarchyAsync(Context, "Program.Main", direction: "callees", cancellationToken: Cancellation));
+
+        Report(callees);
+
+        // In the order the body calls them: the implicit constructor (reported at its class's name),
+        // Compute, Circle's constructor, and Area through the interface. Console.WriteLine is not
+        // there: outgoingCalls reports only callees declared in source (C75).
+        Assert.That(
+            callees.Calls!.Select(call => call.Path),
+            Is.EqualTo(["Hello.Core/Calculator.cs", "Hello.Core/Calculator.cs", "Hello.Core/Circle.cs", "Hello.Core/IShape.cs"]));
+        Assert.That(callees.Calls!.Select(call => call.External), Has.All.Null);
+
+        // A call into generated code: the [GeneratedRegex] partial's implementing half (C69).
+        Report(await SymbolTools.GetCallHierarchyAsync(Context, "Patterns.IsNumber", direction: "callees", cancellationToken: Cancellation));
+        Report(await SymbolTools.GetCallHierarchyAsync(Context, "Patterns.Digits", cancellationToken: Cancellation));
+
+        // Through an interface: Program.Main calls IShape.Area, ShapeTests calls Circle.Area directly.
+        Report(await SymbolTools.GetCallHierarchyAsync(Context, "Circle.Area", cancellationToken: Cancellation));
+        Report(await SymbolTools.GetCallHierarchyAsync(Context, "IShape.Area", cancellationToken: Cancellation));
+
+        // What Roslyn has a hierarchy for: a class, a property, a field, a constructor.
+        Report(await SymbolTools.GetCallHierarchyAsync(Context, "Rectangle", cancellationToken: Cancellation));
+        Report(await SymbolTools.GetCallHierarchyAsync(Context, "Rectangle.Width", cancellationToken: Cancellation));
+        Report(await SymbolTools.GetCallHierarchyAsync(Context, "Declarations._count", cancellationToken: Cancellation));
+        Report(await SymbolTools.GetCallHierarchyAsync(
+            Context, Constructor("Hello.Core/Circle.cs", "public Circle(double radius)", "Circle"), cancellationToken: Cancellation));
+
+        Assert.That(atCall.Calls!.Select(call => call.Path), Is.EqualTo(callers.Calls!.Select(call => call.Path)));
+
+        // Whether the pin answers type hierarchy at all, which D125 decides not to expose (C75).
+        var (shapeLine, shapeColumn) = Position("Hello.Core/IShape.cs", "public interface IShape", "IShape");
+
+        try
+        {
+            var types = await RawAsync(
+                "textDocument/prepareTypeHierarchy",
+                $$$"""{"textDocument":{"uri":"{{{Uri("Hello.Core/IShape.cs")}}}"},"position":{"line":{{{shapeLine - 1}}},"character":{{{shapeColumn - 1}}}}}""");
+
+            _output.WriteLine($"  prepareTypeHierarchy(IShape) raw ({types.ValueKind}) {Shorten(types.GetRawText())}");
+        }
+        catch (ClaudeRoslynLsp.Adapter.RoslynRequestException exception)
+        {
+            _output.WriteLine($"  prepareTypeHierarchy(IShape) refused: {exception.Message}");
+        }
+
+        void Report(CallHierarchyResult result)
+        {
+            _output.WriteLine($"  {result.Direction} of {result.Symbol?.FullName} ({result.Symbol?.Kind}): {result.TotalCount}{(result.Note is null ? string.Empty : "  note: " + result.Note)}");
+
+            foreach (var call in result.Calls ?? [])
+            {
+                _output.WriteLine(
+                    $"    {call.Name} [{call.Kind}] {call.Container} {(call.External == true ? "external" : $"{call.Path}:{call.Line}:{call.Column}")} "
+                    + string.Join("; ", (call.Sites ?? []).Select(site => $"{site.Line}: {site.LineText}")));
+            }
+        }
+    }
+
+    /// <summary>A constructor's address by position, since its name means its type (D63).</summary>
+    private static string Constructor(string relativePath, string lineText, string token)
+    {
+        var (line, column) = Position(relativePath, lineText, token);
+        return $"{relativePath}:{line}:{column}";
+    }
+
+    /// <summary>Prints what <c>textDocument/definition</c> answers at a position, raw (C73).</summary>
+    private async Task ProbeDefinitionAsync(string relativePath, int line, int column)
+    {
+        var raw = await RawAsync(
+            "textDocument/definition",
+            $$$"""{"textDocument":{"uri":"{{{Uri(relativePath)}}}"},"position":{"line":{{{line - 1}}},"character":{{{column - 1}}}}}""");
+
+        _output.WriteLine($"  definition raw ({raw.ValueKind}) {Shorten(raw.GetRawText())}");
+    }
+
+    /// <summary>Prints the outline Roslyn draws for a file, with every range (C74).</summary>
+    private async Task ProbeOutlineAsync(string relativePath)
+    {
+        var lines = File.ReadAllLines(_fixture.Path_(relativePath));
+        var symbols = await Context.Engine.DocumentSymbolAsync(Uri(relativePath), Cancellation);
+
+        Print(symbols, 1);
+
+        void Print(IReadOnlyList<DocumentSymbolNode> nodes, int depth)
+        {
+            foreach (var node in nodes)
+            {
+                var first = lines[node.Range.Start.Line];
+                _output.WriteLine(
+                    $"  {new string(' ', depth * 2)}{node.Name} kind={node.Kind} detail={node.Detail} "
+                    + $"range={node.Range.Start.Line + 1}:{node.Range.Start.Character + 1}-{node.Range.End.Line + 1}:{node.Range.End.Character + 1} "
+                    + $"selection={node.SelectionRange.Start.Line + 1}:{node.SelectionRange.Start.Character + 1} "
+                    + $"starts \"{first[Math.Min(node.Range.Start.Character, first.Length)..].Trim()}\"");
+
+                Print(node.Children ?? [], depth + 1);
+            }
+        }
+    }
+
+    /// <summary>Prints what the call-hierarchy requests answer, raw, before any de-duplication (C75).</summary>
+    private async Task ProbeCallHierarchyAsync(string relativePath, string lineText, string token)
+    {
+        var (line, column) = Position(relativePath, lineText, token);
+
+        var raw = await RawAsync(
+            "textDocument/prepareCallHierarchy",
+            $$$"""{"textDocument":{"uri":"{{{Uri(relativePath)}}}"},"position":{"line":{{{line - 1}}},"character":{{{column - 1}}}}}""");
+
+        _output.WriteLine($"  prepareCallHierarchy at {relativePath}:{line}:{column} raw ({raw.ValueKind}) {Shorten(raw.GetRawText())}");
+
+        var items = await Context.Engine.PrepareCallHierarchyAsync(
+            Uri(relativePath), new LspPosition { Line = line - 1, Character = column - 1 }, Cancellation);
+
+        _output.WriteLine($"  prepareCallHierarchy: {items.Count} item(s)");
+
+        foreach (var item in items)
+        {
+            _output.WriteLine($"    name={item.Name} kind={item.Kind} detail={item.Detail} data={Shorten(item.Data?.GetRawText() ?? "null")}");
+        }
+
+        if (items.Count > 0)
+        {
+            var incoming = await Context.Engine.IncomingCallsAsync(items[0], Cancellation);
+            _output.WriteLine($"  incomingCalls(first item): {incoming.Count} call(s): "
+                              + string.Join(", ", incoming.Select(call => $"{call.From.Name}x{call.FromRanges.Length}")));
+        }
+    }
+
+    /// <summary>One request straight to the engine's Roslyn, answered raw.</summary>
+    private static Task<JsonElement> RawAsync(string method, string parameters) =>
+        ((ClaudeRoslynLsp.Adapter.IAdapterChannel)_fixture.Engine).AskAsync(method, Encoding.UTF8.GetBytes(parameters), Cancellation);
+
+    private static string Shorten(string text) => text.Length > 400 ? text[..400] + "…" : text;
 
     /// <summary>Both halves of <c>getDiagnostics</c>: the workspace pull and the file pull (D67).</summary>
     private async Task DiagnosticsPhaseAsync()
@@ -652,7 +1009,8 @@ public class McpToolsLiveTests : IDisposable
     /// A doc-comment edit in the fixture would otherwise move every position in this file, and the
     /// failure would look like a Roslyn regression rather than a fixture change.
     /// </remarks>
-    private static int Line(string relativePath, string text) => Position(relativePath, text, text).Line;
+    private static int Line(string relativePath, string text, bool skipDocComments = true) =>
+        Position(relativePath, text, text, skipDocComments).Line;
 
     /// <summary>
     /// The 1-based line and column of a token on the line that holds some text.
@@ -666,13 +1024,14 @@ public class McpToolsLiveTests : IDisposable
     /// <param name="relativePath">The file.</param>
     /// <param name="lineText">Text that identifies the line.</param>
     /// <param name="token">The token on it whose column is wanted.</param>
-    private static (int Line, int Column) Position(string relativePath, string lineText, string token)
+    /// <param name="skipDocComments">False to find a doc-comment line itself.</param>
+    private static (int Line, int Column) Position(string relativePath, string lineText, string token, bool skipDocComments = true)
     {
         var lines = File.ReadAllLines(_fixture.Path_(relativePath));
 
         for (var index = 0; index < lines.Length; index++)
         {
-            if (lines[index].TrimStart().StartsWith("///", StringComparison.Ordinal))
+            if (skipDocComments && lines[index].TrimStart().StartsWith("///", StringComparison.Ordinal))
             {
                 continue;
             }

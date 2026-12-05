@@ -132,7 +132,11 @@ wrong one, because a developer box has several that belong to somebody else.
 `McpToolsLiveTests` covers the **MCP half** the same way, through `OwnedRoslynEngine` and its own
 copy of the fixture (D81): `getWorkspaceStatus` reaching `ok` with 3/3 projects and the multi-target
 frameworks it expects, `resolveSymbol` and a three-project `findReferences`, `findImplementations`
-answering `IShape` with exactly `Circle` and `Square` once each (C70), both halves of
+answering `IShape` with exactly `Circle` and `Square` once each (C70), the call to `Compute()` inside
+`CallOnce()` naming `Compute` for `resolveSymbol`, `findReferences`, `findImplementations` and a
+`renameSymbol` preview (D123, C73), `getSymbolSource` on each declaration shape in
+`Declarations.cs` (C74), `getCallHierarchy` with `Compute`'s three callers once each and
+`Program.Main`'s callees in body order (C75), both halves of
 `getDiagnostics` (a `fullSolution` workspace pull for the closed `Program.cs`, and a file pull that
 opens and closes it — C13, C14), a `getCodeActions` list carrying the folded fix-all scopes, a
 `renameSymbol` previewed and then applied across four files with a CRLF+BOM file coming back
@@ -175,7 +179,9 @@ after the fix, `Triangle.cs` found 1.4 s after being written, definition answere
 load 4.0-4.4 s, `getWorkspaceStatus` 10 ms, `resolveSymbol` 1.1 s cold, `findReferences` 0.6 s,
 a solution-wide diagnostic pull 2.1 s, `renameSymbol` 0.2 s to preview and 20 ms to apply,
 `applyCodeAction` 0.17 s, `formatCode` 29 ms, Roslyn peak working set 373 MB, whole run 28 s — of
-which 20 s is two deliberately-held workspace pulls proving C58 comes back at all.
+which 20 s is two deliberately-held workspace pulls proving C58 comes back at all. On 2026-12-05 a
+position on a usage resolved in 22 ms, `getSymbolSource` answered in 12-50 ms and
+`getCallHierarchy` in 26-32 ms.
 
 The shared session, on the same fixture: the host loads in 4.2 s and the second half is **ready in
 0.0-0.1 s**, because attaching costs a pipe connect and a handshake the host answers out of its own.

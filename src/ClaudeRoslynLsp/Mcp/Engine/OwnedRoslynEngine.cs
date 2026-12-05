@@ -490,6 +490,117 @@ internal sealed partial class OwnedRoslynEngine
     }
 
     /// <inheritdoc />
+    public async Task<IReadOnlyList<LspLocation>> DefinitionAsync(
+        string uri,
+        LspPosition position,
+        CancellationToken cancellationToken)
+    {
+        var result = await AskAsync(
+            "textDocument/definition",
+            Position(uri, position),
+            RoslynEngineJsonContext.Default.TextDocumentPositionRequest,
+            cancellationToken).ConfigureAwait(false);
+
+        return ReadLocations(result);
+    }
+
+    /// <summary>
+    /// Reads a navigation answer in any shape LSP 3.17 allows for it: <c>null</c>, one
+    /// <c>Location</c>, <c>Location[]</c>, or <c>LocationLink[]</c>, a link read as its target's name.
+    /// </summary>
+    /// <param name="result">The <c>result</c> member.</param>
+    internal static IReadOnlyList<LspLocation> ReadLocations(JsonElement result)
+    {
+        if (result.ValueKind == JsonValueKind.Object)
+        {
+            return ReadLocation(result) is { } one ? [one] : [];
+        }
+
+        if (result.ValueKind != JsonValueKind.Array)
+        {
+            return [];
+        }
+
+        var locations = new List<LspLocation>(result.GetArrayLength());
+
+        foreach (var element in result.EnumerateArray())
+        {
+            if (ReadLocation(element) is { } location)
+            {
+                locations.Add(location);
+            }
+        }
+
+        return locations;
+    }
+
+    /// <summary>One <c>Location</c> or <c>LocationLink</c>, or null for anything else.</summary>
+    /// <param name="element">The element.</param>
+    private static LspLocation? ReadLocation(JsonElement element)
+    {
+        if (element.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        if (!element.TryGetProperty("targetUri", out _))
+        {
+            return Read(element, RoslynEngineJsonContext.Default.LspLocation);
+        }
+
+        return Read(element, RoslynEngineJsonContext.Default.LspLocationLink) is { } link
+            ? new LspLocation { Uri = link.TargetUri, Range = link.TargetSelectionRange ?? link.TargetRange }
+            : null;
+    }
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<CallHierarchyItem>> PrepareCallHierarchyAsync(
+        string uri,
+        LspPosition position,
+        CancellationToken cancellationToken)
+    {
+        var result = await AskAsync(
+            "textDocument/prepareCallHierarchy",
+            Position(uri, position),
+            RoslynEngineJsonContext.Default.TextDocumentPositionRequest,
+            cancellationToken).ConfigureAwait(false);
+
+        return Read(result, RoslynEngineJsonContext.Default.CallHierarchyItemArray) ?? [];
+    }
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<CallHierarchyIncomingCall>> IncomingCallsAsync(
+        CallHierarchyItem item,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+
+        var result = await AskAsync(
+            "callHierarchy/incomingCalls",
+            new CallHierarchyCallsRequest { Item = item },
+            RoslynEngineJsonContext.Default.CallHierarchyCallsRequest,
+            cancellationToken).ConfigureAwait(false);
+
+        return Read(result, RoslynEngineJsonContext.Default.CallHierarchyIncomingCallArray) ?? [];
+    }
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<CallHierarchyOutgoingCall>> OutgoingCallsAsync(
+        CallHierarchyItem item,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+
+        var result = await AskAsync(
+            "callHierarchy/outgoingCalls",
+            new CallHierarchyCallsRequest { Item = item },
+            RoslynEngineJsonContext.Default.CallHierarchyCallsRequest,
+            cancellationToken).ConfigureAwait(false);
+
+        return Read(result, RoslynEngineJsonContext.Default.CallHierarchyOutgoingCallArray) ?? [];
+    }
+
+    /// <inheritdoc />
     public async Task<LspRange?> PrepareRenameAsync(
         string uri,
         LspPosition position,

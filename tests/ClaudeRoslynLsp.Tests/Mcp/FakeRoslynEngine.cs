@@ -121,6 +121,33 @@ internal sealed class FakeRoslynEngine : IRoslynEngine
     /// <summary>How many times the workspace pull ran, so a test can prove a cache hit skipped it.</summary>
     internal int WorkspaceDiagnosticCalls { get; private set; }
 
+    /// <summary>
+    /// What <c>textDocument/definition</c> answers at a place; null, like an answer of null, means
+    /// nothing is there — whitespace, a keyword, a modifier (D123).
+    /// </summary>
+    internal Func<string, LspPosition, IReadOnlyList<LspLocation>?>? Definition { get; set; }
+
+    /// <summary>Where the last <c>textDocument/hover</c> asked.</summary>
+    internal LspLocation? HoverAt { get; private set; }
+
+    /// <summary>Where the last <c>textDocument/prepareRename</c> asked.</summary>
+    internal LspLocation? PrepareRenameAt { get; private set; }
+
+    /// <summary>What <c>textDocument/prepareCallHierarchy</c> answers (D125).</summary>
+    internal List<CallHierarchyItem> CallHierarchyItems { get; } = [];
+
+    /// <summary>Where the last <c>textDocument/prepareCallHierarchy</c> asked.</summary>
+    internal LspLocation? CallHierarchyAt { get; private set; }
+
+    /// <summary>What <c>callHierarchy/incomingCalls</c> answers, by the item's name.</summary>
+    internal Dictionary<string, List<CallHierarchyIncomingCall>> IncomingCalls { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>What <c>callHierarchy/outgoingCalls</c> answers, by the item's name.</summary>
+    internal Dictionary<string, List<CallHierarchyOutgoingCall>> OutgoingCalls { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>Every item a <c>callHierarchy/*</c> request was made with, as it was sent.</summary>
+    internal List<CallHierarchyItem> CallHierarchyRequests { get; } = [];
+
     /// <inheritdoc />
     public Task<WorkspaceState> EnsureReadyAsync(TimeSpan timeout, CancellationToken cancellationToken)
     {
@@ -162,6 +189,7 @@ internal sealed class FakeRoslynEngine : IRoslynEngine
     public Task<LspRange?> PrepareRenameAsync(string uri, LspPosition position, CancellationToken cancellationToken)
     {
         Calls.Add(nameof(PrepareRenameAsync));
+        PrepareRenameAt = new LspLocation { Uri = uri, Range = LspRange.At(position) };
         return Task.FromResult(PrepareRename);
     }
 
@@ -316,9 +344,55 @@ internal sealed class FakeRoslynEngine : IRoslynEngine
     public Task<string?> HoverAsync(string uri, LspPosition position, CancellationToken cancellationToken)
     {
         Calls.Add(nameof(HoverAsync));
+        HoverAt = new LspLocation { Uri = uri, Range = LspRange.At(position) };
 
         return HoverFailure?.Invoke(uri, position) is { } failure
             ? Task.FromException<string?>(failure)
             : Task.FromResult(Hover);
+    }
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<LspLocation>> DefinitionAsync(
+        string uri,
+        LspPosition position,
+        CancellationToken cancellationToken)
+    {
+        Calls.Add(nameof(DefinitionAsync));
+        return Task.FromResult(Definition?.Invoke(uri, position) ?? []);
+    }
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<CallHierarchyItem>> PrepareCallHierarchyAsync(
+        string uri,
+        LspPosition position,
+        CancellationToken cancellationToken)
+    {
+        Calls.Add(nameof(PrepareCallHierarchyAsync));
+        CallHierarchyAt = new LspLocation { Uri = uri, Range = LspRange.At(position) };
+        return Task.FromResult<IReadOnlyList<CallHierarchyItem>>(CallHierarchyItems);
+    }
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<CallHierarchyIncomingCall>> IncomingCallsAsync(
+        CallHierarchyItem item,
+        CancellationToken cancellationToken)
+    {
+        Calls.Add(nameof(IncomingCallsAsync));
+        CallHierarchyRequests.Add(item);
+
+        return Task.FromResult<IReadOnlyList<CallHierarchyIncomingCall>>(
+            IncomingCalls.TryGetValue(item.Name, out var calls) ? calls : []);
+    }
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<CallHierarchyOutgoingCall>> OutgoingCallsAsync(
+        CallHierarchyItem item,
+        CancellationToken cancellationToken)
+    {
+        Calls.Add(nameof(OutgoingCallsAsync));
+        CallHierarchyRequests.Add(item);
+
+        return Task.FromResult<IReadOnlyList<CallHierarchyOutgoingCall>>(
+            OutgoingCalls.TryGetValue(item.Name, out var calls) ? calls : []);
     }
 }

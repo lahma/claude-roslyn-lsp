@@ -83,6 +83,54 @@ internal interface IRoslynEngine
         CancellationToken cancellationToken);
 
     /// <summary>
+    /// <c>textDocument/definition</c>: where the symbol used at a position is declared (D123).
+    /// </summary>
+    /// <remarks>
+    /// How a <c>path:line:col</c> address on a <em>usage</em> learns which symbol it names, instead of
+    /// being snapped to the declaration that encloses it. Empty on whitespace, a keyword or a modifier
+    /// — which is when the address does mean the enclosing declaration. A location outside the
+    /// workspace is a decompiled metadata file (C25) or a generated document (C69). Every shape LSP
+    /// 3.17 allows is read — <c>Location</c>, <c>Location[]</c>, <c>LocationLink[]</c> — although D14
+    /// asks for the second.
+    /// </remarks>
+    /// <param name="uri">The document the position is in.</param>
+    /// <param name="position">The position, exactly as the caller gave it.</param>
+    /// <param name="cancellationToken">The client's cancellation.</param>
+    Task<IReadOnlyList<LspLocation>> DefinitionAsync(
+        string uri,
+        LspPosition position,
+        CancellationToken cancellationToken);
+
+    /// <summary>
+    /// <c>textDocument/prepareCallHierarchy</c>: the call-hierarchy items at a position (D125).
+    /// </summary>
+    /// <remarks>
+    /// One item per target framework of a multi-targeted project (C24), each with a <c>data</c>
+    /// payload the next two requests have to hand back verbatim.
+    /// </remarks>
+    /// <param name="uri">The document.</param>
+    /// <param name="position">Where in it.</param>
+    /// <param name="cancellationToken">The client's cancellation.</param>
+    Task<IReadOnlyList<CallHierarchyItem>> PrepareCallHierarchyAsync(
+        string uri,
+        LspPosition position,
+        CancellationToken cancellationToken);
+
+    /// <summary><c>callHierarchy/incomingCalls</c>: who calls an item, with the calls in each caller's file.</summary>
+    /// <param name="item">An item <see cref="PrepareCallHierarchyAsync"/> answered, unchanged.</param>
+    /// <param name="cancellationToken">The client's cancellation.</param>
+    Task<IReadOnlyList<CallHierarchyIncomingCall>> IncomingCallsAsync(
+        CallHierarchyItem item,
+        CancellationToken cancellationToken);
+
+    /// <summary><c>callHierarchy/outgoingCalls</c>: what an item calls, with the calls in the item's own file.</summary>
+    /// <param name="item">An item <see cref="PrepareCallHierarchyAsync"/> answered, unchanged.</param>
+    /// <param name="cancellationToken">The client's cancellation.</param>
+    Task<IReadOnlyList<CallHierarchyOutgoingCall>> OutgoingCallsAsync(
+        CallHierarchyItem item,
+        CancellationToken cancellationToken);
+
+    /// <summary>
     /// <c>textDocument/prepareRename</c>: the range Roslyn is willing to rename, or
     /// <see langword="null"/> when the position is not a renamable symbol (C23).
     /// </summary>

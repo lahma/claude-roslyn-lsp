@@ -37,7 +37,7 @@ tree is three packages, all from Microsoft or the official MCP organisation; the
 
 ```
 claude-roslyn-lsp lsp        The LSP server. What an editor or an agent's LSP client launches.
-claude-roslyn-lsp mcp        The MCP server: eleven tools, over stdio.
+claude-roslyn-lsp mcp        The MCP server: thirteen tools, over stdio.
 claude-roslyn-lsp doctor     Report everything, then start Roslyn and complete one handshake.
 claude-roslyn-lsp install    The same, with the download allowed.
 ```
@@ -481,7 +481,7 @@ your repository. Read-only work is what it is good for.
 
 ## MCP tools
 
-Eleven tools. Seven answer questions, four change files. They exist because an LSP client's tool surface
+Thirteen tools. Nine answer questions, four change files. They exist because an LSP client's tool surface
 is read-only and position-addressed: it needs a file, a line and a character for every call, which a
 model does not have until it has searched for one — and searching for one is the grep habit this
 project exists to replace.
@@ -493,6 +493,8 @@ project exists to replace.
 | `getTypeMembers` | Lists a type's members and their signatures without reading the file — including for a type that comes from a NuGet package rather than the checkout. | read-only, idempotent |
 | `findReferences` | Every semantic reference across the solution, the source line beside each one, a per-file summary, de-duplicated across target frameworks, paged. | read-only, idempotent |
 | `findImplementations` | What implements, overrides or derives from an interface, a class or a member, each with its declaration line: the list to work through before changing an interface or a virtual member. De-duplicated across target frameworks, paged. | read-only, idempotent |
+| `getSymbolSource` | The source of one declaration — a method, a property, a type, an enum member — with its doc comment and attributes, instead of the whole file it is in. A long one is cut at whole lines, with the offset to read on from. | read-only, idempotent |
+| `getCallHierarchy` | Who calls a method, a constructor, a property or a field, or what it calls, one level at a time: one entry per member with the lines of its calls and a position to pass back for the next level. De-duplicated across target frameworks, paged. | read-only, idempotent |
 | `getDiagnostics` | Compiler errors and warnings — and, on request, IDE and CA analyzer diagnostics — for a file, a project or the whole solution. About a second for a file; the first solution-wide pass compiles every project and costs a minute or more. | read-only, idempotent |
 | `getCodeActions` | The quick fixes and refactorings Roslyn offers at a position: the lightbulb list, each with a short stable id, the diagnostic ids it addresses, and the scopes its fix-all accepts. | read-only, idempotent |
 | `applyCodeAction` | Applies one of them, optionally across the document, the project or the whole solution. | **destructive**, not idempotent |
@@ -508,13 +510,14 @@ operations this product most wants a model to reach for is how a user learns to 
 prompts that matter. The full annotation table, and the reasoning for each judgement call, is in
 [`src/ClaudeRoslynLsp/Mcp/AGENTS.md`](src/ClaudeRoslynLsp/Mcp/AGENTS.md).
 
-Four conventions run through all eleven:
+Four conventions run through all thirteen:
 
 - **Lines and columns are 1-based**, in and out, and paths are workspace-relative with forward
   slashes. LSP counts from zero; every editor, compiler error and stack trace in the C# world counts
   from one. The conversion happens here.
 - **Anything taking a `symbol` accepts a name or a position** — `IScheduler.Start`, matched as a
-  dot-segment suffix, or `src/Core/Calculator.cs:7:15`. The name form is the one that matters: it
+  dot-segment suffix, or `src/Core/Calculator.cs:7:15`, which names the symbol at that position: on a
+  call, the method called. The name form is the one that matters: it
   survives an edit that moved the declaration, and a model that can write it never greps for a line
   number first.
 - **The four mutating tools take `preview: true`**, which writes nothing and returns a diff. Calling

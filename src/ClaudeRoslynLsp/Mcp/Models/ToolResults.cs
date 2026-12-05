@@ -194,6 +194,75 @@ internal sealed record ImplementationsResult(
     IReadOnlyList<ReferenceMatch>? Implementations = null,
     string? Note = null);
 
+/// <summary>What <c>getSymbolSource</c> reports (D124).</summary>
+/// <param name="Status">ok, loading or failed.</param>
+/// <param name="Name">The symbol the argument resolved to.</param>
+/// <param name="Kind">Its kind: class, method, property, ....</param>
+/// <param name="Path">The workspace-relative file it is declared in.</param>
+/// <param name="StartLine">The 1-based line the whole declaration starts on, its doc comment included.</param>
+/// <param name="EndLine">The 1-based line it ends on.</param>
+/// <param name="Offset">How many of its lines were skipped before <c>text</c>, as asked.</param>
+/// <param name="Text">The declaration's lines, verbatim, joined with <c>\n</c>.</param>
+/// <param name="HasMore">Whether the text was cut before the declaration's last line.</param>
+/// <param name="Note">How to read on after a cut, or what the answer means.</param>
+internal sealed record SymbolSourceResult(
+    string Status,
+    string? Name = null,
+    string? Kind = null,
+    string? Path = null,
+    int StartLine = 0,
+    int EndLine = 0,
+    int Offset = 0,
+    string? Text = null,
+    bool HasMore = false,
+    string? Note = null);
+
+/// <summary>One line a call is made on (D125).</summary>
+/// <param name="Line">The 1-based line.</param>
+/// <param name="LineText">The source line, trimmed and cut at 500 characters, as a reference's is.</param>
+internal sealed record CallSite(int Line, string? LineText = null);
+
+/// <summary>A member that calls the symbol, or that the symbol calls, with where (D125).</summary>
+/// <param name="Name">Roslyn's name for it: <c>Caller.CallOnce()</c>.</param>
+/// <param name="Kind">Its kind.</param>
+/// <param name="Container">The type it is declared in, namespace-qualified, when Roslyn says.</param>
+/// <param name="Path">The workspace-relative file it is declared in; absent for an external callee.</param>
+/// <param name="Line">The 1-based line of its name, so it can be passed back as a symbol.</param>
+/// <param name="Column">The 1-based column of its name.</param>
+/// <param name="External">Set for a callee declared outside the workspace: a referenced assembly or generated code.</param>
+/// <param name="Sites">
+/// The lines the calls are on: in the caller's own file for a caller, in the symbol's file for a
+/// callee (LSP 3.17's <c>fromRanges</c>).
+/// </param>
+internal sealed record CallHierarchyEntry(
+    string Name,
+    string Kind,
+    string? Container = null,
+    string? Path = null,
+    int? Line = null,
+    int? Column = null,
+    bool? External = null,
+    IReadOnlyList<CallSite>? Sites = null);
+
+/// <summary>What <c>getCallHierarchy</c> reports (D125).</summary>
+/// <param name="Status">ok, loading or failed.</param>
+/// <param name="Symbol">The symbol the argument resolved to.</param>
+/// <param name="Direction">callers or callees.</param>
+/// <param name="TotalCount">How many callers or callees there are in total.</param>
+/// <param name="Offset">Where this page starts.</param>
+/// <param name="HasMore">Whether there is another page.</param>
+/// <param name="Calls">This page: one entry per calling or called member.</param>
+/// <param name="Note">What to do next, or what an empty answer means.</param>
+internal sealed record CallHierarchyResult(
+    string Status,
+    SymbolMatch? Symbol = null,
+    string? Direction = null,
+    int TotalCount = 0,
+    int Offset = 0,
+    bool HasMore = false,
+    IReadOnlyList<CallHierarchyEntry>? Calls = null,
+    string? Note = null);
+
 /// <summary>One diagnostic.</summary>
 /// <param name="Id">The diagnostic id: CS0029, IDE0005, CA1822.</param>
 /// <param name="Severity">error, warning, information or hint.</param>
@@ -386,6 +455,17 @@ internal static class NotReadyResults
     /// <param name="state">The workspace state.</param>
     internal static ImplementationsResult Implementations(WorkspaceState state) =>
         new(ToolStatus.For(state), Note: ToolStatus.NoteFor(state));
+
+    /// <inheritdoc cref="Workspace" />
+    /// <param name="state">The workspace state.</param>
+    internal static SymbolSourceResult SymbolSource(WorkspaceState state) =>
+        new(ToolStatus.For(state), Note: ToolStatus.NoteFor(state));
+
+    /// <inheritdoc cref="Workspace" />
+    /// <param name="state">The workspace state.</param>
+    /// <param name="direction">The requested direction.</param>
+    internal static CallHierarchyResult CallHierarchy(WorkspaceState state, string direction) =>
+        new(ToolStatus.For(state), Direction: direction, Note: ToolStatus.NoteFor(state));
 
     /// <inheritdoc cref="Workspace" />
     /// <param name="state">The workspace state.</param>

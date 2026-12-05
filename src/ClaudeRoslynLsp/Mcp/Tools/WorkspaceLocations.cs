@@ -162,16 +162,25 @@ internal sealed class WorkspaceLocations
             location = location with { EndColumn = location.Column + NameLength(line, location.Column - 1) };
         }
 
+        return location with { LineText = Quote(line) };
+    }
+
+    /// <summary>
+    /// A source line as a result quotes it: trimmed, cut at <see cref="MaximumLineText"/> characters,
+    /// or null when it is blank — the same for a reference, an implementation and a call site (D125).
+    /// </summary>
+    /// <param name="line">The whole source line, untrimmed.</param>
+    internal static string? Quote(string line)
+    {
+        ArgumentNullException.ThrowIfNull(line);
+
         var trimmed = line.Trim();
 
-        return location with
-        {
-            LineText = trimmed.Length == 0
-                ? null
-                : trimmed.Length > MaximumLineText
-                    ? string.Concat(trimmed.AsSpan(0, MaximumLineText), "…")
-                    : trimmed,
-        };
+        return trimmed.Length == 0
+            ? null
+            : trimmed.Length > MaximumLineText
+                ? string.Concat(trimmed.AsSpan(0, MaximumLineText), "…")
+                : trimmed;
     }
 
     /// <summary>
@@ -204,7 +213,7 @@ internal sealed class WorkspaceLocations
     /// failure.
     /// </remarks>
     /// <param name="path">The absolute path.</param>
-    private static string? ReadText(string path)
+    internal static string? ReadText(string path)
     {
         try
         {

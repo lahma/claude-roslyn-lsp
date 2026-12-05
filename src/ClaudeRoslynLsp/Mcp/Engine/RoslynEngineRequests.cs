@@ -221,6 +221,14 @@ internal sealed record DidChangeWatchedFilesRequest
     public FileEventShape[] Changes { get; init; } = [];
 }
 
+/// <summary><c>callHierarchy/incomingCalls</c> and <c>callHierarchy/outgoingCalls</c>.</summary>
+internal sealed record CallHierarchyCallsRequest
+{
+    /// <summary>The item <c>prepareCallHierarchy</c> answered, its <c>data</c> as it came (C24).</summary>
+    [JsonPropertyName("item")]
+    public CallHierarchyItem Item { get; init; } = new();
+}
+
 /// <summary>The markdown block a <c>textDocument/hover</c> answers with.</summary>
 internal sealed record HoverContents
 {

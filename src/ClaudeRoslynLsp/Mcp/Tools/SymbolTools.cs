@@ -9,8 +9,9 @@ using ModelContextProtocol.Server;
 namespace ClaudeRoslynLsp.Mcp.Tools;
 
 /// <summary>
-/// The four read-only tools that answer questions about symbols: where one is, what a type
-/// contains, who uses it, and what implements it.
+/// The six read-only tools that answer questions about symbols: where one is, what a type
+/// contains, who uses it, what implements it, what its source says, and who calls it or what it
+/// calls.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -31,6 +32,12 @@ namespace ClaudeRoslynLsp.Mcp.Tools;
 /// interface or a virtual member safely starts with the list of what implements it (D119). The two
 /// <c>find</c> tools share <see cref="WorkspaceLocations"/>, so a reference and an implementation are
 /// filtered, de-duplicated, sorted and quoted the same way.
+/// </para>
+/// <para>
+/// <c>getSymbolSource</c> and <c>getCallHierarchy</c> are here for the same clients: reading one
+/// member instead of a whole file (D124), and walking callers or callees one level at a time (D125),
+/// are what those clients otherwise do with a file read and a grep. Their work is in
+/// <see cref="DeclarationSource"/> and <see cref="CallHierarchyQuery"/>.
 /// </para>
 /// </remarks>
 [McpServerToolType]
@@ -87,7 +94,7 @@ internal sealed class SymbolTools
         RoslynToolContext context,
         [Description(ParameterDescriptions.Symbol)]
         string symbol,
-        [Description("Only return symbols of this kind: class, interface, struct, enum, method, property, field, event, constructor, namespace.")]
+        [Description(ParameterDescriptions.SymbolKind)]
         string? kind = null,
         [Description("How many matches to report. Default 20.")]
         int? maxResults = null,
@@ -144,6 +151,13 @@ internal sealed class SymbolTools
                 matches.Add(candidate.Match with { Signature = signature });
             }
 
+            // D123: a position on a usage of something declared outside the workspace has no declaration
+            // here to point at, so the match is the caller's own position, and the note says why.
+            var elsewhere = found is [{ Elsewhere: { } where } outside]
+                ? $"{outside.Match.Name} is declared {where}, so the match is the position you gave, and its signature is "
+                  + "Roslyn's hover there."
+                : null;
+
             var result = new SymbolResolveResult(
                 ToolStatus.Ok,
                 address.Text,
@@ -153,9 +167,7 @@ internal sealed class SymbolTools
                 found.Count == 0
                     ? "Nothing matched. Try the simple name on its own, check the spelling, or call getWorkspaceStatus "
                         + "— a project that failed to load contributes no symbols."
-                    : refused > 0
-                        ? RefusedHoverNote(refused, matches.Count)
-                        : null);
+                    : Sentences(elsewhere, refused > 0 ? RefusedHoverNote(refused, matches.Count) : null));
 
             // D116: a match with its container and hover signature is about 300 characters, and
             // maxResults allows 500 of them.
@@ -214,11 +226,20 @@ internal sealed class SymbolTools
                 .FindOneTypeAsync(context, "getTypeMembers", address, cancellationToken)
                 .ConfigureAwait(false);
 
+            // The declaration, not the usage: on a usage of a type the two are different files (D123).
+            if (resolved.DeclarationUri is not { } declarationUri || resolved.DeclarationPosition is not { } declaration)
+            {
+                throw ToolErrors.NotFound(
+                    "getTypeMembers",
+                    $"type declaration for '{address.Text}': {resolved.Match.Name} is declared {resolved.Elsewhere}, and only "
+                    + "a type declared in the workspace has members to list here");
+            }
+
             var symbols = await context.Engine
-                .DocumentSymbolAsync(resolved.Uri, cancellationToken)
+                .DocumentSymbolAsync(declarationUri, cancellationToken)
                 .ConfigureAwait(false);
 
-            var node = ToolLookup.InnermostAt(symbols, resolved.Position)
+            var node = ToolLookup.InnermostAt(symbols, declaration)
                 ?? throw ToolErrors.NotFound(
                     "getTypeMembers",
                     $"type declaration at {resolved.Match.Path}:{resolved.Match.Line}:{resolved.Match.Column}");
@@ -423,6 +444,121 @@ internal sealed class SymbolTools
             });
         }).ConfigureAwait(false);
     }
+
+    /// <summary>Returns the source text of one declaration (D124).</summary>
+    /// <param name="context">The injected tool context.</param>
+    /// <param name="symbol">The symbol whose declaration to read.</param>
+    /// <param name="kind">An optional kind filter.</param>
+    /// <param name="offset">How many of the declaration's lines to skip.</param>
+    /// <param name="cancellationToken">The client's cancellation.</param>
+    [McpServerTool(
+        Name = "getSymbolSource",
+        Title = "Get symbol source",
+        ReadOnly = true,
+        Idempotent = true,
+        OpenWorld = false,
+        UseStructuredContent = true)]
+    [Description(
+        "Returns the source of one C# declaration — a method, property, field, type or enum member — with its doc "
+        + "comment and attributes, and the lines it spans. Use it to read one member instead of reading the whole "
+        + "file. A long declaration is cut at whole lines; offset reads on.")]
+    public static async Task<SymbolSourceResult> GetSymbolSourceAsync(
+        RoslynToolContext context,
+        [Description(ParameterDescriptions.Symbol)]
+        string symbol,
+        [Description(ParameterDescriptions.SymbolKind)]
+        string? kind = null,
+        [Description("How many lines of the declaration to skip, to read on after a cut. Default 0.")]
+        int? offset = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+
+        return await ToolErrors.ExecuteAsync("getSymbolSource", async () =>
+        {
+            var address = SymbolAddress.Parse(symbol);
+            var state = await context.EnsureReadyAsync(cancellationToken).ConfigureAwait(false);
+
+            if (!state.IsReady)
+            {
+                return NotReadyResults.SymbolSource(state);
+            }
+
+            var resolved = await ToolLookup
+                .FindOneAsync(context, "getSymbolSource", address, kind, cancellationToken)
+                .ConfigureAwait(false);
+
+            return await DeclarationSource
+                .ReadAsync(context, resolved, offset ?? 0, cancellationToken)
+                .ConfigureAwait(false);
+        }).ConfigureAwait(false);
+    }
+
+    /// <summary>Lists who calls a member, or what it calls, one level deep (D125).</summary>
+    /// <param name="context">The injected tool context.</param>
+    /// <param name="symbol">The member to start from.</param>
+    /// <param name="direction">callers or callees.</param>
+    /// <param name="maxResults">The page size.</param>
+    /// <param name="offset">Where the page starts.</param>
+    /// <param name="cancellationToken">The client's cancellation.</param>
+    [McpServerTool(
+        Name = "getCallHierarchy",
+        Title = "Get call hierarchy",
+        ReadOnly = true,
+        Idempotent = true,
+        OpenWorld = false,
+        UseStructuredContent = true)]
+    [Description(
+        "Lists the members that call a C# method, constructor, property or field, or the members it calls, one "
+        + "level deep, each with the lines the calls are on and a 1-based position to pass back as symbol to go a "
+        + "level further. Use it to work out what a change affects, instead of grepping for call sites. A call "
+        + "through an interface is listed under the interface member.")]
+    public static async Task<CallHierarchyResult> GetCallHierarchyAsync(
+        RoslynToolContext context,
+        [Description(ParameterDescriptions.Symbol)]
+        string symbol,
+        [Description("callers (default): who calls it. callees: what it calls.")]
+        string? direction = null,
+        [Description(ParameterDescriptions.PageSize)]
+        int? maxResults = null,
+        [Description(ParameterDescriptions.PageOffset)]
+        int? offset = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+
+        return await ToolErrors.ExecuteAsync("getCallHierarchy", async () =>
+        {
+            var address = SymbolAddress.Parse(symbol);
+            var way = CallHierarchyQuery.ParseDirection(direction);
+            var state = await context.EnsureReadyAsync(cancellationToken).ConfigureAwait(false);
+
+            if (!state.IsReady)
+            {
+                return NotReadyResults.CallHierarchy(state, way);
+            }
+
+            var resolved = await ToolLookup
+                .FindOneAsync(context, "getCallHierarchy", address, kind: null, cancellationToken)
+                .ConfigureAwait(false);
+
+            return await CallHierarchyQuery
+                .RunAsync(
+                    context,
+                    resolved,
+                    way,
+                    Math.Max(0, offset ?? 0),
+                    Math.Clamp(maxResults ?? DefaultPageResults, 1, MaximumPageResults),
+                    cancellationToken)
+                .ConfigureAwait(false);
+        }).ConfigureAwait(false);
+    }
+
+    /// <summary>Two optional sentences as one note, or null when there is neither.</summary>
+    /// <param name="first">The first sentence, if any.</param>
+    /// <param name="second">The second sentence, if any.</param>
+    private static string? Sentences(string? first, string? second) =>
+        first is null ? second : second is null ? first : first + " " + second;
 
     /// <summary>Says which matches have no signature because Roslyn refused to hover them, and what to do.</summary>
     /// <param name="refused">How many hovers Roslyn refused.</param>

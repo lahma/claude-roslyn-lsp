@@ -23,6 +23,10 @@ internal static class ParameterDescriptions
     /// <summary>A <c>symbol</c>: the name or position forms D63 accepts.</summary>
     internal const string Symbol = "A name (IScheduler.Start) or a 1-based path:line:col.";
 
+    /// <summary>The <c>kind</c> filter of a tool that resolves a <c>symbol</c> by name.</summary>
+    internal const string SymbolKind =
+        "Only return symbols of this kind: class, interface, struct, enum, method, property, field, event, constructor, namespace.";
+
     /// <summary>The <c>path</c> of a tool that works on one file.</summary>
     internal const string File = "The workspace-relative file (src/A.cs).";
 

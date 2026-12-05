@@ -811,3 +811,68 @@ calls a missing `Gret`, and an MVC view `Index.cshtml` calls `Greet` too.
     reuses the ordinary method names). Answered `-32601`, Razor logs "Error publishing Html text …
     Html document contents will be stale" and forwards nothing, and every C# answer above was given
     in that state.
+
+## Seeing an applied edit at once (2026-12-05)
+
+Observed against the pin (5.12.0-1.26426.8, commit `3aeb96c9`, Windows, SDK 10.0.404) by a probe that
+applied renames through `OwnedRoslynEngine` — the applier's own write, then the variant under test —
+and pulled callers with `getDiagnostics scope: "file"` back to back. On copies of `HelloSolution`
+(`Calculator.Compute` and `Calculate`, four files; callers `Caller.cs`, `ShapeTests.cs`, `Program.cs`),
+`RazorSolution` (`Greeter.SayHello` and `Greet`, two files; caller `Hello.razor`) and Quartz.NET
+(`SystemTime.UtcNow`, 38 files in four projects; callers `src/Quartz/Core/JobRunShell.cs` in the
+six-framework core project and `Plugin/History/LoggingJobHistoryPlugin.cs` in `Quartz.Plugins`). Read
+alongside dotnet/roslyn at that commit: `LspDidChangeWatchedFilesHandler.cs`,
+`ProjectSystemProject.cs` and its `BatchingDocumentCollection`, `LspWorkspaceManager.cs`,
+`LanguageServerWorkspace.cs`. D128 is built on these three.
+
+- **C80** **A file change reaches Roslyn's workspace a few hundred milliseconds after
+  `workspace/didChangeWatchedFiles`, and nothing says when.**
+  - **Why.** The handler is `MutatesSolutionState => false`: it raises an event and returns, outside
+    the ordering Roslyn's queue gives everything else. The project system batches file changes for
+    200 ms (`_fileChangesToProcess`, "chosen with absolutely no evidence whatsoever"), then gives each
+    *closed* document a `WorkspaceFileTextLoader` over the file and leaves open ones alone.
+  - **How long.** Every first pull after a rename was stale, reporting CS1061 for the new name:
+    10 of 10 on the fixture, clean from 203-431 ms after the write; 4 of 4 on the Razor fixture,
+    `Hello.razor` clean from 213-310 ms; 6 of 6 on Quartz.NET, the plugin clean from 240-703 ms and
+    `JobRunShell.cs` from 482-1,461 ms, its stale pull alone taking 0.5-1.4 s.
+  - **`workspace/diagnostic/refresh` is no signal for it.** None arrived inside the window. One
+    arrived 2,000-2,050 ms after every text change, in all three solutions, which is Roslyn's own
+    debounce, after the window had closed; none in the 3.7 s after a new file joined Quartz's core
+    project; none in 10 s of idling on any of the three. OrchardCore sends one every two seconds with
+    nothing edited (C77).
+- **C81** **`textDocument/didOpen` then `textDocument/didClose`, sent at once, put the written text in
+  the workspace before the next request, and leave nothing open.**
+  - **Why.** Both handlers mutate solution state, so Roslyn's queue runs them in order ahead of any
+    request sent after them. `LspWorkspaceManager.StartTrackingAsync` calls
+    `LanguageServerWorkspace.TryOnDocumentOpenedAsync`, which opens the document — or the additional
+    document a `.razor` file is — with the text sent. `StopTrackingAsync` calls
+    `TryOnDocumentClosedAsync`, which closes it with `ProjectSystemProjectFactory.CreateFileTextLoader`
+    over its path: the close reloads the file from disk; it does not revert to the text the
+    workspace held before the open.
+  - **Measured.** The pull straight after (0-4 ms after the last notification) was clean 29 times
+    of 29: 15 on the fixture, 8 on the Razor fixture with `Hello.razor` itself among the documents
+    opened as `csharp`, 6 on Quartz.NET. That includes 5, 4 and 3 runs where the probe sent **no**
+    watcher event: the engine's own watcher batches for 200 ms (D56) and Roslyn for another 200, so at
+    0-4 ms only the open and the close's loader can have carried the new text, and a close that
+    reverted to the workspace's text would have been stale. Every caller was still clean 2.5 s later,
+    after the watchers' reload. Documents held open and closed 0.1-0.2 s later gave the
+    same answers before and after the close, so a close is safe at once.
+  - **What it costs.** Reading 38 Quartz.NET files back and posting 76 notifications took 23-30 ms.
+    The next pull took 175-463 ms, as long as one after a watcher event alone. Each burst drew one
+    refresh about two seconds later (C80), not one per document as C78's continuous document pulls do.
+- **C82** **A created or deleted `.cs` file joins or leaves its project only when the project is
+  evaluated again, and `textDocument/documentSymbol` tells which side of that it is on.**
+  - **When.** After C33's project nudge, a new file was in its project 926-976 ms after the write on
+    the fixture (`Hello.Core`, two frameworks) and 2,215-2,217 ms after it in Quartz.NET's
+    six-framework core project. A deleted one stayed until 2,420 ms (`Hello.App`). Opening a new file
+    first does not hurry it: a document no project holds is a misc file (C28).
+  - **The signal.** For a closed file no project holds, `textDocument/documentSymbol` is refused with
+    -32000 "Value cannot be null. (Parameter 'Document is null when it was required for
+    textDocument/documentSymbol')", and it is answered from the evaluation on, and the other way round
+    for a deleted file. A user of the new type in another project was clean from the first pull after
+    the first answer, 30 ms later on Quartz.NET.
+  - **A moved type.** With the file it left handed over at once (C81) and nothing waited for, a user
+    of the moved type in another project reported CS0234 from the first pull until 976 ms, 10 pulls.
+    Through the watcher alone, in two runs, the old file's change never landed before the new file
+    had joined: Roslyn applied it behind the project's reload. So 1.2.0's "Move type" showed no
+    window, by an ordering inside Roslyn rather than anything the adapter did.

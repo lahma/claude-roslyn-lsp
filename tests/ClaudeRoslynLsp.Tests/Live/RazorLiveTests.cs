@@ -16,16 +16,19 @@ using NUnit.Framework;
 namespace ClaudeRoslynLsp.Tests.Live;
 
 /// <summary>
-/// A Razor component's C# error, found by a solution-scoped <c>getDiagnostics</c> against a <b>real</b>
-/// Roslyn (C78, D126).
+/// The C# in Razor files through the MCP tools against a <b>real</b> Roslyn: a component's error found
+/// by a solution-scoped <c>getDiagnostics</c> (C78, D126), and a C# method's references and rename
+/// reaching the component that calls it (C79, D127).
 /// </summary>
 /// <remarks>
 /// <para>
 /// Opt-in through <c>CLAUDE_ROSLYN_LSP_LIVE_TESTS=1</c>, over a private copy of
-/// <c>tests/fixtures/RazorSolution</c> and an engine of its own, because the property under test is the
-/// pinned server's: that the workspace pull says nothing about a broken component — the 1.1.0 binary
-/// answered "0 errors" for this very shape — and that a document pull of the <c>.razor</c> file answers
-/// at the Razor position. A scripted backend can only restate that belief.
+/// <c>tests/fixtures/RazorSolution</c> and an engine of its own, because the properties under test are
+/// the pinned server's. The workspace pull says nothing about a broken component; the 1.1.0 binary
+/// answered "0 errors" for this very shape. A document pull of the <c>.razor</c> file answers at the
+/// Razor position. And Roslyn's own Razor support maps references and rename edits back into the
+/// component, which is all the plugin's <c>.razor</c> mapping relies on. A scripted backend can only
+/// restate those beliefs.
 /// </para>
 /// <para>
 /// One method, for D59's reason: loading the solution is what costs, and the phases are one sequence.
@@ -34,13 +37,19 @@ namespace ClaudeRoslynLsp.Tests.Live;
 [Category("Live")]
 public class RazorLiveTests
 {
+    /// <summary>What renaming <c>Greeter.SayHello</c> edits: the declaration and the component calling it.</summary>
+    private static readonly string[] RenamedFiles = ["Razor.Web/Greeter.cs", "Razor.Web/Components/Hello.razor"];
+
     private readonly TextWriter _output = TestContext.Out;
 
     private static CancellationToken Cancellation => TestContext.CurrentContext.CancellationToken;
 
-    /// <summary>The broken component is reported at its own position, by both scopes that cover it.</summary>
+    /// <summary>
+    /// The broken component is reported at its own position by every scope that covers it, and the
+    /// method a component calls is found and renamed inside it.
+    /// </summary>
     [Test]
-    public async Task ABrokenComponentIsReportedByASolutionWidePull()
+    public async Task RazorComponentsAnswerThroughTheMcpTools()
     {
         if (Environment.GetEnvironmentVariable(AdapterLiveFixture.EnableVariable) is not ("1" or "true" or "TRUE"))
         {
@@ -150,6 +159,26 @@ public class RazorLiveTests
 
         Assert.That(file.Diagnostics!.Select(static entry => $"{entry.Id}@{entry.Line}:{entry.Column}"), Is.EqualTo(["CS1061@1:13"]));
         Assert.That(engine.IsDocumentOpen(WorkspacePathGuard.ToUri(Path.Combine(workspace.Root, "Razor.Web", "Components", "Broken.razor"))), Is.False);
+
+        // D127: the C# method Hello.razor calls in its markup is found there, at the Razor position
+        // (`<p class="greeting">@greeter.SayHello(Name)</p>`, column 30), by Roslyn's own Razor support.
+        timer.Restart();
+        var references = await SymbolTools.FindReferencesAsync(context, "Greeter.SayHello", cancellationToken: Cancellation);
+        _output.WriteLine($"findReferences(SayHello)        {timer.Elapsed.TotalSeconds:F1} s, {references.TotalCount} reference(s)");
+
+        Assert.That(references.Status, Is.EqualTo(ToolStatus.Ok));
+        Assert.That(
+            references.References!.Select(static hit => $"{hit.Path}:{hit.Line}:{hit.Column}"),
+            Has.Member("Razor.Web/Components/Hello.razor:1:30"));
+
+        // And a rename previewed from the C# side edits the component, without writing anything.
+        var rename = await EditTools.RenameSymbolAsync(context, "Greeter.SayHello", "Greet", preview: true, cancellationToken: Cancellation);
+
+        Assert.That(rename.Applied, Is.False);
+        Assert.That(
+            rename.Files!.Select(static edited => edited.Path),
+            Is.EquivalentTo(RenamedFiles));
+        Assert.That(rename.Diff, Contains.Substring("+<p class=\"greeting\">@greeter.Greet(Name)</p>").Using(StringComparison.Ordinal));
     }
 
     /// <summary>Copies a directory tree, skipping build output.</summary>

@@ -148,6 +148,8 @@ multi-targeted), against **Quartz.NET** (`Quartz.slnx`, 30 projects) and against
 
 - **C24** Call hierarchy duplicates results once per TFM of a multi-targeted project;
   `workspace/symbol` and `rename` de-duplicate. De-duplicate by (uri, selectionRange).
+  *Re-checked 2026-12-05 on the pin (C75):* `prepareCallHierarchy` now returns one item, but
+  incoming calls still repeat a caller once per framework, so the de-duplication stays.
 - **C25** Definition into a BCL symbol returns a real `file:` URI under
   `%TEMP%\MetadataAsSource\<hash>\DecompilationMetadataAsSourceFileProvider\<hash>\<Type>.cs`.
 - **C26** Roslyn advertises `semanticTokensProvider`, `codeLensProvider`, `inlayHintProvider`
@@ -621,6 +623,17 @@ wire: nothing on this machine had written a cache to observe.
       payload ships `Microsoft.NET.ProjectData.dll`.
     - **5.13.0-1.26514.10, nuget.org's newest on 2026-12-05,** is `d82b7f7d`. It has #84790 and
       #85107, and neither #86148 nor #86298.
+  - **Who can write one through us** (spike, 2026-12-05). The 1.1.0 binary was driven through `mcp`
+    with `EnableProjectDataOnBuild=true` in its environment, and `DOTNET_PROJECTDATA_CACHE_DIR`
+    pointed at a scratch folder:
+    - **A single-target SDK 11 project:** Roslyn's own design-time build wrote its cache
+      (`version=2.2`, with `[metadataReferences]`, `[analyzerReferences]` and `[frameworkPacks]`).
+      MSBuild reads the variable as a property, and the writer hooks `CoreCompile`.
+    - **A multi-targeted one (`net10.0;net8.0`):** only the per-framework slices
+      (`obj/Debug/<tfm>/<project>.slice`), and no cache. The merge runs after
+      `DispatchToInnerBuilds`, which a per-framework design-time build never reaches.
+    - **A project whose `global.json` resolves to SDK 10:** nothing, and it loaded normally.
+    - **The same runs without the variable:** nothing.
 
 ## The read tools against the pin (2026-12-05)
 

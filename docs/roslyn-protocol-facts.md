@@ -678,3 +678,81 @@ handlers read in dotnet/roslyn `main` for the why.
   - The pin answers `textDocument/prepareTypeHierarchy` too — Roslyn has since dotnet/roslyn#83011
     (2026-04-07): at `IShape` one item, kind 11, `detail` `Hello.Core`, the whole declaration as its
     range, and a `data` payload of the same shape. D125 records why no tool asks it.
+
+## Streaming the workspace pull (2026-12-05)
+
+Observed on the wire against the pin (5.12.0-1.26426.8, Windows, SDK 10.0.404) by a probe that sent
+`workspace/diagnostic` with a `partialResultToken` through `OwnedRoslynEngine`'s own forward path and
+recorded every message Roslyn sent back, on a copy of `HelloSolution`, on Quartz.NET (`Quartz.slnx`,
+21 projects, 2,326 reports a pass) and on OrchardCore (`OrchardCore.slnx`, 239 projects). Read
+alongside dotnet/roslyn `main`: `AbstractPullDiagnosticHandler.cs` (sources processed one at a time,
+each report to `BufferedProgress`, then `WaitForChangesAsync`, then the response) and
+`WorkspaceDocumentsAndProjectDiagnosticSourceProvider.cs` (per project: documents, additional documents,
+source-generated documents, then the project source). D126 is built on these three.
+
+- **C76** **Given a partial result token, the workspace pull streams one report per `$/progress`,
+  project by project with the project file last, and its response is empty.**
+  - **The shape is positional:** `{"method":"$/progress","params":["<token>",{"items":[<one
+    WorkspaceDocumentDiagnosticReport>]}]}` — StreamJsonRpc's array form, not LSP 3.17's named
+    `{token, value}`, which Roslyn's work-done progress does use. Every notification carried exactly
+    one report, and the response was `{"items":[]}`.
+  - **The order** is `solution.Projects`', not the solution file's, and changes from run to run. Within
+    a project come its documents — `obj/**` `AssemblyInfo`/`GlobalUsings` files and
+    `roslyn-source-generated://` documents included — and then one report whose URI is the project file.
+    A multi-targeted project contributes that whole group once per framework, the groups adjacent:
+    `Hello.Core` twice, Quartz's core project six times. So a project's set is complete when its
+    project file has reported once per framework.
+  - **What it costs, first pass after the compiler scope was raised:** `HelloSolution` 29 reports in
+    2.9 s. Quartz.NET 2,326 reports, the first 4.9 s after the request and the answer at 34.5 s, with
+    47.7 s of Roslyn CPU. OrchardCore 9,875 reports, the first only after 39 s and the answer at
+    92.1 s, with 126 s of CPU. C60's "~100 s" for Quartz.NET was a `claude -p` session on a busier
+    machine; the order of magnitude, not the number, is what holds.
+  - **Through the `mcp` verb with D126 in place** (the debug binary over stdio, `getDiagnostics
+    scope: "solution", minSeverity: "error"` called until complete): Quartz.NET was ready 10.3 s after
+    the process started and its first call answered complete in 26.6 s, 131 errors, naming the five
+    projects the pass never reported (C77). OrchardCore was ready at 32.8 s; its first call answered
+    `loading` after 40.3 s with 21 of 239 projects analysed and nothing found among them, the second
+    a partial list of 2 errors after 40.2 s with 154 of 239 analysed, and the third the complete pass
+    after 40.0 s — 57 errors, with 829 of the solution's 1,617 Razor files checked inside the budget
+    and the note saying so. All 57 were in `.cs` files, real errors in that checkout's working tree
+    (`OrchardCore.Navigation.Core` mid-change: CS1503, CS1061, CS1501 …); the Razor pulls found
+    nothing in the 548-829 files they reached, so they reported no false errors there.
+- **C77** **A held pull has already streamed everything; which projects a pass reports is Roslyn's to
+  say, not the solution file's.**
+  - Pulls after the first, with nothing changed, re-streamed the whole set and were then held (C58) —
+    60 s and 30 s without an answer. `HelloSolution`'s 29 reports came in about 10 ms, Quartz.NET's
+    2,326 in 0.17 s; OrchardCore's second pass re-streamed 9,907 reports over 46 s, 32 more than the
+    first because its generators had produced documents during it, and was held only after that. So a
+    held pull is not "nothing to say": it is the whole answer, followed by silence — and the silence
+    comes only after it. Through the `mcp` verb, with Razor pulls (C78) competing for the server, an
+    OrchardCore pass started straight after one Roslyn had answered sent nothing for more than ten
+    seconds while it recomputed; a held pass is recognised by having re-streamed what the answered one
+    did, never by being quiet.
+  - Two Quartz.NET runs on the same checkout, both with `getWorkspaceStatus` at 21/21, reported
+    different projects: one never reported `src/Quartz/Quartz.csproj` at all, the other never reported
+    the five projects a load of the same checkout logged NuGet audit warnings treated as errors for
+    (`Quartz.Examples.AspNetCore`, `Quartz.Examples`, `Quartz.Server`, `Quartz.Tests.Integration`,
+    `Quartz.Tests.Unit`). A project that did not load is simply absent from the stream, with no report
+    saying so.
+  - `workspace/diagnostic/refresh` is not a change signal a pass could restart on: OrchardCore sent
+    one every ~2 s for 16 s at the start of its first pass with nothing edited, and the per-document
+    pulls of C78 drew one every ~2 s.
+- **C78** **Per-document pulls are not a cheaper route to one project, and the workspace pull says
+  nothing about Razor.**
+  - **Per-document:** all 246 files of Quartz's core project, each opened with its disk text, pulled
+    with `textDocument/diagnostic` and closed, four at a time on a freshly loaded server: 14.2 s and
+    47.7 s of Roslyn CPU — as much as the whole 21-project workspace pass — for one target framework
+    of one project, 971 diagnostics because a document pull always runs the analyzers (D82), and a
+    `workspace/diagnostic/refresh` every ~2 s throughout, since every open and close is a solution
+    change. Open documents are also exactly what a concurrent workspace pull skips (C15), and through a
+    shared host every one of them is a ledger entry (D91). Faster to that one project than a pass that
+    reaches it last, never cheaper, and not without a trace, so D126 does not use it for C# files.
+  - **Razor:** on a one-project Blazor solution (`tests/fixtures/RazorSolution`) the workspace pass
+    reported `Components/Broken.razor` and its generated `Components/Broken_razor.g.cs` with **no**
+    diagnostics, though the component calls a method that does not exist; a `textDocument/diagnostic`
+    for `Broken.razor` itself, opened with its disk text, answered CS1061 at the Razor position (line
+    0, character 12) in 391 ms. dotnet/roslyn's `WorkspaceDiagnosticSourceHelpers.ShouldSkipDocument`
+    says why: "Razor will directly ask us for document diagnostics for any razor file they are
+    interested in". The 1.1.0 binary's `getDiagnostics scope: "solution", minSeverity: "error"`
+    accordingly reported 0 errors on such a solution (observed by the coordinating session the same
+    day), and `scope: "file"` on the `.razor` file reported the error.

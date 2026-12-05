@@ -96,7 +96,7 @@ public class OwnedRoslynEngineRecycleTests
     {
         await using var harness = await EngineHarness.StartAsync(WithWorkspaceReport());
 
-        await harness.Engine.WorkspaceDiagnosticAsync([], Cancellation);
+        await harness.Engine.WorkspaceDiagnosticAsync(null, TimeSpan.FromSeconds(30), Cancellation);
         Assert.That(harness.Engine.HasCachedWorkspaceReport, Is.True);
 
         harness.Memory = 1500 * Megabyte;

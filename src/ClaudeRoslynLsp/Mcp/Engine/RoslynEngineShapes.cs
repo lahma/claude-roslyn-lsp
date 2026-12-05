@@ -284,11 +284,6 @@ internal sealed record WorkspaceDiagnosticReport
     public WorkspaceDocumentDiagnosticReport[] Items { get; init; } = [];
 }
 
-/// <summary>A <c>previousResultId</c> pair for an incremental workspace pull (C12).</summary>
-/// <param name="Uri">The document.</param>
-/// <param name="Value">The <c>resultId</c> the last full report carried.</param>
-internal readonly record struct PreviousResultId(string Uri, string Value);
-
 /// <summary>One code action, with its <c>data</c> kept verbatim (C18).</summary>
 internal sealed record RawCodeAction
 {

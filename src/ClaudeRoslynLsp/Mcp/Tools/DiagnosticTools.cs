@@ -4,6 +4,7 @@ using System.Globalization;
 using ClaudeRoslynLsp.Mcp.Engine;
 using ClaudeRoslynLsp.Mcp.Models;
 
+using ModelContextProtocol;
 using ModelContextProtocol.Server;
 
 namespace ClaudeRoslynLsp.Mcp.Tools;
@@ -49,9 +50,9 @@ internal sealed class DiagnosticTools
         + "build takes ten to sixty. It is not a build, though — it does not run source generators the way a build "
         + "does, has no MSBuild errors in it and runs no tests — so run the real build before you claim the solution "
         + "is green. Defaults to compiler diagnostics at warning and above; set includeAnalyzers to see IDE0005, "
-        + "CA1822 and their kind. The one-second figure is for scope: \"file\" — the first solution-wide pass of a "
-        + "session compiles every project and took about a minute on a 30-project solution, so prefer file or "
-        + "project scope after an edit and keep solution scope for when you actually need the whole picture.")]
+        + "CA1822 and their kind. The one-second figure is for scope: \"file\". Project and solution scope read one "
+        + "analysis pass over the whole solution, whose first run compiles every project (35 s for 21 projects, 90 s for "
+        + "239): a call waits up to 40 s, then says how much it covers while the pass carries on; call again for the rest.")]
     public static async Task<DiagnosticsResult> GetDiagnosticsAsync(
         RoslynToolContext context,
         [Description("How much to look at: " + ParameterDescriptions.Scope)]
@@ -86,6 +87,8 @@ internal sealed class DiagnosticTools
 
             IReadOnlyList<(string Path, RawDiagnostic Diagnostic)> pulled;
             string note;
+            WorkspacePull? workspace = null;
+            WorkspaceProject? scoped = null;
 
             if (requested == DiagnosticScope.File)
             {
@@ -102,22 +105,33 @@ internal sealed class DiagnosticTools
             }
             else
             {
-                var directory = requested == DiagnosticScope.Project
-                    ? ProjectDirectory(context, state, project, path)
+                scoped = requested == DiagnosticScope.Project
+                    ? ProjectOf(context, state, project, path)
                     : null;
 
                 // An explicit `ids` list overrides includeAnalyzers (D67), so it also decides whether
                 // the analyzer scope has to be raised: `ids: ["IDE0005"]` is a caller asking for an
                 // analyzer diagnostic by name, and D82 is what makes a closed file answer for one.
-                pulled = await DiagnosticQuery
+                workspace = await DiagnosticQuery
                     .ForWorkspaceAsync(
                         context,
-                        directory,
+                        state.Projects ?? [],
+                        scoped,
                         includeAnalyzers || ids is { Length: > 0 },
                         cancellationToken)
                     .ConfigureAwait(false);
 
+                pulled = workspace.Diagnostics;
                 note = DiagnosticQuery.DesignTimeNote + DiagnosticQuery.OpenDocumentsNote;
+
+                if (scoped is not null && workspace.Coverage.Complete && !workspace.Coverage.ProjectReported)
+                {
+                    // A pass that covered everything and never mentioned the project has nothing to say
+                    // about it, and an empty list would read as "it is clean" (C77).
+                    throw new McpException(
+                        $"Roslyn's analysis pass finished without reporting {scoped.Name}, so nothing is known about "
+                        + "it; it usually failed to load, and getWorkspaceStatus lists the load errors.");
+                }
             }
 
             var (entries, total, counts) = DiagnosticQuery.Reduce(
@@ -127,14 +141,22 @@ internal sealed class DiagnosticTools
                 ids,
                 Math.Clamp(maxResults ?? DefaultMaxResults, 1, 1000));
 
+            // D126: a partial answer says what it covers before anything else, and one that has found
+            // nothing yet is "loading" rather than an ok with nothing in it.
+            var incomplete = workspace is { Complete: false };
+            var coverageNote = workspace is null ? null : DiagnosticQuery.CoverageNote(workspace, scoped, total);
+
             var result = new DiagnosticsResult(
-                ToolStatus.Ok,
+                incomplete && total == 0 ? ToolStatus.Loading : ToolStatus.Ok,
                 scopeName,
                 total,
                 counts,
                 entries,
-                total > entries.Count,
-                note);
+                total > entries.Count || incomplete,
+                coverageNote is null ? note : coverageNote + " " + note)
+            {
+                Incomplete = incomplete,
+            };
 
             // D116: a diagnostic is about 300 characters and an analyzer message can be several times
             // that, so the cap alone does not bound the result. The design-time caveat stays first.
@@ -152,8 +174,8 @@ internal sealed class DiagnosticTools
     }
 
     /// <summary>
-    /// Finds the directory of the project a query is scoped to: the one named, or the one that owns
-    /// the file that was given.
+    /// Finds the project a query is scoped to: the one named, or the one that owns the file that was
+    /// given.
     /// </summary>
     /// <remarks>
     /// Inferring from <c>path</c> is not a convenience feature. The commonest project-scoped question
@@ -161,7 +183,7 @@ internal sealed class DiagnosticTools
     /// path and not a project name — and requiring it to find the name first is another reason to
     /// reach for a directory listing.
     /// </remarks>
-    private static string ProjectDirectory(
+    private static WorkspaceProject ProjectOf(
         RoslynToolContext context,
         WorkspaceState state,
         string? project,
@@ -171,7 +193,7 @@ internal sealed class DiagnosticTools
 
         if (!string.IsNullOrWhiteSpace(project))
         {
-            return DirectoryOf(ToolLookup.FindProject(context, state, "getDiagnostics", project).Path);
+            return ToolLookup.FindProject(context, state, "getDiagnostics", project);
         }
 
         if (string.IsNullOrWhiteSpace(path))
@@ -184,17 +206,10 @@ internal sealed class DiagnosticTools
         var full = context.Guard.FromModelPath(path);
 
         var owner = projects
-            .Select(candidate => DirectoryOf(candidate.Path))
-            .Where(directory => full.StartsWith(directory, StringComparison.OrdinalIgnoreCase))
-            .OrderByDescending(directory => directory.Length)
+            .Where(candidate => full.StartsWith(DiagnosticQuery.DirectoryOf(candidate.Path), StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(candidate => DiagnosticQuery.DirectoryOf(candidate.Path).Length)
             .FirstOrDefault();
 
         return owner ?? throw ToolErrors.NotFound("getDiagnostics", $"project owning '{path}'");
-    }
-
-    private static string DirectoryOf(string projectPath)
-    {
-        var directory = Path.GetDirectoryName(Path.GetFullPath(projectPath)) ?? projectPath;
-        return directory.EndsWith(Path.DirectorySeparatorChar) ? directory : directory + Path.DirectorySeparatorChar;
     }
 }

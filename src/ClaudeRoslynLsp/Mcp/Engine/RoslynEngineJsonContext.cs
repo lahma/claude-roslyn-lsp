@@ -45,6 +45,7 @@ namespace ClaudeRoslynLsp.Mcp.Engine;
 [JsonSerializable(typeof(RawDiagnostic[]))]
 [JsonSerializable(typeof(DocumentDiagnosticReport))]
 [JsonSerializable(typeof(WorkspaceDiagnosticReport))]
+[JsonSerializable(typeof(WorkspaceDocumentDiagnosticReport[]))]
 [JsonSerializable(typeof(RawCodeAction))]
 [JsonSerializable(typeof(RawCodeAction[]))]
 [JsonSerializable(typeof(SymbolInformation))]

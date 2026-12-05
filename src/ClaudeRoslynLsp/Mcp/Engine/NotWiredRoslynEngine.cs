@@ -97,9 +97,13 @@ internal sealed class NotWiredRoslynEngine : IRoslynEngine
         throw NotWired();
 
     /// <inheritdoc />
-    public Task<WorkspaceDiagnosticReport> WorkspaceDiagnosticAsync(
-        IReadOnlyList<PreviousResultId> previousResultIds,
+    public Task<WorkspaceDiagnosticAnswer> WorkspaceDiagnosticAsync(
+        string? projectPath,
+        TimeSpan budget,
         CancellationToken cancellationToken) => throw NotWired();
+
+    /// <inheritdoc />
+    public int ChangeCount => 0;
 
     /// <inheritdoc />
     public Task SetCompilerDiagnosticsScopeAsync(CompilerDiagnosticsScope scope, CancellationToken cancellationToken) =>

@@ -21,7 +21,9 @@ same code and there is nowhere else they would be re-verified from. C72 was read
 sources and pull requests rather than observed: it records what a future pin must contain (D122), and
 it is re-verified on the wire when that pin arrives. C73-C75 were observed by the read tools' work
 (2026-12-05) through the MCP half's live tests: what Roslyn answers at a usage, the outline ranges a
-declaration's source is cut from, and call hierarchy on the pin. They are cited from code
+declaration's source is cut from, and call hierarchy on the pin. C76-C78 were observed on 2026-12-05 by a
+probe streaming the workspace pull against the fixture, Quartz.NET (21 projects), OrchardCore (239)
+and a one-component Blazor fixture, and are what D126 is built on. They are cited from code
 comments and tests by number. Add to that file, never restate a fact in an instruction file; a
 finding that changes on a pin bump gets re-verified there with the new date.
 

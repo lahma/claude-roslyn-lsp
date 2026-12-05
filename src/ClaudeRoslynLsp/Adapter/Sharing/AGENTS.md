@@ -142,7 +142,13 @@ to a registration, a configuration pull or a progress-create, and the host alrea
 `solution/open` and `project/open` from an attached client are swallowed and answered with
 readiness, because the workspace is already open. (6) `shutdown` and `exit` detach that client and
 nothing else; the host's own shutdown closes every pipe, which is the backend-gone state each
-attached supervisor already knows what to do with (D57).
+attached supervisor already knows what to do with (D57). *Amended 2026-12-05 by D126:* (7) a
+forwarded request's `partialResultToken` is registered for that client before the request can reach
+Roslyn, and each `$/progress` carrying it — in either parameter shape, the pinned server's being
+positional (C76) — goes to that client only, ahead of the reply, and the route is dropped once the
+reply is posted. The token is the client's own and crosses unchanged, like the request; tokens are
+per-pass GUIDs, so two clients cannot share one. A `$/progress` nobody's request carried is the
+owner's business and reaches nobody, which keeps D89's list the whole of what is fanned out.
 
 **D89 — Four notifications are fanned out, and the readiness one is replayed to a late attacher.**
 `window/logMessage` and `window/showMessage`, because a session that went quiet is diagnosed from

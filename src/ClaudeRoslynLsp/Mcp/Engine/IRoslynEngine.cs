@@ -214,19 +214,37 @@ internal interface IRoslynEngine
     Task<DocumentDiagnosticReport> DocumentDiagnosticAsync(string uri, CancellationToken cancellationToken);
 
     /// <summary>
-    /// <c>workspace/diagnostic</c>: the only way to reach files nobody opened (C13).
+    /// <c>workspace/diagnostic</c>: the only way to reach files nobody opened (C13), as everything a
+    /// streamed pass has reported so far and how much of the scope asked about that covers (D126).
     /// </summary>
     /// <remarks>
+    /// <para>
     /// It reports closed files only under a <c>fullSolution</c> compiler scope (C14), so a caller
     /// raises the scope with <see cref="SetCompilerDiagnosticsScopeAsync"/> first. It also skips open
-    /// documents, includes <c>obj/**/*.cs</c> and <c>.csproj</c> entries, and lists a multi-targeted
-    /// project once per TFM (C15) — all of which the tool layer filters.
+    /// documents and Razor documents, includes <c>obj/**/*.cs</c> and <c>.csproj</c> entries, and lists
+    /// a multi-targeted project once per TFM (C15, C78) — all of which the tool layer filters.
+    /// </para>
+    /// <para>
+    /// The pass behind it outlives the call: it waits at most <paramref name="budget"/> for its scope —
+    /// one project's every framework, or the whole solution — and answers with what has arrived, and
+    /// the pass carries on so the next call has more. An answer whose coverage is not complete is not
+    /// the whole answer, and must never be presented as one.
+    /// </para>
     /// </remarks>
-    /// <param name="previousResultIds">Per-document result ids from a previous pull, for an incremental answer (C12).</param>
-    /// <param name="cancellationToken">The client's cancellation.</param>
-    Task<WorkspaceDiagnosticReport> WorkspaceDiagnosticAsync(
-        IReadOnlyList<PreviousResultId> previousResultIds,
+    /// <param name="projectPath">The project file a project-scoped call asks about, or null for the solution.</param>
+    /// <param name="budget">How long the call waits for its scope to be covered.</param>
+    /// <param name="cancellationToken">The client's cancellation. It ends the wait, never the pass.</param>
+    Task<WorkspaceDiagnosticAnswer> WorkspaceDiagnosticAsync(
+        string? projectPath,
+        TimeSpan budget,
         CancellationToken cancellationToken);
+
+    /// <summary>
+    /// How many times this engine has told Roslyn a file changed, or started on a new Roslyn: what a
+    /// result kept from an earlier call is checked against, because one computed before a change may
+    /// describe code that is no longer there (D126).
+    /// </summary>
+    int ChangeCount { get; }
 
     /// <summary>
     /// Changes the <b>compiler</b> diagnostic scope Roslyn runs with.

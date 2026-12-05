@@ -159,6 +159,13 @@ internal sealed class FakeRoslynScript
     /// <summary>The canned answers, by method.</summary>
     internal Dictionary<string, FakeRoslynResponder> Responders { get; init; } = [];
 
+    /// <summary>
+    /// What a responder returns when it will answer later through <see cref="FakeRoslynServer.Answer"/>,
+    /// or never: Roslyn streams a workspace pull's reports before it answers, and holds a warm one
+    /// for as long as nothing changes (C58, C76, C77).
+    /// </summary>
+    internal static ReadOnlyMemory<byte> Deferred { get; } = new byte[] { (byte) ' ' };
+
     /// <summary>What the fake volunteers, and when.</summary>
     internal List<FakeRoslynStep> Steps { get; init; } = [];
 

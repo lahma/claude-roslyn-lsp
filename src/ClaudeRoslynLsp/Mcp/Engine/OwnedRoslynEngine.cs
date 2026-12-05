@@ -8,8 +8,6 @@ using ClaudeRoslynLsp.Protocol;
 
 using Microsoft.Extensions.Logging;
 
-using ModelContextProtocol;
-
 namespace ClaudeRoslynLsp.Mcp.Engine;
 
 /// <summary>
@@ -59,26 +57,48 @@ internal sealed partial class OwnedRoslynEngine
     /// <summary>How long <c>shutdown</c> waits for Roslyn to acknowledge before the process is closed.</summary>
     internal static readonly TimeSpan ShutdownWait = TimeSpan.FromSeconds(5);
 
-    /// <summary>
-    /// How long the <em>first</em> workspace diagnostic pull of a session may take, when the
-    /// readiness budget does not say.
-    /// </summary>
+    /// <summary>The longest one workspace diagnostic pass may run before it is cancelled (D126).</summary>
     /// <remarks>
-    /// The first pull is the one that waits for a full-solution compilation — C17's first
-    /// <em>document</em> pull already costs 1.3-1.7 s, and 30 projects took about a minute (C60). It
-    /// therefore runs on <c>CLAUDE_ROSLYN_LSP_READY_TIMEOUT_SECONDS</c>, which is the user's own
-    /// statement of how long they are willing to wait for this solution, and falls back to this when
-    /// that is unset.
+    /// <para>
+    /// A pass runs in the background of the call that started it, so nothing waits on this; what it
+    /// bounds is the one request the pass keeps open at Roslyn, which also holds off the idle recycle
+    /// (D100 never looks while anything is in flight). Fifteen minutes: the first pass took 35 s on
+    /// Quartz.NET and 92 s on OrchardCore's 239 projects (C76), so a solution several times that size
+    /// still finishes inside it. A pass that does not is cancelled, and the next call starts another,
+    /// which re-walks what Roslyn has already computed (C77) and carries on from there.
+    /// </para>
     /// </remarks>
-    internal static readonly TimeSpan DefaultFirstWorkspacePull = TimeSpan.FromSeconds(120);
+    internal static readonly TimeSpan PassCap = TimeSpan.FromMinutes(15);
 
-    /// <summary>How long a later pull waits before it is treated as "Roslyn has nothing new" (C58).</summary>
+    /// <summary>How long a pass that has started streaming may then go silent before it is let go (C77).</summary>
     /// <remarks>
-    /// Ten seconds. The pull is a long poll: with nothing to report Roslyn holds the request rather
-    /// than answering, so this is not a deadline on an answer, it is how long "there is nothing new"
-    /// takes to establish. It only costs anything on a repeat call that changed nothing.
+    /// <para>
+    /// A held pass is not found by its silence. Roslyn holds a pass only after it has streamed every
+    /// source (C77), so a warm one is complete — and let go — the moment its last project file has
+    /// reported as often as in the last answered pass, which on Quartz.NET is a fifth of a second after
+    /// it started rather than D83's ten. Silence before the first report is Roslyn computing, never a
+    /// hold: OrchardCore's second pass sent nothing for longer than ten seconds while it recomputed,
+    /// and a rule that read that as a hold stopped a good pass and answered "0 of 239 analysed".
+    /// </para>
+    /// <para>
+    /// What this bounds is the anomaly: a stream that started, stopped short of the last answered one,
+    /// and went silent — which a solution change, the only thing that alters what a pass reports, would
+    /// not produce, because a change releases the hold. A minute, long past any gap between two
+    /// projects of OrchardCore's recompute, so the rule never cuts a pass that is still working, and
+    /// the request is not left open for the whole of <see cref="PassCap"/> if the reasoning above ever
+    /// stops holding. A cold pass is never stopped by it; it is completed by it, once the solution's
+    /// own project list (D78) has reported in full.
+    /// </para>
     /// </remarks>
-    internal static readonly TimeSpan HeldWorkspacePull = TimeSpan.FromSeconds(10);
+    internal static readonly TimeSpan StalledPass = TimeSpan.FromSeconds(60);
+
+    /// <summary>The prefix of every partial result token this engine asks a workspace pass with.</summary>
+    /// <remarks>
+    /// Unique per pass, and distinct from anything an attached client chooses, because a shared host
+    /// routes <c>$/progress</c> by token (D126) and this engine drops a report whose token is not the current
+    /// pass's: one that arrives after its pass was replaced describes the world before a change.
+    /// </remarks>
+    internal const string PassTokenPrefix = "claude-roslyn-lsp/workspace-diagnostic/";
 
     /// <summary>How long a diagnostic scope change is given to reach Roslyn's analysis (C57).</summary>
     /// <remarks>
@@ -88,9 +108,6 @@ internal sealed partial class OwnedRoslynEngine
     /// rather than a longer wait for an answer.
     /// </remarks>
     internal static readonly TimeSpan ScopeSettle = TimeSpan.FromSeconds(1.5);
-
-    /// <summary>How long one confirming pull after a scope change waits, given a fallback exists.</summary>
-    internal static readonly TimeSpan ScopeConfirmPull = TimeSpan.FromSeconds(3);
 
     /// <summary>How long a confirming attempt waits for a <c>workspace/diagnostic/refresh</c>.</summary>
     /// <remarks>
@@ -163,7 +180,11 @@ internal sealed partial class OwnedRoslynEngine
     private IReadOnlyList<WorkspaceProject>? _projects;
     private CompilerDiagnosticsScope? _compilerScope;
     private CompilerDiagnosticsScope? _analyzerScope;
-    private WorkspaceDiagnosticReport? _lastWorkspaceReport;
+    private readonly WorkspaceDiagnosticCache _workspaceDiagnostics;
+    private WorkspacePass? _pass;
+    private TaskCompletionSource _passProgress = Completion();
+    private int _changeEpoch;
+    private int _streamedReports;
     private TaskCompletionSource _diagnosticsRefreshed = Completion();
     /// <summary>How long a ready report waits for the handshake that opened the gate to be recorded.</summary>
     /// <remarks>
@@ -223,6 +244,7 @@ internal sealed partial class OwnedRoslynEngine
         _identity = identity;
 
         _mirror = new DocumentMirror(logger);
+        _workspaceDiagnostics = new WorkspaceDiagnosticCache(time);
         _registrations = new RegistrationTracker(logger);
         _progress = new ProgressTracker(logger);
         _supervisor = new RoslynSupervisor(time, logger);
@@ -291,17 +313,14 @@ internal sealed partial class OwnedRoslynEngine
     /// <summary>The idle policy, exposed for the tests.</summary>
     internal BackendRecycler Recycler => _recycler;
 
-    /// <summary>Whether a workspace diagnostic report is cached to fall back on (C58), for the tests.</summary>
-    internal bool HasCachedWorkspaceReport
-    {
-        get
-        {
-            lock (_stateLock)
-            {
-                return _lastWorkspaceReport is not null;
-            }
-        }
-    }
+    /// <inheritdoc />
+    public int ChangeCount => Volatile.Read(ref _changeEpoch);
+
+    /// <summary>Whether a workspace diagnostic pass has covered this backend's workspace (D126), for the tests.</summary>
+    internal bool HasCachedWorkspaceReport => _workspaceDiagnostics.HasReference;
+
+    /// <summary>How many streamed workspace reports this engine has accepted (C76), for the live tests.</summary>
+    internal int StreamedWorkspaceReports => Volatile.Read(ref _streamedReports);
 
     /// <summary>
     /// What <c>getWorkspaceStatus</c> reports for <c>engine</c> when this process launched its own.
@@ -751,148 +770,413 @@ internal sealed partial class OwnedRoslynEngine
     }
 
     /// <summary>
-    /// <c>workspace/diagnostic</c>, bounded and pulled twice after a scope change (D83).
+    /// <c>workspace/diagnostic</c> as a streamed pass that outlives the call (D126), bounded, and
+    /// confirmed after a scope change (D83).
     /// </summary>
     /// <remarks>
     /// <para>
-    /// <b>Two facts a live run found, and neither is optional.</b> C58: the workspace pull is a
-    /// <em>long poll</em> — once Roslyn has nothing new to say it simply holds the request, for
-    /// minutes, forever. An unbounded pull therefore turns a second
-    /// <c>getDiagnostics scope: "solution"</c> into a tool call that never returns. So the wait is
-    /// bounded, and a pull that is still held when the budget runs out is answered from the previous
-    /// report: Roslyn holding the request <em>means</em> "nothing has changed since I last told you",
-    /// which makes the cached report the current truth rather than a guess.
+    /// <b>One pass at a time, in the background.</b> Roslyn processes the workspace pull one source at a
+    /// time and, given a partial result token, sends each report the moment it is computed (C76). So the
+    /// first project- or solution-scoped call starts a pass, waits for it only as long as its budget,
+    /// and answers from whatever has arrived; the pass goes on, and the next call joins it and sees more.
+    /// A pass ends when Roslyn answers, when the backend or the scope changes, when it reaches
+    /// <see cref="PassCap"/>, or — warm — when it has streamed what the last answered pass did, which is
+    /// the moment Roslyn starts holding it (C58, C77).
     /// </para>
     /// <para>
-    /// C57: raising a diagnostic scope does not reach the pull that immediately follows it. The pull
-    /// after a scope change returns the old set and the one after <em>that</em> carries the new one,
-    /// so a scope change arms a second pull. Without it, <c>fixDiagnostics IDE0005 scope:
-    /// "solution"</c> reports "no occurrence" on a solution that has one — a confidently wrong
-    /// answer, which is the failure this product exists to remove.
+    /// <b>A change restarts it.</b> A pass started before this engine told Roslyn a file changed —
+    /// a tool's own edit, or one its watcher saw (D55) — reports what it computed before the change for
+    /// every project it had already passed, so the next call replaces it rather than joining it. The
+    /// re-walk costs Roslyn little: a held pass re-streamed 2,326 reports in 0.17 s (C77).
+    /// </para>
+    /// <para>
+    /// C57: raising a diagnostic scope does not reach the pull that immediately follows it. So after a
+    /// change the cache is dropped (its reports are the old scope's), the pass waits for Roslyn's
+    /// refresh and a settle before it starts, and a pass Roslyn answers inside
+    /// <see cref="ScopeConfirmBudget"/> that still looks like the old scope — no project reported at all,
+    /// or exactly the count from before — is sampled again. Without it,
+    /// <c>fixDiagnostics IDE0005 scope: "solution"</c> reports "no occurrence" on a solution that has
+    /// one — a confidently wrong answer, which is the failure this product exists to remove.
     /// </para>
     /// </remarks>
-    /// <param name="previousResultIds">Per-document result ids from a previous pull (C12).</param>
-    /// <param name="cancellationToken">The client's cancellation.</param>
-    public async Task<WorkspaceDiagnosticReport> WorkspaceDiagnosticAsync(
-        IReadOnlyList<PreviousResultId> previousResultIds,
+    /// <param name="projectPath">The project a project-scoped call asks about, or null for the solution.</param>
+    /// <param name="budget">How long this call waits for its scope to be covered.</param>
+    /// <param name="cancellationToken">The client's cancellation; it ends the wait, never the pass.</param>
+    public async Task<WorkspaceDiagnosticAnswer> WorkspaceDiagnosticAsync(
+        string? projectPath,
+        TimeSpan budget,
         CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(previousResultIds);
-
-        var report = await PullWorkspaceAsync(previousResultIds, HeldWorkspacePull, cancellationToken)
-            .ConfigureAwait(false);
-
-        bool again;
+        var started = _time.GetTimestamp();
+        bool scopeChanged;
 
         lock (_stateLock)
         {
-            // Remembered before the confirming samples, not after them. It is what makes those
-            // samples "warm" — that is, entitled to the short budget and to answering `null` when
-            // Roslyn holds them — and without it the very first call of a session would spend the
-            // whole first-pull budget on each of them and then refuse.
-            if (report is not null)
-            {
-                _lastWorkspaceReport = report;
-            }
-
-            again = _scopeChangedSincePull;
+            scopeChanged = _scopeChangedSincePull;
             _scopeChangedSincePull = false;
         }
 
-        if (again)
+        var baseline = -1;
+
+        if (scopeChanged)
         {
-            report = await ConfirmScopeChangeAsync(previousResultIds, report, cancellationToken)
-                .ConfigureAwait(false);
-        }
-
-        lock (_stateLock)
-        {
-            if (report is not null)
-            {
-                _lastWorkspaceReport = report;
-            }
-
-            return report ?? _lastWorkspaceReport ?? new WorkspaceDiagnosticReport();
-        }
-    }
-
-    /// <summary>
-    /// Keeps asking, after a scope change, until the answer actually changes or the budget runs out.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// C57 is why a single extra pull is not enough, and a loaded machine is why a fixed number of
-    /// them is not either. Raising the analyzer scope makes Roslyn run every analyzer over every
-    /// file, which takes seconds on a three-project fixture and much longer on a contended box; a
-    /// pull issued before that finishes answers with the set it had, and — the part that costs the
-    /// retries — a pull *waiting* when the new set lands is not woken by it. So the loop samples:
-    /// wait for Roslyn's own <c>workspace/diagnostic/refresh</c> where it sends one, settle, ask
-    /// again, and stop as soon as the report is no longer the one we started with.
-    /// </para>
-    /// <para>
-    /// "No longer the same" is measured as the number of diagnostics across the whole report. That
-    /// is a heuristic and it is the honest one available: the engine does not know which id the
-    /// caller is looking for, and a scope is only ever raised here, so more is the shape the change
-    /// takes. When the budget expires the first answer stands — a smaller true answer beats a call
-    /// that never returns.
-    /// </para>
-    /// </remarks>
-    private async Task<WorkspaceDiagnosticReport?> ConfirmScopeChangeAsync(
-        IReadOnlyList<PreviousResultId> previousResultIds,
-        WorkspaceDiagnosticReport? first,
-        CancellationToken cancellationToken)
-    {
-        var baseline = CountOf(first);
-        var started = _time.GetTimestamp();
-        var attempts = 0;
-
-        while (_time.GetElapsedTime(started) < ScopeConfirmBudget)
-        {
-            attempts++;
+            // Everything held was computed under the old scope, and a pass already running chose its
+            // sources under it too (C57): neither may answer for the new one.
+            baseline = _workspaceDiagnostics.DiagnosticCount;
+            StopPass(TakePass(), "the diagnostic scope changed under it");
+            _workspaceDiagnostics.Forget();
 
             await WaitForRefreshAsync(cancellationToken).ConfigureAwait(false);
             await Task.Delay(ScopeSettle, _time, cancellationToken).ConfigureAwait(false);
-
-            var confirmed = await PullWorkspaceAsync(previousResultIds, ScopeConfirmPull, cancellationToken)
-                .ConfigureAwait(false);
-
-            if (confirmed is null)
-            {
-                continue;
-            }
-
-            if (CountOf(confirmed) != baseline)
-            {
-                var elapsed = _time.GetElapsedTime(started).TotalSeconds;
-                Log.ScopeConfirmed(_logger, attempts, elapsed);
-
-                return confirmed;
-            }
-
-            first ??= confirmed;
         }
 
-        Log.ScopeUnconfirmed(_logger, attempts, ScopeConfirmBudget.TotalSeconds);
+        var projects = ResolveProjects();
+        var sampling = _time.GetTimestamp();
+        var samples = 0;
 
-        return first;
+        while (true)
+        {
+            samples++;
+            EnsurePass(restart: samples > 1);
+
+            await WaitForPassAsync(projects, projectPath, started, budget, cancellationToken).ConfigureAwait(false);
+
+            if (!scopeChanged || !LooksLikeTheOldScope(baseline))
+            {
+                if (samples > 1)
+                {
+                    var seconds = _time.GetElapsedTime(sampling).TotalSeconds;
+                    Log.ScopeConfirmed(_logger, samples, seconds);
+                }
+
+                break;
+            }
+
+            if (_time.GetElapsedTime(sampling) >= ScopeConfirmBudget || _time.GetElapsedTime(started) >= budget)
+            {
+                Log.ScopeUnconfirmed(_logger, samples, ScopeConfirmBudget.TotalSeconds);
+                break;
+            }
+
+            await WaitForRefreshAsync(cancellationToken).ConfigureAwait(false);
+            await Task.Delay(ScopeSettle, _time, cancellationToken).ConfigureAwait(false);
+        }
+
+        return _workspaceDiagnostics.Snapshot(projects, projectPath);
     }
 
-    /// <summary>How many diagnostics a report carries, across every document in it.</summary>
-    private static int CountOf(WorkspaceDiagnosticReport? report)
+    /// <summary>
+    /// Whether a pass Roslyn has answered still looks like it chose its sources under the scope before a
+    /// change (C57): no project reported at all, or exactly as many diagnostics as before.
+    /// </summary>
+    /// <remarks>
+    /// "No project" is exact for the compiler scope, because under <c>openFiles</c> a workspace pull has
+    /// no closed-file sources at all (<c>WorkspaceDocumentsAndProjectDiagnosticSourceProvider</c> in
+    /// dotnet/roslyn). The count is the heuristic D83 always used for the analyzer scope: a scope is only
+    /// ever raised here, so more is the shape the change takes, and when the budget expires the answer
+    /// stands.
+    /// </remarks>
+    /// <param name="baseline">The cache's diagnostic count before the change, or -1 when it held nothing.</param>
+    private bool LooksLikeTheOldScope(int baseline)
     {
-        if (report is null)
+        var answered = _workspaceDiagnostics.PassEnded && _workspaceDiagnostics.HasReference;
+
+        return answered
+               && (_workspaceDiagnostics.ProjectReportCount == 0
+                   || (baseline >= 0 && _workspaceDiagnostics.DiagnosticCount == baseline));
+    }
+
+    /// <summary>Waits until the query is covered, the pass ends, or the budget runs out.</summary>
+    private async Task WaitForPassAsync(
+        IReadOnlyList<WorkspaceProject> projects,
+        string? projectPath,
+        long started,
+        TimeSpan budget,
+        CancellationToken cancellationToken)
+    {
+        while (true)
         {
-            return -1;
+            Task progress;
+
+            lock (_stateLock)
+            {
+                // Taken before the checks below, so a signal raised between them is not lost.
+                progress = _passProgress.Task;
+            }
+
+            if (_workspaceDiagnostics.IsAnswered(projects, projectPath) || _workspaceDiagnostics.PassEnded)
+            {
+                return;
+            }
+
+            var remaining = budget - _time.GetElapsedTime(started);
+
+            if (remaining <= TimeSpan.Zero)
+            {
+                return;
+            }
+
+            try
+            {
+                await progress.WaitAsync(remaining, _time, cancellationToken).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                return;
+            }
+        }
+    }
+
+    /// <summary>Starts a pass unless one is running that no change has overtaken.</summary>
+    /// <param name="restart">Start a new one regardless: a confirming sample after a scope change.</param>
+    private void EnsurePass(bool restart)
+    {
+        WorkspacePass? stale;
+        WorkspacePass pass;
+
+        lock (_stateLock)
+        {
+            var epoch = Volatile.Read(ref _changeEpoch);
+
+            if (!restart && _pass is { } running && running.ChangeEpoch == epoch)
+            {
+                return;
+            }
+
+            stale = _pass;
+
+            pass = new WorkspacePass(
+                PassTokenPrefix + Guid.NewGuid().ToString("N"),
+                epoch,
+                new CancellationTokenSource(PassCap, _time));
+
+            _pass = pass;
+
+            // Begun under the lock that published the pass, so a report can never reach the cache under
+            // a token the cache has not been told about.
+            _workspaceDiagnostics.Begin(pass.Token);
         }
 
-        var total = 0;
+        StopPass(stale, "a file changed after it started");
 
-        foreach (var document in report.Items)
+        // Armed by the first report and pushed back by every one after it: silence before the stream
+        // starts is Roslyn computing, not holding (C77).
+        pass.Quiet = _time.CreateTimer(
+            static state => ((OwnedRoslynEngine) state!).OnPassQuiet(),
+            this,
+            Timeout.InfiniteTimeSpan,
+            Timeout.InfiniteTimeSpan);
+
+        Log.PassStarted(_logger, pass.Token);
+        _ = Task.Run(() => RunPassAsync(pass), CancellationToken.None);
+    }
+
+    /// <summary>Sends the pass's one request and records how it ended.</summary>
+    private async Task RunPassAsync(WorkspacePass pass)
+    {
+        try
         {
-            total += document.Items.Length;
+            var result = await AskAsync(
+                "workspace/diagnostic",
+                new WorkspaceDiagnosticRequest { PartialResultToken = pass.Token },
+                RoslynEngineJsonContext.Default.WorkspaceDiagnosticRequest,
+                pass.Cancellation.Token).ConfigureAwait(false);
+
+            // C76: with a token everything was streamed and the response carries nothing, but a build
+            // that buffered would put it all here, and it is merged the same way.
+            _workspaceDiagnostics.Answer(
+                pass.Token,
+                Read(result, RoslynEngineJsonContext.Default.WorkspaceDiagnosticReport)?.Items ?? []);
+
+            Log.PassAnswered(_logger, _workspaceDiagnostics.ProjectReportCount);
+        }
+        catch (OperationCanceledException)
+        {
+            _workspaceDiagnostics.Stop(
+                pass.Token,
+                pass.StopReason ?? $"it reached the {PassCap.TotalMinutes:0}-minute limit one pass is given");
+        }
+        catch (Exception exception) when (exception is IOException or RoslynRequestException or JsonException)
+        {
+            // The backend went away (D57, D96) or refused: the next call starts another pass on whatever
+            // backend there is then.
+            _workspaceDiagnostics.Stop(pass.Token, $"the language server stopped answering it ({exception.Message})");
+        }
+        finally
+        {
+            lock (_stateLock)
+            {
+                if (ReferenceEquals(_pass, pass))
+                {
+                    _pass = null;
+                }
+            }
+
+            pass.Dispose();
+            SignalPassProgress();
+        }
+    }
+
+    /// <summary>One batch of a pass's stream, off the read loop (C76).</summary>
+    private void OnPassReport(string token, JsonElement value)
+    {
+        // LSP's WorkspaceDiagnosticReportPartialResult, { items: [...] }; a bare array is read too, in
+        // case a build ever sends the items alone.
+        WorkspaceDocumentDiagnosticReport[]? items;
+
+        try
+        {
+            items = value.ValueKind switch
+            {
+                JsonValueKind.Object => value.Deserialize(RoslynEngineJsonContext.Default.WorkspaceDiagnosticReport)?.Items,
+                JsonValueKind.Array => value.Deserialize(RoslynEngineJsonContext.Default.WorkspaceDocumentDiagnosticReportArray),
+                _ => null,
+            };
+        }
+        catch (JsonException)
+        {
+            items = null;
         }
 
-        return total;
+        var progress = _workspaceDiagnostics.Accept(token, items ?? []);
+
+        if (!progress.Accepted)
+        {
+            Log.PassReportDropped(_logger, token);
+            return;
+        }
+
+        WorkspacePass? pass;
+
+        lock (_stateLock)
+        {
+            pass = _pass is { } current && string.Equals(current.Token, token, StringComparison.Ordinal) ? current : null;
+        }
+
+        pass?.Quiet?.Change(StalledPass, Timeout.InfiniteTimeSpan);
+
+        // Counted once the quiet timer has been pushed back, so whoever waits on the count sees the timer
+        // as this report left it.
+        Interlocked.Add(ref _streamedReports, items?.Length ?? 0);
+
+        if (progress.MatchesReference && _workspaceDiagnostics.CompleteHeld(token))
+        {
+            // Everything the last answered pass reported has been reported again, so whatever Roslyn
+            // does next is the hold (C77): the pass is complete, and the request is let go now.
+            Log.PassHeld(_logger, matched: true);
+            StopPass(pass is null ? null : TakePassIf(pass), "it had reported everything");
+        }
+
+        if (progress.ProjectArrived)
+        {
+            SignalPassProgress();
+        }
+    }
+
+    /// <summary>A pass that had started streaming went <see cref="StalledPass"/> without a report.</summary>
+    private void OnPassQuiet()
+    {
+        WorkspacePass? pass;
+
+        lock (_stateLock)
+        {
+            pass = _pass;
+        }
+
+        if (pass is null)
+        {
+            return;
+        }
+
+        if (_workspaceDiagnostics.CompleteHeld(pass.Token, ResolveProjects()))
+        {
+            Log.PassHeld(_logger, matched: true);
+            StopPass(TakePassIf(pass), "it had reported everything");
+            SignalPassProgress();
+            return;
+        }
+
+        if (_workspaceDiagnostics.HasReference)
+        {
+            // Warm, short of what the last answered pass reported, and silent for a minute: the anomaly
+            // StalledPass exists for. The request is let go, as D83 has always let a held pull go, and
+            // the next call starts another pass that re-walks what is already computed.
+            Log.PassHeld(_logger, matched: false);
+            var taken = TakePassIf(pass);
+            _workspaceDiagnostics.Stop(pass.Token, $"Roslyn sent nothing more for {StalledPass.TotalSeconds:0} s");
+            StopPass(taken, "it went quiet");
+            SignalPassProgress();
+        }
+    }
+
+    /// <summary>Detaches the running pass, if any, so nothing else can stop or join it.</summary>
+    private WorkspacePass? TakePass()
+    {
+        lock (_stateLock)
+        {
+            var pass = _pass;
+            _pass = null;
+            return pass;
+        }
+    }
+
+    /// <summary>Detaches a pass only if it is still the running one.</summary>
+    private WorkspacePass? TakePassIf(WorkspacePass pass)
+    {
+        lock (_stateLock)
+        {
+            if (!ReferenceEquals(_pass, pass))
+            {
+                return null;
+            }
+
+            _pass = null;
+            return pass;
+        }
+    }
+
+    /// <summary>Cancels a detached pass's request; Roslyn is told to stop as well (D126).</summary>
+    private static void StopPass(WorkspacePass? pass, string reason)
+    {
+        if (pass is null)
+        {
+            return;
+        }
+
+        pass.StopReason ??= reason;
+
+        try
+        {
+            pass.Cancellation.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // It ended on its own in the meantime.
+        }
+    }
+
+    /// <summary>Wakes every call waiting on a pass, and arms the next signal.</summary>
+    private void SignalPassProgress()
+    {
+        TaskCompletionSource signal;
+
+        lock (_stateLock)
+        {
+            signal = _passProgress;
+            _passProgress = Completion();
+        }
+
+        signal.TrySetResult();
+    }
+
+    /// <summary>Forgets every pass and every report: the backend they describe has gone (D98).</summary>
+    private void ForgetWorkspaceDiagnostics(string reason)
+    {
+        // A new Roslyn is a change too: whatever a tool kept from the old one is stale (D126).
+        Interlocked.Increment(ref _changeEpoch);
+        StopPass(TakePass(), reason);
+        _workspaceDiagnostics.Forget();
+        SignalPassProgress();
     }
 
     /// <summary>
@@ -930,64 +1214,29 @@ internal sealed partial class OwnedRoslynEngine
         }
     }
 
-    /// <summary>One bounded pull, or <see langword="null"/> when Roslyn was still holding it.</summary>
-    /// <param name="previousResultIds">What the caller already has (C12).</param>
-    /// <param name="warmBudget">How long to wait once a previous report exists to fall back on.</param>
-    /// <param name="cancellationToken">The client's cancellation.</param>
-    private async Task<WorkspaceDiagnosticReport?> PullWorkspaceAsync(
-        IReadOnlyList<PreviousResultId> previousResultIds,
-        TimeSpan warmBudget,
-        CancellationToken cancellationToken)
+    /// <summary>One workspace diagnostic pass: its token, its cancellation, and its quiet timer (D126).</summary>
+    private sealed class WorkspacePass(string token, int changeEpoch, CancellationTokenSource cancellation) : IDisposable
     {
-        bool warm;
+        /// <summary>The partial result token every report of the pass arrives under.</summary>
+        internal string Token { get; } = token;
 
-        lock (_stateLock)
+        /// <summary>The engine's change count when the pass started; a later change overtakes it.</summary>
+        internal int ChangeEpoch { get; } = changeEpoch;
+
+        /// <summary>Cancels the request: at <see cref="PassCap"/>, on a change, or once it is held.</summary>
+        internal CancellationTokenSource Cancellation { get; } = cancellation;
+
+        /// <summary>Fires when a warm pass has gone quiet (C77).</summary>
+        internal ITimer? Quiet { get; set; }
+
+        /// <summary>Why it was stopped, for the note a partial answer carries.</summary>
+        internal string? StopReason { get; set; }
+
+        public void Dispose()
         {
-            warm = _lastWorkspaceReport is not null;
+            Quiet?.Dispose();
+            Cancellation.Dispose();
         }
-
-        var budget = warm
-            ? warmBudget
-            : TimeSpan.FromSeconds(Math.Max(_options.ReadyTimeoutSeconds, DefaultFirstWorkspacePull.TotalSeconds));
-
-        using var timeout = new CancellationTokenSource(budget, _time);
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
-
-        JsonElement result;
-
-        try
-        {
-            result = await AskAsync(
-                "workspace/diagnostic",
-                new WorkspaceDiagnosticRequest
-                {
-                    PreviousResultIds = [.. previousResultIds.Select(previous =>
-                        new PreviousResultIdShape { Uri = previous.Uri, Value = previous.Value })],
-                },
-                RoslynEngineJsonContext.Default.WorkspaceDiagnosticRequest,
-                linked.Token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            Log.WorkspacePullHeld(_logger, budget.TotalSeconds, warm);
-
-            if (!warm)
-            {
-                // Nothing to fall back on, so answering with an empty report would tell a model that
-                // a solution it has never looked at compiles cleanly. That is the confidently-wrong
-                // answer this product exists to remove; a refusal that names a cheaper scope is not.
-                throw new McpException(
-                    $"Roslyn did not finish the first solution-wide diagnostic pass within "
-                    + $"{budget.TotalSeconds:0} s, so there is no answer to give — an empty list here would "
-                    + "mean 'nothing was found', not 'nothing was looked at'. Ask for scope: \"project\" or "
-                    + "scope: \"file\", or raise CLAUDE_ROSLYN_LSP_READY_TIMEOUT_SECONDS if this solution is "
-                    + "simply large.");
-            }
-
-            return null;
-        }
-
-        return Read(result, RoslynEngineJsonContext.Default.WorkspaceDiagnosticReport);
     }
 
     /// <inheritdoc />
@@ -1181,6 +1430,9 @@ internal sealed partial class OwnedRoslynEngine
         // reload reads the disk — but the call that wrote them is somebody using the workspace.
         _recycler.RecordActivity();
 
+        // A workspace pass that started before this has already reported some of these files (D126).
+        Interlocked.Increment(ref _changeEpoch);
+
         var events = new List<FileEventShape>(changes.Count + 1);
         var nudged = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -1304,7 +1556,15 @@ internal sealed partial class OwnedRoslynEngine
     string? IAdapterChannel.WorkspaceRoot => _workspaceRoot;
 
     /// <inheritdoc />
-    void IAdapterChannel.NotifyServer(ReadOnlyMemory<byte> body) => Server?.Post(body);
+    /// <remarks>
+    /// Only the watcher sends through here (D55), so every call is a change on disk that a running
+    /// workspace pass may already have reported on (D126).
+    /// </remarks>
+    void IAdapterChannel.NotifyServer(ReadOnlyMemory<byte> body)
+    {
+        Interlocked.Increment(ref _changeEpoch);
+        Server?.Post(body);
+    }
 
     /// <inheritdoc />
     /// <remarks>There is no LSP client in this process; an MCP client asks rather than being told.</remarks>
@@ -1615,12 +1875,13 @@ internal sealed partial class OwnedRoslynEngine
             // report is not a fallback any more: a pull the new process holds means "nothing new
             // since I last told you", and this process has told us nothing yet (C58).
             _backendProcessId = null;
-            _lastWorkspaceReport = null;
             _hostBackendSeen = null;
 
             retired = _retired;
             _retired = null;
         }
+
+        ForgetWorkspaceDiagnostics("the language server was relaunched");
 
         if (retired is not null)
         {
@@ -1740,6 +2001,16 @@ internal sealed partial class OwnedRoslynEngine
 
             default:
                 break;
+        }
+
+        // This engine's own workspace pass streaming (C76, D126). Consumed here: the handler table would
+        // log it as work-done progress, and a shared host has no client to route it to.
+        if (string.Equals(info.Method, "$/progress", StringComparison.Ordinal)
+            && PartialResults.TryReadProgress(body, out var token, out var value)
+            && token.StartsWith(PassTokenPrefix, StringComparison.Ordinal))
+        {
+            OnPassReport(token, value);
+            return;
         }
 
         Observe(body, info);
@@ -2068,6 +2339,8 @@ internal sealed partial class OwnedRoslynEngine
             return;
         }
 
+        bool forget;
+
         lock (_stateLock)
         {
             (int? ProcessId, int Recycles) seen = (host.ProcessId, host.Recycles);
@@ -2075,11 +2348,8 @@ internal sealed partial class OwnedRoslynEngine
             // A host that is stopping or relaunching its Roslyn has no backend the report could be
             // about, and a running one under a different process id or recycle count is a backend
             // this engine has never been answered by.
-            if (host.State != BackendStatus.RunningState
-                || (_hostBackendSeen is { } previous && previous != seen))
-            {
-                _lastWorkspaceReport = null;
-            }
+            forget = host.State != BackendStatus.RunningState
+                     || (_hostBackendSeen is { } previous && previous != seen);
 
             _hostBackendSeen = seen;
 
@@ -2087,6 +2357,12 @@ internal sealed partial class OwnedRoslynEngine
             {
                 _backendProcessId = processId;
             }
+        }
+
+        if (forget)
+        {
+            // And a pass forwarded to the old one is cancelled, so the host stops forwarding it (D126).
+            ForgetWorkspaceDiagnostics("the shared host's language server changed");
         }
     }
 
@@ -2670,10 +2946,27 @@ internal sealed partial class OwnedRoslynEngine
         [LoggerMessage(
             EventId = 5113,
             Level = LogLevel.Debug,
-            Message = "Roslyn was still holding the workspace diagnostic pull after {Seconds:0} s, which " +
-                      "means it has nothing new to report (C58); answering from the previous report " +
-                      "(had one: {Warm}).")]
-        internal static partial void WorkspacePullHeld(ILogger logger, double seconds, bool warm);
+            Message = "The workspace diagnostic pass is being held by Roslyn (C58, C77); it is let go " +
+                      "(it reported everything the last answered pass did: {Matched}).")]
+        internal static partial void PassHeld(ILogger logger, bool matched);
+
+        [LoggerMessage(
+            EventId = 5123,
+            Level = LogLevel.Debug,
+            Message = "Started a workspace diagnostic pass under token {Token} (D126).")]
+        internal static partial void PassStarted(ILogger logger, string token);
+
+        [LoggerMessage(
+            EventId = 5124,
+            Level = LogLevel.Information,
+            Message = "Roslyn answered a workspace diagnostic pass after {Count} project-file report(s) (C76).")]
+        internal static partial void PassAnswered(ILogger logger, int count);
+
+        [LoggerMessage(
+            EventId = 5125,
+            Level = LogLevel.Trace,
+            Message = "Dropped a workspace diagnostic report for {Token}, a pass that has been replaced.")]
+        internal static partial void PassReportDropped(ILogger logger, string token);
 
         [LoggerMessage(
             EventId = 5116,

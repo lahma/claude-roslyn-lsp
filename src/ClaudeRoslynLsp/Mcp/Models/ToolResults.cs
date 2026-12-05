@@ -299,8 +299,11 @@ internal sealed record DiagnosticCounts(int Error, int Warning, int Information,
 /// <param name="TotalCount">How many diagnostics matched before the cap.</param>
 /// <param name="Counts">Severity counts over everything that matched.</param>
 /// <param name="Diagnostics">This page, sorted by file then position.</param>
-/// <param name="HasMore">Whether the cap cut the list.</param>
-/// <param name="Note">The design-time caveat, and what to do next.</param>
+/// <param name="HasMore">
+/// Whether there may be more than this list: the cap cut it, or the analysis pass behind a project or
+/// solution answer has not covered its scope yet (D126) — the note says which.
+/// </param>
+/// <param name="Note">The design-time caveat, and what to do next; a partial answer's coverage first.</param>
 internal sealed record DiagnosticsResult(
     string Status,
     string Scope,
@@ -308,7 +311,15 @@ internal sealed record DiagnosticsResult(
     DiagnosticCounts? Counts = null,
     IReadOnlyList<DiagnosticEntry>? Diagnostics = null,
     bool HasMore = false,
-    string? Note = null);
+    string? Note = null)
+{
+    /// <summary>
+    /// Whether the answer does not cover its whole scope (D126). Not serialized: a model reads that in
+    /// <c>status</c>, <c>hasMore</c> and the note, and <c>fixDiagnostics</c> reads it here so that
+    /// "not found yet" is never reported as "not there".
+    /// </summary>
+    internal bool Incomplete { get; init; }
+}
 
 /// <summary>One offered code action.</summary>
 /// <param name="Id">The short stable id to pass to <c>applyCodeAction</c>.</param>

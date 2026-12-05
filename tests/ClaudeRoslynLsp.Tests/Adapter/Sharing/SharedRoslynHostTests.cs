@@ -6,6 +6,7 @@ using ClaudeRoslynLsp.Adapter.Sharing;
 using ClaudeRoslynLsp.Configuration;
 using ClaudeRoslynLsp.Protocol;
 using ClaudeRoslynLsp.Testing;
+using ClaudeRoslynLsp.Tests.Testing;
 
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -420,6 +421,69 @@ public class SharedRoslynHostTests
     }
 
     /// <summary>
+    /// D126: a result streamed under the partial result token one client's forwarded request carried goes
+    /// to that client, ahead of its response, and to nobody else — not the other attached client, and
+    /// not as a broadcast. The token crosses unchanged, as the request did.
+    /// </summary>
+    [Test]
+    public async Task AStreamedResultGoesOnlyToTheClientWhoseRequestCarriedItsToken()
+    {
+        var calculator = Path.GetFullPath("/w/Fixture/Fixture.Core/Calculator.cs");
+        var project = Path.GetFullPath("/w/Fixture/Fixture.Core/Fixture.Core.csproj");
+
+        var pass = new ScriptedWorkspacePass
+        {
+            Plan = _ =>
+            (
+                [
+                    ScriptedWorkspacePass.Report(calculator, ScriptedWorkspacePass.Diagnostic("CS0168", 3, "unused")),
+                    ScriptedWorkspacePass.Report(project),
+                ],
+                true
+            ),
+        };
+
+        var script = FakeRoslynScript.Roslyn512Startup(projectLoadDelay: null);
+        script.Responders["workspace/diagnostic"] = pass.Respond;
+
+        await using var harness = await HostHarness.StartAsync(script);
+        await using var asking = harness.Attach();
+        await using var other = harness.Attach();
+
+        await asking.HandshakeAsync(1);
+        await other.HandshakeAsync(1);
+
+        harness.Backend.CompleteProjectInitialization();
+        await WaitUntilAsync(() => harness.Session.Gate.IsOpen);
+
+        var answered = await asking.RequestAsync(
+            2,
+            "workspace/diagnostic",
+            """{"previousResultIds":[],"partialResultToken":"attached-pass"}""");
+
+        Assert.That(answered.GetProperty("result").GetProperty("items").GetArrayLength(), Is.Zero);
+        Assert.That(pass.Pulls.Single().Token, Is.EqualTo("attached-pass"));
+
+        var received = asking.Received;
+        var streamed = received
+            .Select(static (message, index) => (message, index))
+            .Where(static entry => entry.message.TryGetProperty("method", out var method) && method.GetString() == "$/progress")
+            .ToArray();
+
+        Assert.That(streamed, Has.Length.EqualTo(2));
+        Assert.That(streamed.Select(static entry => entry.message.GetProperty("params")[0].GetString()), Has.All.EqualTo("attached-pass"));
+
+        var response = received.FindIndex(static message =>
+            message.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.Number && id.GetInt32() == 2);
+
+        Assert.That(streamed.Max(static entry => entry.index), Is.LessThan(response), "the stream arrives ahead of the answer");
+
+        // A round trip on the other client, so anything wrongly routed to it would have arrived by now.
+        await other.RequestAsync(3, "textDocument/definition", Position());
+        Assert.That(other.Methods, Has.None.EqualTo("$/progress"));
+    }
+
+    /// <summary>
     /// A script whose Roslyn narrates a save: one log line and one diagnostics refresh.
     /// </summary>
     /// <remarks>
@@ -696,6 +760,18 @@ public class SharedRoslynHostTests
             _end = end;
             _writer = new LspFrameWriter(end.Output);
             _reading = Task.Run(ReadLoopAsync, CancellationToken.None);
+        }
+
+        /// <summary>Every message the host has sent this client, in arrival order.</summary>
+        internal List<JsonElement> Received
+        {
+            get
+            {
+                lock (_lock)
+                {
+                    return [.. _received];
+                }
+            }
         }
 
         /// <summary>Every method the host has sent this client.</summary>

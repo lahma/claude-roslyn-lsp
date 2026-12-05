@@ -100,8 +100,8 @@ internal static class CallHierarchyQuery
                 direction,
                 Calls: [],
                 Note: $"Roslyn has no call hierarchy for {resolved.Match.Name} ({resolved.Match.Kind}): it has one for a "
-                      + "method, a constructor, a property or a field, not for a type or a local (C75). findReferences lists "
-                      + "every use of anything.");
+                      + "method, a constructor, a property or a field, not for a type or a local. findReferences lists every "
+                      + "use of anything.");
         }
 
         var collected = new Collected(context.Guard);

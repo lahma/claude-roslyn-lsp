@@ -111,10 +111,21 @@ after a load pulled within 250 ms, and on the fixture to half of ten back-to-bac
 - **What it skips.** A workspace that has not loaded, which reads the disk anyway and would put a
   document opened early in misc files (C28). A batch that adds or removes a document: handing over the
   file a type left would lose the type before C33's nudge adds the file it moved into, where the
-  notification alone lets Roslyn apply the rewrite behind that evaluation (C82). A file replaced by
-  rename counts as created, because the bridge reports a rename as a deletion and a creation, so
-  `sed -i` keeps C80's window, and so do this product's own writes, which D128 has handed over already
-  (C84). And a batch of more than `FileWatchBridge.MaxHandOver` changed documents.
+  notification alone lets Roslyn apply the rewrite behind that evaluation (C82). And a batch of more
+  than `FileWatchBridge.MaxHandOver` changed documents.
+- **A file replaced in place** (amended 2026-12-06, C85). A temporary file moved over its target — this
+  product's applier, `sed -i` — reaches a Windows watcher as the target deleted and created. Reported so,
+  it drew C33's nudge, and every MCP edit reloaded each project it touched, 1.5-2.6 s (C84); and it
+  kept the batch from being handed over. So `FileWatchBridge.Flush` reports a path the batch deleted and
+  created again as changed, once, when it was there before (its first event is not a creation) and is
+  there now: no nudge, and handed over. Roslyn reads an entry's path, never its type (C85), so it loses
+  nothing. A path created first or gone at the end keeps its events. Measured: an MCP rename no longer
+  draws a reload of the projects it touched (Quartz.NET's core project, 1.9-2.2 s a rename), and a
+  caller pulled straight after `sed -i` was clean 12 times of 12 where it had been stale every time.
+  Two costs stay. Roslyn's own watch reloads some projects, the fixture's single-target ones, on any
+  change to their sources, whatever the bridge says (C85). And an MCP edit is handed over twice, by
+  D128 and then by the watcher, which made the next Quartz.NET pull about 0.1 s slower. Linux reports such a move as a creation alone, which the bridge
+  cannot tell from a new file, so there it keeps the nudge.
 - **Sixty-four.** An agent edits one file per call, and a scripted edit a few dozen; Quartz.NET's widest
   rename is 38 files. On Quartz.NET 64 files cost 12-13 ms in the bridge, and Roslyn's compiling them
   made the next pull 0.6-0.7 s slower than a settled one, a price a correct answer pays anyway (C84). A

@@ -186,7 +186,7 @@ public class FileWatchBridgeTests
         var project = workspace.File_("Hello.Core/Hello.Core.csproj", "<Project />");
         workspace.File_("Hello.Core/Existing.cs", "class E { }");
 
-        var channel = new StubAdapterChannel { WorkspaceRoot = workspace.Root };
+        var channel = NotLoadedChannel(workspace);
 
         // The system clock here, not a hand-driven one: what this case proves is that a real
         // FileSystemWatcher delivers, and a fake clock would only prove the batching again.
@@ -340,7 +340,7 @@ public class FileWatchBridgeTests
                 ["**/*.cs", $"{project}.csproj"]));
         }
 
-        var channel = new StubAdapterChannel { WorkspaceRoot = workspace.Root };
+        var channel = NotLoadedChannel(workspace);
 
         using var bridge = new FileWatchBridge(
             () => workspace.Root,
@@ -408,10 +408,34 @@ public class FileWatchBridgeTests
         Assert.That(opened.GetProperty("uri").GetString(), Is.EqualTo(uri));
         Assert.That(opened.GetProperty("text").GetString(), Is.EqualTo("class Calculator { int Calculate() => 42; }"));
         Assert.That(sent[2].GetProperty("params").GetProperty("textDocument").GetProperty("uri").GetString(), Is.EqualTo(uri));
+    }
 
-        // Flushed once, the batch is gone: a second flush, with nothing pending, sends nothing.
+    /// <summary>A flush takes the whole batch: a second one, with nothing pending, sends nothing.</summary>
+    /// <remarks>
+    /// Without a watcher, because a write in place reaches a Windows watcher as two events a moment
+    /// apart, and the second can land between two flushes.
+    /// </remarks>
+    [Test]
+    public void ASecondFlushWithNothingPendingSendsNothing()
+    {
+        using var workspace = TempWorkspace.Create("watch-flush-twice");
+
+        workspace.File_("Hello.Core/Hello.Core.csproj", "<Project />");
+
+        var channel = new StubAdapterChannel { WorkspaceRoot = workspace.Root };
+
+        using var bridge = new FileWatchBridge(
+            () => workspace.Root,
+            new DocumentMirror(NullLogger.Instance),
+            channel,
+            new Testing.TestTimeProvider(),
+            NullLogger.Instance);
+
+        bridge.Resynchronise();
         bridge.Flush();
-        Assert.That(channel.ToServer, Has.Count.EqualTo(3));
+        bridge.Flush();
+
+        Assert.That(channel.ToServer, Has.Count.EqualTo(1));
     }
 
     /// <summary>
@@ -501,16 +525,191 @@ public class FileWatchBridgeTests
         Assert.That(channel.ToServer.SelectMany(Changes).Count(), Is.EqualTo(paths.Length));
     }
 
+    // ------------------------------------------------------------------ a file replaced in place (C85)
+
+    /// <summary>
+    /// C85: a file deleted and created again under the same path — what <c>sed -i</c> and this
+    /// product's own applier look like to a Windows watcher — is one <c>Changed</c>: no project nudge,
+    /// so no project reload, and handed over like any other change (D129).
+    /// </summary>
+    /// <remarks>
+    /// Written as a deletion and a creation, which every operating system reports as such, so the rule
+    /// is proven on Linux too; the next case proves that a real move over the file is that on Windows.
+    /// </remarks>
+    [Test]
+    public async Task AFileDeletedAndCreatedAgainIsReportedAsChangedAndHandedOver()
+    {
+        using var workspace = TempWorkspace.Create("watch-replaced");
+
+        workspace.File_("Hello.Core/Hello.Core.csproj", "<Project />");
+        var path = workspace.File_("Hello.Core/Calculator.cs", "class Calculator { int Compute() => 42; }");
+        var uri = new Uri(path).AbsoluteUri;
+
+        var (bridge, channel, observed) = WatchOnHandMovedClock(workspace, ReadinessState.ProjectsLoaded);
+        using var _ = bridge;
+
+        File.Delete(path);
+        File.WriteAllText(path, "class Calculator { int Calculate() => 42; }");
+        await WaitAsync(() => Delivered(observed, uri, FileWatchBridge.Deleted, FileWatchBridge.Created), Cancellation);
+
+        bridge.Flush();
+
+        AssertReplacedAndHandedOver(channel, uri, "class Calculator { int Calculate() => 42; }");
+    }
+
+    /// <summary>
+    /// The write the applier makes (<c>WorkspaceEditApplier.WriteAtomically</c>): a temporary file moved
+    /// over the target, which a Windows watcher reports as the target deleted and then renamed into
+    /// place (C85).
+    /// </summary>
+    [Test]
+    public async Task AFileMovedOverItsTargetIsReportedAsChangedAndHandedOver()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Ignore("inotify reports a move over a file as the move alone, with nothing deleted, so there it is a creation (C85).");
+        }
+
+        using var workspace = TempWorkspace.Create("watch-moved-over");
+
+        workspace.File_("Hello.Core/Hello.Core.csproj", "<Project />");
+        var path = workspace.File_("Hello.Core/Calculator.cs", "class Calculator { int Compute() => 42; }");
+        var uri = new Uri(path).AbsoluteUri;
+
+        var (bridge, channel, observed) = WatchOnHandMovedClock(workspace, ReadinessState.ProjectsLoaded);
+        using var _ = bridge;
+
+        var temporary = path + ".claude-roslyn-lsp-0123abcd.tmp";
+        File.WriteAllText(temporary, "class Calculator { int Calculate() => 42; }");
+        File.Move(temporary, path, overwrite: true);
+        await WaitAsync(() => Delivered(observed, uri, FileWatchBridge.Deleted, FileWatchBridge.Created), Cancellation);
+
+        bridge.Flush();
+
+        AssertReplacedAndHandedOver(channel, uri, "class Calculator { int Calculate() => 42; }");
+    }
+
+    /// <summary>
+    /// A file deleted, created and deleted again is gone when the batch goes out: Roslyn has to lose it,
+    /// so it keeps its events and the project nudge, and nothing is handed over (C82).
+    /// </summary>
+    [Test]
+    public async Task AFileGoneWhenTheBatchGoesOutStaysDeleted()
+    {
+        using var workspace = TempWorkspace.Create("watch-replaced-gone");
+
+        workspace.File_("Hello.Core/Hello.Core.csproj", "<Project />");
+        var path = workspace.File_("Hello.Core/Square.cs", "class Square { }");
+        var uri = new Uri(path).AbsoluteUri;
+
+        var (bridge, channel, observed) = WatchOnHandMovedClock(workspace, ReadinessState.ProjectsLoaded);
+        using var _ = bridge;
+
+        File.Delete(path);
+        File.WriteAllText(path, "class Square { int x; }");
+        File.Delete(path);
+        await WaitAsync(
+            () => Delivered(observed, uri, FileWatchBridge.Deleted, FileWatchBridge.Created, FileWatchBridge.Deleted),
+            Cancellation);
+
+        bridge.Flush();
+
+        var changes = channel.ToServer.SelectMany(Changes).ToArray();
+
+        Assert.That(channel.ToServer.Select(Method), Is.EqualTo(NotificationOnly));
+        Assert.That(changes, Does.Contain((uri, FileWatchBridge.Deleted)));
+        Assert.That(changes, Does.Contain((uri, FileWatchBridge.Created)));
+        Assert.That(
+            changes,
+            Has.Some.Matches<(string Uri, int Type)>(x => x.Uri.EndsWith("Hello.Core.csproj", StringComparison.Ordinal)));
+    }
+
+    /// <summary>
+    /// A file whose first event in the batch is its creation was not there before: whatever happened to
+    /// it after, it is new to Roslyn and needs the project nudge to join (C33).
+    /// </summary>
+    [Test]
+    public async Task ANewFileCreatedDeletedAndCreatedAgainStaysCreated()
+    {
+        using var workspace = TempWorkspace.Create("watch-new-twice");
+
+        workspace.File_("Hello.Core/Hello.Core.csproj", "<Project />");
+        var path = Path.Combine(workspace.Root, "Hello.Core", "Triangle.cs");
+        var uri = new Uri(path).AbsoluteUri;
+
+        var (bridge, channel, observed) = WatchOnHandMovedClock(workspace, ReadinessState.ProjectsLoaded);
+        using var _ = bridge;
+
+        File.WriteAllText(path, "class Triangle { }");
+        File.Delete(path);
+        File.WriteAllText(path, "class Triangle { int x; }");
+        await WaitAsync(
+            () => Delivered(observed, uri, FileWatchBridge.Created, FileWatchBridge.Deleted, FileWatchBridge.Created),
+            Cancellation);
+
+        bridge.Flush();
+
+        var changes = channel.ToServer.SelectMany(Changes).ToArray();
+
+        Assert.That(channel.ToServer.Select(Method), Is.EqualTo(NotificationOnly));
+        Assert.That(changes, Does.Contain((uri, FileWatchBridge.Created)));
+        Assert.That(
+            changes,
+            Has.Some.Matches<(string Uri, int Type)>(x => x.Uri.EndsWith("Hello.Core.csproj", StringComparison.Ordinal)
+                 && x.Type == FileWatchBridge.Changed));
+    }
+
+    /// <summary>
+    /// What a batch holding one replaced file sends: the file once, as changed, with no project nudge,
+    /// then its hand-over with the text now on disk.
+    /// </summary>
+    private static void AssertReplacedAndHandedOver(StubAdapterChannel channel, string uri, string text)
+    {
+        var sent = channel.ToServer;
+
+        Assert.That(sent.Select(Method), Is.EqualTo(NotificationThenHandOver));
+        Assert.That(Changes(sent[0]), Is.EqualTo(new[] { (uri, FileWatchBridge.Changed) }));
+
+        var opened = sent[1].GetProperty("params").GetProperty("textDocument");
+
+        Assert.That(opened.GetProperty("uri").GetString(), Is.EqualTo(uri));
+        Assert.That(opened.GetProperty("text").GetString(), Is.EqualTo(text));
+    }
+
+    /// <summary>Whether the watcher delivered these change types for a file, in this order, others between.</summary>
+    private static bool Delivered(
+        System.Collections.Concurrent.ConcurrentDictionary<string, System.Collections.Concurrent.ConcurrentQueue<int>> observed,
+        string uri,
+        params ReadOnlySpan<int> sequence)
+    {
+        if (!observed.TryGetValue(uri, out var types))
+        {
+            return false;
+        }
+
+        var next = 0;
+
+        foreach (var type in types)
+        {
+            if (next < sequence.Length && type == sequence[next])
+            {
+                next++;
+            }
+        }
+
+        return next == sequence.Length;
+    }
+
     /// <summary>
     /// Stands a bridge up over <c>Hello.Core</c> with a real watcher and a hand-moved clock, and records
-    /// every URI the watcher delivers.
+    /// the change types the watcher delivers for each URI, in order.
     /// </summary>
-    private static (FileWatchBridge Bridge, StubAdapterChannel Channel, System.Collections.Concurrent.ConcurrentDictionary<string, bool> Observed)
+    private static (FileWatchBridge Bridge, StubAdapterChannel Channel, System.Collections.Concurrent.ConcurrentDictionary<string, System.Collections.Concurrent.ConcurrentQueue<int>> Observed)
         WatchOnHandMovedClock(TempWorkspace workspace, ReadinessState readiness)
     {
         var channel = new StubAdapterChannel { WorkspaceRoot = workspace.Root, Readiness = readiness };
         var time = new Testing.TestTimeProvider();
-        var observed = new System.Collections.Concurrent.ConcurrentDictionary<string, bool>(StringComparer.Ordinal);
+        var observed = new System.Collections.Concurrent.ConcurrentDictionary<string, System.Collections.Concurrent.ConcurrentQueue<int>>(StringComparer.Ordinal);
 
         var bridge = new FileWatchBridge(
             () => workspace.Root,
@@ -519,7 +718,7 @@ public class FileWatchBridgeTests
             time,
             NullLogger.Instance);
 
-        bridge.ChangeObserved += uri => observed[uri] = true;
+        bridge.ChangeObserved += (uri, type) => observed.GetOrAdd(uri, _ => new()).Enqueue(type);
 
         bridge.Schedule([new CollapsedWatcher(
             new Uri(Path.Combine(workspace.Root, "Hello.Core") + Path.DirectorySeparatorChar).AbsoluteUri,
@@ -531,6 +730,14 @@ public class FileWatchBridgeTests
 
         return (bridge, channel, observed);
     }
+
+    /// <summary>
+    /// A channel to a Roslyn that has not loaded, for the cases on the system clock: a late event can
+    /// make a second batch, and before the load no batch carries a hand-over, so every message is a
+    /// <c>workspace/didChangeWatchedFiles</c>. The hand-over (D129) is proven on the hand-moved clock.
+    /// </summary>
+    private static StubAdapterChannel NotLoadedChannel(TempWorkspace workspace) =>
+        new() { WorkspaceRoot = workspace.Root, Readiness = ReadinessState.RoslynInitialized };
 
     /// <summary>A sent message's method.</summary>
     private static string Method(JsonElement message) => message.GetProperty("method").GetString()!;

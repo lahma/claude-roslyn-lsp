@@ -114,7 +114,8 @@ pipes with a really launched Roslyn, run in phases (D59), asserting definition, 
 implementations, workspaceSymbol, call hierarchy and hover; implementation into a
 `[GeneratedRegex]` partial answered as a readable file, and a hover on it (D120); a real CS0029 pushed after `didOpen` and
 gone after the `didChange` that fixes it; a file written with `File.WriteAllText` found by
-`workspace/symbol`; Roslyn killed mid-session and the next question still answered; and a shutdown
+`workspace/symbol`; a request with `"params": null` answered by the Roslyn that loaded (C86);
+Roslyn killed mid-session and the next question still answered; and a shutdown
 inside its budget. Every phase prints its timing, and the run ends with the child's peak working set,
 which is C38 re-measured.
 

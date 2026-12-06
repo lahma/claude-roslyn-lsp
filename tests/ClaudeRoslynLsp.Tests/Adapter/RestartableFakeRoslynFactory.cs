@@ -138,6 +138,32 @@ internal sealed class RestartableFakeRoslynFactory : IRoslynConnectionFactory
     /// <param name="server">Which backend.</param>
     internal static IReadOnlyList<string> MessagesOf(FakeRoslynServer server) => server.ReceivedMessages;
 
+    /// <summary>
+    /// The standard startup script with one method that ends the backend with the request in hand and
+    /// unanswered, the way C86's message ends Roslyn's process.
+    /// </summary>
+    /// <param name="method">The method that kills it.</param>
+    /// <param name="kill">Ends the backend's stream, as the factory's <c>Kill</c> does.</param>
+    internal static FakeRoslynScript ScriptDyingOn(string method, Action kill)
+    {
+        var script = FakeRoslynScript.Roslyn512Startup(projectLoadDelay: null);
+
+        return new FakeRoslynScript
+        {
+            InitializeResult = script.InitializeResult,
+            Steps = script.Steps,
+            ProjectLoadDelay = script.ProjectLoadDelay,
+            Responders = new Dictionary<string, FakeRoslynResponder>(script.Responders, StringComparer.Ordinal)
+            {
+                [method] = (_, _) =>
+                {
+                    kill();
+                    return FakeRoslynScript.Deferred;
+                },
+            },
+        };
+    }
+
     /// <summary>Builds a script that also answers <c>textDocument/diagnostic</c>.</summary>
     /// <remarks>
     /// The real server answers a pull with a full report or an <c>unchanged</c> one; the default

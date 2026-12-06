@@ -36,6 +36,16 @@ internal sealed class PendingRequest
     /// </remarks>
     internal byte[]? Body { get; init; }
 
+    /// <summary>
+    /// How many times <see cref="Body"/> has already been re-held for a relaunched backend (D74).
+    /// </summary>
+    /// <remarks>
+    /// Carried from one forward to the next, because a request that was in flight at a second death in
+    /// a row is likely what killed the backend both times, and replaying it again would spend the
+    /// crash budget (D57) on one message and then refuse every request in the session.
+    /// </remarks>
+    internal int Replays { get; init; }
+
     /// <summary>Where an adapter-originated request's answer goes, or null for a forwarded one.</summary>
     internal TaskCompletionSource<JsonElement>? Completion { get; init; }
 }
@@ -93,11 +103,13 @@ internal sealed class IdMap
     /// request replayed rather than refused (D74). Null keeps the entry un-replayable, which is what
     /// the client-bound direction wants: a client that has gone away is the end of the session.
     /// </param>
+    /// <param name="replays">How many times this request has already been re-held (D74).</param>
     internal int Forward(
         JsonRpcId originalId,
         ReadOnlySpan<byte> originalIdToken,
         string method,
-        byte[]? body = null)
+        byte[]? body = null,
+        int replays = 0)
     {
         ArgumentNullException.ThrowIfNull(method);
 
@@ -107,6 +119,7 @@ internal sealed class IdMap
             OriginalIdToken = originalIdToken.ToArray(),
             OriginalId = originalId,
             Body = body,
+            Replays = replays,
         };
 
         lock (_lock)

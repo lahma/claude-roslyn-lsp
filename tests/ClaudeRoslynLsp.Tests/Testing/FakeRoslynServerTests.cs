@@ -126,6 +126,35 @@ public class FakeRoslynServerTests
         await peer.WaitForStopAsync(Cancellation);
     }
 
+    /// <summary>
+    /// C86, reproduced: a message whose <c>params</c> is <c>null</c> — or anything but an object or an
+    /// array — ends the server with no answer, as it ends the real one's process. Without this, a
+    /// mediation test that a null never reaches Roslyn would pass whether it reached the fake or not.
+    /// </summary>
+    /// <param name="parameters">The params value sent.</param>
+    [TestCase("null")]
+    [TestCase("\"x\"")]
+    public async Task ParamsThatAreNotAnObjectOrAnArrayEndTheServerUnanswered(string parameters)
+    {
+        await using var peer = new FakePeer();
+
+        await peer.RequestAsync(1, "initialize", "{}", Cancellation);
+        await peer.RequestAsync(2, "workspace/_roslyn_restorableProjects", null, Cancellation);
+
+        await peer.SendRawAsync(
+            $$"""{"jsonrpc":"2.0","id":3,"method":"workspace/_roslyn_restorableProjects","params":{{parameters}}}""",
+            Cancellation);
+
+        await peer.WaitForStopAsync(Cancellation);
+
+        Assert.That(
+            peer.Received.Any(x => !x.TryGetProperty("method", out _)
+                                   && x.TryGetProperty("id", out var id)
+                                   && id.ValueKind == JsonValueKind.Number
+                                   && id.GetInt32() == 3),
+            Is.False);
+    }
+
     /// <summary>One end of a connection to a <see cref="FakeRoslynServer"/>, with the frames parsed.</summary>
     private sealed class FakePeer : IAsyncDisposable
     {
@@ -220,6 +249,9 @@ public class FakeRoslynServerTests
 
         internal Task NotifyAsync(string method, string? parameters, CancellationToken cancellationToken) =>
             SendAsync(Envelope(null, method, parameters), cancellationToken);
+
+        internal Task SendRawAsync(string message, CancellationToken cancellationToken) =>
+            SendAsync(message, cancellationToken);
 
         internal async Task WaitUntilAsync(Func<bool> condition, CancellationToken cancellationToken)
         {

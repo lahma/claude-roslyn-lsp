@@ -32,9 +32,11 @@ project contexts back to back after a CI failure on Linux showed C82's signal wa
 C84 was observed on 2026-12-06 by probes that wrote renames behind the `mcp` and `lsp` verbs' backs,
 with the published 1.2.1 binary and with the change, on the fixture and Quartz.NET, and is what D129
 is built on. C85 was observed the same day by probes of what a Windows and a Linux watcher report for a
-file replaced in place, and by C84's probes with D129's amendment. They are cited from code
-comments and tests by number. Add to that file, never restate a fact in an instruction file; a
-finding that changes on a pin bump gets re-verified there with the new date.
+file replaced in place, and by C84's probes with D129's amendment. C86 was observed on 2026-12-06
+when a probe's `"params": null` ended the published 1.2.1 binary's Roslyn and, through D74's replay,
+its `lsp` session, and was then read in StreamJsonRpc's and dotnet/roslyn's sources at the pin. They
+are cited from code comments and tests by number. Add to that file, never restate a fact in an
+instruction file; a finding that changes on a pin bump gets re-verified there with the new date.
 
 **If a solution ever stops finishing its load, read C52 and then C48**, in that order. They are two
 independent causes of the same silence — every project reported "successfully loaded", a restore

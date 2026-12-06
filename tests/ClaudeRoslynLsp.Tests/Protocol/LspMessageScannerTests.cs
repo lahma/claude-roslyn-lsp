@@ -175,6 +175,87 @@ public class LspMessageScannerTests
     }
 
     /// <summary>
+    /// A <c>"params": null</c> is cut out of the client's bytes and nothing else is touched (C86):
+    /// wherever the member sits, with whatever whitespace around it, the result is the original minus
+    /// the member and one comma, byte for byte.
+    /// </summary>
+    /// <param name="message">The client's message.</param>
+    /// <param name="expected">The same message without the member.</param>
+    [TestCase(
+        """{"jsonrpc":"2.0","id":16,"method":"workspace/_roslyn_restorableProjects","params":null}""",
+        """{"jsonrpc":"2.0","id":16,"method":"workspace/_roslyn_restorableProjects"}""")]
+    [TestCase(
+        """{"params":null,"jsonrpc":"2.0","id":"a","method":"m"}""",
+        """{"jsonrpc":"2.0","id":"a","method":"m"}""")]
+    [TestCase(
+        """{"jsonrpc":"2.0", "params" : null , "id":1,"method":"m"}""",
+        """{"jsonrpc":"2.0",  "id":1,"method":"m"}""")]
+    [TestCase(
+        "{\"jsonrpc\":\"2.0\",\"method\":\"m\",\r\n  \"params\":\tnull\r\n}",
+        "{\"jsonrpc\":\"2.0\",\"method\":\"m\"\r\n}")]
+    [TestCase(
+        """{"method":"m","params":null}""",
+        """{"method":"m"}""")]
+    [TestCase(
+        """{"params":null,"method":"m"}""",
+        """{"method":"m"}""")]
+    public void ANullParamsMemberIsCutOutAndEveryOtherByteIsKept(string message, string expected)
+    {
+        var body = Utf8(message);
+        var info = LspMessageScanner.Scan(body);
+
+        Assert.That(info.HasNullParams, Is.True);
+
+        var trimmed = LspMessageScanner.WithoutParams(body, info);
+
+        Assert.That(Encoding.UTF8.GetString(trimmed), Is.EqualTo(expected));
+
+        // Still the same message, and now one Roslyn reads: no params member at all.
+        var rescanned = LspMessageScanner.Scan(trimmed);
+
+        Assert.That(rescanned.Method, Is.EqualTo(info.Method));
+        Assert.That(rescanned.Id, Is.EqualTo(info.Id));
+        Assert.That(rescanned.ParamsKind, Is.EqualTo(JsonTokenType.None));
+        Assert.That(rescanned.HasUnstructuredParams, Is.False);
+    }
+
+    /// <summary>
+    /// The scan reports the shape of the message's own <c>params</c>, and only its own: a <c>null</c>
+    /// nested inside an object is somebody's payload, and an object or an array is what JSON-RPC asks
+    /// for (C86).
+    /// </summary>
+    /// <param name="message">The message.</param>
+    /// <param name="kind">The token its own params value starts with.</param>
+    /// <param name="unstructured">Whether that is a shape that ends Roslyn's process.</param>
+    [TestCase("""{"jsonrpc":"2.0","id":1,"method":"m"}""", JsonTokenType.None, false)]
+    [TestCase("""{"jsonrpc":"2.0","id":1,"method":"m","params":{"params":null}}""", JsonTokenType.StartObject, false)]
+    [TestCase("""{"jsonrpc":"2.0","id":1,"method":"m","params":[null]}""", JsonTokenType.StartArray, false)]
+    [TestCase("""{"jsonrpc":"2.0","id":1,"method":"m","params":null}""", JsonTokenType.Null, true)]
+    [TestCase("""{"jsonrpc":"2.0","id":1,"method":"m","params":"x"}""", JsonTokenType.String, true)]
+    [TestCase("""{"jsonrpc":"2.0","id":1,"method":"m","params":5}""", JsonTokenType.Number, true)]
+    public void TheShapeOfTheMessagesOwnParamsIsReported(string message, JsonTokenType kind, bool unstructured)
+    {
+        var info = LspMessageScanner.Scan(Utf8(message));
+
+        Assert.That(info.ParamsKind, Is.EqualTo(kind));
+        Assert.That(info.HasUnstructuredParams, Is.EqualTo(unstructured));
+        Assert.That(info.HasNullParams, Is.EqualTo(kind == JsonTokenType.Null));
+    }
+
+    /// <summary>
+    /// Cutting a member the scan did not report is a caller's mistake, refused rather than guessed at:
+    /// the offsets would be <c>-1</c> and the copy would be of the wrong bytes.
+    /// </summary>
+    [Test]
+    public void CuttingParamsThatAreNotNullIsRefused()
+    {
+        var body = Utf8("""{"jsonrpc":"2.0","id":1,"method":"m","params":{}}""");
+        var info = LspMessageScanner.Scan(body);
+
+        Assert.That(() => LspMessageScanner.WithoutParams(body, info), Throws.InvalidOperationException);
+    }
+
+    /// <summary>
     /// Ten thousand messages through the forward-and-restore cycle, comparing bytes. The adapter's
     /// central claim is that a request and its answer cross unchanged apart from one token, and this
     /// is the only test that can hold that claim at the scale where an off-by-one in the offsets

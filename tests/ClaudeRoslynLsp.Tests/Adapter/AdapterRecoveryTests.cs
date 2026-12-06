@@ -1,3 +1,5 @@
+using System.Text;
+
 using ClaudeRoslynLsp.Adapter;
 using ClaudeRoslynLsp.Protocol;
 using ClaudeRoslynLsp.Testing;
@@ -213,6 +215,163 @@ public class AdapterRecoveryTests
     }
 
     /// <summary>
+    /// A request that kills every backend it reaches is replayed once, then answered with an error,
+    /// and the session goes on: the next request is answered by the third backend (D74, C86).
+    /// </summary>
+    /// <remarks>
+    /// The shape of C86 as the 1.2.1 binary met it: the replay put the same message into every
+    /// relaunch, each relaunch died on it, and once the supervisor's budget (D57) was spent every later
+    /// request was refused. The fake dies on <c>test/poison</c> the way Roslyn died on a null
+    /// <c>params</c> — with the request in hand and unanswered — which the adapter now removes before it
+    /// gets that far, so this is a poison it has no way to recognise.
+    /// </remarks>
+    [Test]
+    public async Task ARequestInFlightAtTwoDeathsInARowIsAnsweredWithAnErrorAndTheSessionGoesOn()
+    {
+        RestartableFakeRoslynFactory factory = null!;
+        factory = new RestartableFakeRoslynFactory(
+            () => RestartableFakeRoslynFactory.ScriptDyingOn("test/poison", () => factory.Kill()));
+
+        await using var harness = new SessionHarness(factory);
+
+        await harness.HandshakeAsync(Cancellation);
+        await SessionHarness.WaitAsync(() => factory.Latest is not null, Cancellation);
+        factory.Latest!.CompleteProjectInitialization();
+        await SessionHarness.WaitAsync(() => harness.Session.Gate.IsOpen, Cancellation);
+
+        await harness.SendAsync(Request(41, "test/poison"), Cancellation);
+
+        // The first death: re-held for the relaunch, not answered.
+        await SessionHarness.WaitAsync(() => factory.ConnectCount == 2, Cancellation);
+        await SessionHarness.WaitAsync(() => harness.Session.Gate.HeldCount > 0, Cancellation);
+        Assert.That(harness.TryFindResponse(41), Is.Null);
+
+        // The relaunch loads, the request is replayed into it, and it dies again.
+        factory.Latest!.CompleteProjectInitialization();
+        await SessionHarness.WaitAsync(() => factory.ConnectCount == 3, Cancellation);
+
+        var refused = await harness.AwaitResponseAsync(41, Cancellation);
+        var error = refused.GetProperty("error");
+
+        Assert.That(error.GetProperty("code").GetInt32(), Is.EqualTo(JsonRpcErrors.InternalError));
+        Assert.That(error.GetProperty("message").GetString(), Is.EqualTo(AdapterSession.ExitedTwiceMessage("test/poison")));
+        Assert.That(error.GetProperty("message").GetString()!, Contains.Substring("doctor").Using(StringComparison.Ordinal));
+
+        // Replayed once, into the second backend, and never into the third.
+        var servers = factory.Servers;
+
+        Assert.That(servers[0].ReceivedMethods.Count(x => x == "test/poison"), Is.EqualTo(1));
+        Assert.That(servers[1].ReceivedMethods.Count(x => x == "test/poison"), Is.EqualTo(1));
+
+        // The next, unrelated request is answered by the third backend once it has loaded.
+        servers[2].CompleteProjectInitialization();
+        await harness.SendAsync(Definition(42, ProgramUri), Cancellation);
+
+        var answered = await harness.AwaitResponseAsync(42, Cancellation);
+
+        Assert.That(answered.TryGetProperty("error", out _), Is.False);
+        Assert.That(answered.GetProperty("result").GetArrayLength() > 0, Is.True);
+        Assert.That(servers[2].ReceivedMethods, Has.None.EqualTo("test/poison"));
+
+        // Two of the budget's restarts spent and the session alive: a third death in the window would
+        // still end it, which is D57 doing its job for a backend that is really dying.
+        Assert.That(harness.Session.Supervisor.RestartsInWindow, Is.EqualTo(RoslynSupervisor.MaxRestarts));
+        Assert.That(harness.Session.Gate.State, Is.EqualTo(ReadinessState.ProjectsLoaded));
+        Assert.That(harness.RunTask.IsCompleted, Is.False);
+    }
+
+    /// <summary>
+    /// A client's <c>"params": null</c> reaches Roslyn as the same message without the member, and the
+    /// backend — which dies on one, as Roslyn does (C86) — answers it.
+    /// </summary>
+    [Test]
+    public async Task ANullParamsNeverReachesTheBackendAndTheRequestIsAnswered()
+    {
+        var factory = new RestartableFakeRoslynFactory();
+        await using var harness = new SessionHarness(factory);
+
+        await harness.HandshakeAsync(Cancellation);
+        await SessionHarness.WaitAsync(() => factory.Latest is not null, Cancellation);
+
+        var backend = factory.Latest!;
+        backend.CompleteProjectInitialization();
+        await SessionHarness.WaitAsync(() => harness.Session.Gate.IsOpen, Cancellation);
+
+        await harness.SendAsync(
+            """{"jsonrpc":"2.0","id":31,"method":"workspace/_roslyn_restorableProjects","params":null}""",
+            Cancellation);
+        await harness.SendAsync("""{"jsonrpc":"2.0","method":"custom/notice","params":null}""", Cancellation);
+
+        var answered = await harness.AwaitResponseAsync(31, Cancellation);
+
+        Assert.That(answered.TryGetProperty("error", out _), Is.False);
+
+        await SessionHarness.WaitAsync(
+            () => backend.ReceivedMessages.Any(x => x.Contains("custom/notice", StringComparison.Ordinal)),
+            Cancellation);
+
+        // Byte for byte the client's message without the member, under the adapter's own id (D47).
+        var request = backend.ReceivedMessages.Single(x => x.Contains("_roslyn_restorableProjects", StringComparison.Ordinal));
+        var token = Encoding.UTF8.GetString(LspMessageScanner.Scan(Encoding.UTF8.GetBytes(request)).IdToken(Encoding.UTF8.GetBytes(request)));
+
+        Assert.That(request, Is.EqualTo($$"""{"jsonrpc":"2.0","id":{{token}},"method":"workspace/_roslyn_restorableProjects"}"""));
+        Assert.That(
+            backend.ReceivedMessages.Single(x => x.Contains("custom/notice", StringComparison.Ordinal)),
+            Is.EqualTo("""{"jsonrpc":"2.0","method":"custom/notice"}"""));
+
+        Assert.That(factory.ConnectCount, Is.EqualTo(1));
+    }
+
+    /// <summary>
+    /// A string, number or boolean <c>params</c> is refused where it enters: a request is answered
+    /// <c>-32600</c> at once and a notification is dropped, neither reaches the backend — which dies on
+    /// one, as Roslyn does (C86) — and the session goes on answering from the backend that loaded.
+    /// </summary>
+    /// <param name="parameters">The params value sent.</param>
+    [TestCase("\"x\"")]
+    [TestCase("5")]
+    [TestCase("true")]
+    public async Task ParamsThatAreNotAnObjectOrAnArrayAreRefusedAndNeverReachTheBackend(string parameters)
+    {
+        var factory = new RestartableFakeRoslynFactory();
+        await using var harness = new SessionHarness(factory);
+
+        await harness.HandshakeAsync(Cancellation);
+        await SessionHarness.WaitAsync(() => factory.Latest is not null, Cancellation);
+
+        var backend = factory.Latest!;
+        backend.CompleteProjectInitialization();
+        await SessionHarness.WaitAsync(() => harness.Session.Gate.IsOpen, Cancellation);
+
+        await harness.SendAsync($$"""{"jsonrpc":"2.0","method":"custom/notice","params":{{parameters}}}""", Cancellation);
+        await harness.SendAsync(
+            $$"""{"jsonrpc":"2.0","id":51,"method":"workspace/_roslyn_restorableProjects","params":{{parameters}}}""",
+            Cancellation);
+
+        var refused = await harness.AwaitResponseAsync(51, Cancellation);
+        var error = refused.GetProperty("error");
+
+        Assert.That(error.GetProperty("code").GetInt32(), Is.EqualTo(JsonRpcErrors.InvalidRequest));
+        Assert.That(
+            error.GetProperty("message").GetString(),
+            Is.EqualTo(AdapterSession.RefusedParamsMessage("workspace/_roslyn_restorableProjects")));
+
+        // Answered by the backend that loaded, behind both refused messages on the one queue to it, so
+        // neither can still be on its way there.
+        await harness.SendAsync(Definition(52, ProgramUri), Cancellation);
+
+        var answered = await harness.AwaitResponseAsync(52, Cancellation);
+
+        Assert.That(answered.TryGetProperty("error", out _), Is.False);
+        Assert.That(answered.GetProperty("result").GetArrayLength() > 0, Is.True);
+        Assert.That(
+            backend.ReceivedMessages,
+            Has.None.Matches<string>(x => x!.Contains("_roslyn_restorableProjects", StringComparison.Ordinal)
+                                          || x.Contains("custom/notice", StringComparison.Ordinal)));
+        Assert.That(factory.ConnectCount, Is.EqualTo(1));
+    }
+
+    /// <summary>
     /// Three deaths inside the window and the session gives up: every request is refused with a
     /// <c>doctor</c> hint, and the client is shown one message rather than a silence.
     /// </summary>
@@ -306,6 +465,8 @@ public class AdapterRecoveryTests
             },
         };
     }
+
+    private static string Request(int id, string method) => $$"""{"jsonrpc":"2.0","id":{{id}},"method":"{{method}}"}""";
 
     private static string DidOpen(string uri, int version) => $$$"""
         {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":

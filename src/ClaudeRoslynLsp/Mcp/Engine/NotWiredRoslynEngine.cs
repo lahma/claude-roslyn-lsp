@@ -106,6 +106,9 @@ internal sealed class NotWiredRoslynEngine : IRoslynEngine
     public int ChangeCount => 0;
 
     /// <inheritdoc />
+    public int BuildInputCount => 0;
+
+    /// <inheritdoc />
     public bool OpensWorkspace => false;
 
     /// <inheritdoc />

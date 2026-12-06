@@ -28,6 +28,14 @@ namespace ClaudeRoslynLsp.Tests.Live;
 /// duplicate from the previous round can therefore stand in for this one, and that is harmless: the
 /// tool asks only after the write has returned, and the hand-over reads the file as it is then.
 /// </para>
+/// <para>
+/// <b>An event for a document that is open counts too</b> (<see cref="FileWatchBridge.OpenDocumentChangedOnDisk"/>).
+/// A tool's file pull opens a document and closes it with a notification nobody waits for, so a write
+/// straight after it can find the document still open at the host. The watcher then has the event, and
+/// does not post it (D56), and nothing is lost: the close makes Roslyn read the disk again, and the next
+/// pull opens the file with what is on it. Waiting for <see cref="FileWatchBridge.ChangeObserved"/> alone
+/// waited out its patience for an event that had come.
+/// </para>
 /// </remarks>
 internal sealed class OutsideEdit : IDisposable
 {
@@ -43,6 +51,7 @@ internal sealed class OutsideEdit : IDisposable
     {
         _bridge = bridge;
         _bridge.ChangeObserved += OnObserved;
+        _bridge.OpenDocumentChangedOnDisk += OnObservedOpen;
     }
 
     /// <summary>How the file system compares paths, so a drive letter spelled differently still matches.</summary>
@@ -103,10 +112,15 @@ internal sealed class OutsideEdit : IDisposable
     public void Dispose()
     {
         _bridge.ChangeObserved -= OnObserved;
+        _bridge.OpenDocumentChangedOnDisk -= OnObservedOpen;
         _signal.Dispose();
     }
 
-    private void OnObserved(string uri, int changeType)
+    private void OnObserved(string uri, int changeType) => Observe(uri);
+
+    private void OnObservedOpen(string uri) => Observe(uri);
+
+    private void Observe(string uri)
     {
         if (!Uri.TryCreate(uri, UriKind.Absolute, out var parsed) || !parsed.IsFile)
         {

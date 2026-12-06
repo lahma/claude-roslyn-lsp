@@ -2,7 +2,7 @@
 
 > **Read this when:** you touch `IRoslynEngine` or an implementation of it — `OwnedRoslynEngine`,
 > `NotWiredRoslynEngine`, the attached engine — the workspace status, the workspace diagnostic pull,
-> a configuration round trip, or what moves the change count.
+> a configuration round trip, or what moves the change count and the build count.
 >
 > One of the co-located instruction files indexed from the repository-root
 > [`AGENTS.md`](../../../../AGENTS.md); read that first. The tools above this seam are in
@@ -225,4 +225,27 @@ unwatched was delivered as current (D132) and an older pass was joined (D126).
     design, and the hop is well under a millisecond.
   - A `didOpen` carrying the text a client's own `Edit` just wrote, read before the watcher's event,
     counts nowhere. The operating system's event normally comes first (C84).
-  - A shell write to an open document moves nothing (D56), although `runTests` builds from the disk.
+  - A shell write to an open document moved nothing (D56), although `runTests` builds from the disk.
+    The amendment below closes it.
+
+*Amended 2026-12-06 (task xnjq): two counts.* `sed -i`, a script or a `git checkout` that rewrites a
+document a client holds open reached no count, because the watcher drops it: Roslyn answers from the
+client's text (D56). A test run builds from the disk (C87), so a run that ended unwatched before such a
+write was delivered as current (D132).
+- **`IRoslynEngine.BuildInputCount`** is what a build reads: `ChangeCount` plus each such write, so it
+  moves whenever `ChangeCount` does, by construction. `TestRunHub` reads it. The workspace pass (D126)
+  and `Mcp/Tools/RazorDocuments` keep reading `ChangeCount`: Roslyn's text did not change, and a pass
+  replaced for nothing costs the 30 seconds it exists to save.
+- **The watcher still posts nothing for an open document.** `FileWatchBridge` raises
+  `OpenDocumentChangedOnDisk` instead, at once rather than with the batch, and its owner moves its build
+  count.
+- **Through a shared host** that watcher is the host's, the only one (D88). Its owner raises
+  `ISharedEngineHost.WorkspaceChanged` with `WorkspaceChangeKind.Disk`, and the announcement carries
+  `"disk": true`, so an attached engine moves its build count alone. D133's window still coalesces: one
+  that gathered an edit is announced as an edit, one that gathered only such writes as `disk`. A field
+  that is missing or unreadable reads as an edit, which moves both counts.
+- **The same write, twice.** Claude Code's `Edit` writes the disk and sends `didChange`: both counts
+  move, and the watcher's event moves the build count once more. A count only answers "has anything
+  changed since", so one move too many costs nothing. `didSave` still moves both, as it did.
+- `SharedWorkspaceChangeTests` holds both host shapes and the window, `OwnedRoslynEngineChangeCountTests`
+  `CLAUDE_ROSLYN_LSP_SHARE=off`, where a document this engine holds open is the case.

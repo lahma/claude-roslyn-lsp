@@ -188,7 +188,8 @@ public class WorkspaceDiagnosticsToolTests
     /// <summary>
     /// What a Razor file answered is kept for the next call while nothing has changed, so calls that a
     /// budget cuts short make progress across a large set rather than starting again from the first file;
-    /// a change the engine reports, or an edit to the file itself, makes the next call pull it again.
+    /// a change the engine reports, or an edit to the file itself, makes the next call pull it again. A write
+    /// only a build reads — a file a client holds open, rewritten behind it — does not (D133).
     /// </summary>
     [Test]
     public async Task RazorAnswersCarryOverUntilSomethingChanges()
@@ -215,7 +216,13 @@ public class WorkspaceDiagnosticsToolTests
         Assert.That(second.Incomplete, Is.False);
         Assert.That(Opens(), Is.EqualTo(1), "the second call pulled a file nothing had changed");
 
+        // Roslyn still answers from the client's text, so what the file answered still stands.
+        engine.BuildInputCount++;
+        await DiagnosticTools.GetDiagnosticsAsync(context, "solution", cancellationToken: Cancellation);
+        Assert.That(Opens(), Is.EqualTo(1), "a write only a build reads made the file be pulled again");
+
         engine.ChangeCount++;
+        engine.BuildInputCount++;
         await DiagnosticTools.GetDiagnosticsAsync(context, "solution", cancellationToken: Cancellation);
         Assert.That(Opens(), Is.EqualTo(2), "a change the engine reported did not make the file be pulled again");
 

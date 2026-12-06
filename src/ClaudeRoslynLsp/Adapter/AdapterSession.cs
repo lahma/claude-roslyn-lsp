@@ -199,6 +199,10 @@ internal sealed partial class AdapterSession : IAdapterChannel, ISharedEngineHos
             _watching = new FileWatchBridge(() => WorkspaceRootPath, _mirror, this, time, logger);
             _watching.ProjectFilesChanged += () => _diagnostics?.OnProjectFilesChanged();
             _registrations.Changed += () => _watching.Schedule(_registrations.Watchers);
+
+            // D133: a write on disk to an open document is not Roslyn's to hear of (D56), but an MCP engine
+            // attached to this session's Roslyn builds from the disk; the host tells it, as that kind.
+            _watching.OpenDocumentChangedOnDisk += _ => WorkspaceChanged?.Invoke(WorkspaceChangeKind.Disk);
         }
         else
         {
@@ -696,7 +700,7 @@ internal sealed partial class AdapterSession : IAdapterChannel, ISharedEngineHos
     {
         if (WorkspaceChanged is { } changed && WorkspaceChange.Counts(method, uri, text))
         {
-            changed();
+            changed(WorkspaceChangeKind.Text);
         }
     }
 
@@ -1835,7 +1839,7 @@ internal sealed partial class AdapterSession : IAdapterChannel, ISharedEngineHos
     void IAdapterChannel.NotifyServer(ReadOnlyMemory<byte> body)
     {
         PostToServer(body);
-        WorkspaceChanged?.Invoke();
+        WorkspaceChanged?.Invoke(WorkspaceChangeKind.Text);
     }
 
     /// <summary>Sends a notification to Roslyn, dropping it when there is no backend.</summary>
@@ -2098,8 +2102,11 @@ internal sealed partial class AdapterSession : IAdapterChannel, ISharedEngineHos
     public event Action<byte[]>? BackendMessage;
 
     /// <inheritdoc />
-    /// <remarks>Raised for this session's own client's edits and its watcher's batches.</remarks>
-    public event Action? WorkspaceChanged;
+    /// <remarks>
+    /// Raised for this session's own client's edits and its watcher's batches, and as a disk-only change for a
+    /// write its watcher saw to a document a client holds open.
+    /// </remarks>
+    public event Action<WorkspaceChangeKind>? WorkspaceChanged;
 
     /// <inheritdoc />
     /// <remarks>

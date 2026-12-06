@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 
 using ClaudeRoslynLsp.Adapter;
+using ClaudeRoslynLsp.Adapter.Sharing;
 using ClaudeRoslynLsp.Protocol;
 using ClaudeRoslynLsp.Tests.Testing;
 
@@ -318,21 +319,25 @@ public class ServerRequestHandlerTests
 
     /// <summary>
     /// D133: a shared host's announcement that what Roslyn answers from has changed is this product's own
-    /// notification on its own pipe — consumed, raised with the host's count, and never forwarded to the
-    /// LSP client on the other side of an attached session, which has never heard of it.
+    /// notification on its own pipe — consumed, raised with the host's count and the kind of change it
+    /// announced, and never forwarded to the LSP client on the other side of an attached session, which has
+    /// never heard of it.
     /// </summary>
     [Test]
     public void TheHostsWorkspaceChangeIsConsumedAndRaised()
     {
         var harness = new HandlerHarness();
-        var raised = new List<int?>();
-        harness.Handler.WorkspaceChanged += raised.Add;
+        var raised = new List<(int?, WorkspaceChangeKind)>();
+        harness.Handler.WorkspaceChanged += (changes, kind) => raised.Add((changes, kind));
 
         Assert.That(harness.Handle("""
             {"jsonrpc":"2.0","method":"claude-roslyn-lsp/workspaceChanged","params":{"changes":3}}
             """), Is.EqualTo(ServerMessageOutcome.Consumed));
+        Assert.That(harness.Handle("""
+            {"jsonrpc":"2.0","method":"claude-roslyn-lsp/workspaceChanged","params":{"changes":4,"disk":true}}
+            """), Is.EqualTo(ServerMessageOutcome.Consumed));
 
-        Assert.That(raised, Is.EqualTo([3]));
+        Assert.That(raised, Is.EqualTo([(3, WorkspaceChangeKind.Text), (4, WorkspaceChangeKind.Disk)]));
         Assert.That(harness.Answers, Is.Empty);
         Assert.That(harness.Forwarded, Is.Empty);
     }

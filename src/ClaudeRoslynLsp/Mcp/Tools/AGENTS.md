@@ -131,10 +131,10 @@ builds, discovers and runs (C87), so this is mediation, not a test runner (D1).
   already be two-thirds spent on the readiness gate. Then it answers `outcome: "running"` with the
   counts so far and the run goes on. The next call for the same document and range joins it rather
   than building again, and gets its end; a run that ended unwatched is kept for that call and
-  delivered once. One the engine has since told Roslyn about a changed file (`ChangeCount`, which an LSP
-  client's edit to an open document moves too, D133) is dropped instead, as its build is of code that
-  is gone, and so is one nobody came for in 15 minutes, D126's
-  cap. A run still in flight is joined whatever changed, with a note, because replacing it would build
+  delivered once. One whose build has since been overtaken is dropped instead, as its build is of code
+  that is gone: `BuildInputCount` moves for a changed file the engine told Roslyn of, an LSP client's
+  edit to an open document, and such a document rewritten on disk behind its client (D133). So is one
+  nobody came for in 15 minutes, D126's cap. A run still in flight is joined whatever changed, with a note, because replacing it would build
   beside it. The count a run answers for is taken when its request goes out, not when it was asked
   for, because the build reads the disk then: a run queued behind another builds what was edited
   meanwhile. A queued run whose turn comes after a change, with no call waiting, is dropped rather than

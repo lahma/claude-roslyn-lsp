@@ -82,13 +82,42 @@ public class WorkspaceChangeTests
     [Test]
     public void TheAnnouncementCarriesTheHostsCount()
     {
-        var body = WorkspaceChange.Build(42);
+        var body = WorkspaceChange.Build(42, WorkspaceChangeKind.Text);
 
         Assert.That(
             Encoding.UTF8.GetString(body),
             Is.EqualTo("""{"jsonrpc":"2.0","method":"claude-roslyn-lsp/workspaceChanged","params":{"changes":42}}"""));
-        Assert.That(WorkspaceChange.TryParse(body), Is.EqualTo(42));
-        Assert.That(WorkspaceChange.TryParse("""{"jsonrpc":"2.0","method":"claude-roslyn-lsp/workspaceChanged"}"""u8), Is.Null);
-        Assert.That(WorkspaceChange.TryParse("not json"u8), Is.Null);
+        Assert.That(WorkspaceChange.Read(body).Changes, Is.EqualTo(42));
+        Assert.That(WorkspaceChange.Read("""{"jsonrpc":"2.0","method":"claude-roslyn-lsp/workspaceChanged"}"""u8).Changes, Is.Null);
+        Assert.That(WorkspaceChange.Read("not json"u8).Changes, Is.Null);
+    }
+
+    /// <summary>
+    /// A disk-only announcement says so, and reads back as one; anything that does not say so — a text change,
+    /// an older shape, an unreadable message — reads as a change to the text, which moves every count (D133).
+    /// </summary>
+    [Test]
+    public void TheAnnouncementSaysWhenItCarriesOnlyWritesToOpenDocuments()
+    {
+        var disk = WorkspaceChange.Build(7, WorkspaceChangeKind.Disk);
+
+        Assert.That(
+            Encoding.UTF8.GetString(disk),
+            Is.EqualTo("""{"jsonrpc":"2.0","method":"claude-roslyn-lsp/workspaceChanged","params":{"changes":7,"disk":true}}"""));
+        Assert.That(WorkspaceChange.Read(disk), Is.EqualTo(((int?) 7, WorkspaceChangeKind.Disk)));
+        Assert.That(WorkspaceChange.Read(WorkspaceChange.Build(8, WorkspaceChangeKind.Text)).Kind, Is.EqualTo(WorkspaceChangeKind.Text));
+        Assert.That(
+            WorkspaceChange.Read("""{"jsonrpc":"2.0","method":"claude-roslyn-lsp/workspaceChanged","params":{"changes":9,"disk":false}}"""u8).Kind,
+            Is.EqualTo(WorkspaceChangeKind.Text));
+        Assert.That(WorkspaceChange.Read("not json"u8).Kind, Is.EqualTo(WorkspaceChangeKind.Text));
+    }
+
+    /// <summary>Changes announced together are a change to the text when any of them was one.</summary>
+    [Test]
+    public void ChangesAnnouncedTogetherAreTextWhenAnyWas()
+    {
+        Assert.That(WorkspaceChange.Merge(WorkspaceChangeKind.Disk, WorkspaceChangeKind.Disk), Is.EqualTo(WorkspaceChangeKind.Disk));
+        Assert.That(WorkspaceChange.Merge(WorkspaceChangeKind.Disk, WorkspaceChangeKind.Text), Is.EqualTo(WorkspaceChangeKind.Text));
+        Assert.That(WorkspaceChange.Merge(WorkspaceChangeKind.Text, WorkspaceChangeKind.Disk), Is.EqualTo(WorkspaceChangeKind.Text));
     }
 }

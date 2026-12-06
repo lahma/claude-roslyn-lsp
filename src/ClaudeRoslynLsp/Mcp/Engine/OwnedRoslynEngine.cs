@@ -189,6 +189,7 @@ internal sealed partial class OwnedRoslynEngine
     private WorkspacePass? _pass;
     private TaskCompletionSource _passProgress = Completion();
     private int _changeEpoch;
+    private int _diskOnlyChanges;
     private int _streamedReports;
     private TaskCompletionSource _diagnosticsRefreshed = Completion();
     /// <summary>How long a ready report waits for the handshake that opened the gate to be recorded.</summary>
@@ -256,7 +257,7 @@ internal sealed partial class OwnedRoslynEngine
                 request,
                 RoslynEngineJsonContext.Default.RunTestsRequest,
                 cancellationToken),
-            () => ChangeCount,
+            () => BuildInputCount,
             time,
             logger);
         _registrations = new RegistrationTracker(logger);
@@ -280,6 +281,10 @@ internal sealed partial class OwnedRoslynEngine
         // Mandatory, unlike in `lsp` mode: see the class remarks (C48, C33).
         _watching = new FileWatchBridge(() => _workspaceRoot, _mirror, this, time, logger);
         _registrations.Changed += () => _watching.Schedule(_registrations.Watchers);
+
+        // D133: a write on disk to a document held open — by an LSP client attached to this engine's Roslyn,
+        // or by this engine itself — is not posted (D56), and still changes what a test run builds.
+        _watching.OpenDocumentChangedOnDisk += _ => OnOpenDocumentChangedOnDisk();
 
         // Roslyn's own "your diagnostics are stale, ask again" signal, which is what a scope change
         // eventually produces (D83). Waiting for it beats guessing at a settle delay, and the guess
@@ -320,8 +325,9 @@ internal sealed partial class OwnedRoslynEngine
         // D105: an attached engine learns from its host that the Roslyn behind the pipe was replaced.
         _serverHandler.BackendChanged += OnHostBackendChanged;
 
-        // D133: and that an edit reached it through the host — another client's, or the host's own watcher's.
-        _serverHandler.WorkspaceChanged += _ => OnHostWorkspaceChanged();
+        // D133: and that an edit reached it through the host — another client's, or the host's own watcher's —
+        // or a write on disk to a document a client there holds open, which only a build reads.
+        _serverHandler.WorkspaceChanged += (_, kind) => OnHostWorkspaceChanged(kind);
     }
 
     /// <summary>The readiness gate, exposed for the live tests.</summary>
@@ -335,6 +341,14 @@ internal sealed partial class OwnedRoslynEngine
 
     /// <inheritdoc />
     public int ChangeCount => Volatile.Read(ref _changeEpoch);
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// The sum of <see cref="ChangeCount"/> and the disk-only writes, rather than a third counter moved beside
+    /// the first, so that it moves whenever the change count does by construction: a place that moves one
+    /// and forgets the other cannot exist. Both are only compared for equality, so the sum may wrap.
+    /// </remarks>
+    public int BuildInputCount => unchecked(ChangeCount + Volatile.Read(ref _diskOnlyChanges));
 
     /// <inheritdoc />
     /// <remarks>
@@ -1582,7 +1596,7 @@ internal sealed partial class OwnedRoslynEngine
                 RoslynEngineJsonContext.Default.DidChangeWatchedFilesRequest)));
 
         // And every client attached to this engine's Roslyn is told (D133).
-        WorkspaceChanged?.Invoke();
+        WorkspaceChanged?.Invoke(WorkspaceChangeKind.Text);
 
         if (nudged.Count > 0)
         {
@@ -1683,7 +1697,7 @@ internal sealed partial class OwnedRoslynEngine
     {
         Interlocked.Increment(ref _changeEpoch);
         Server?.Post(body);
-        WorkspaceChanged?.Invoke();
+        WorkspaceChanged?.Invoke(WorkspaceChangeKind.Text);
     }
 
     /// <inheritdoc />
@@ -1720,10 +1734,11 @@ internal sealed partial class OwnedRoslynEngine
     /// <inheritdoc />
     /// <remarks>
     /// Raised for this engine's own writes (<see cref="NotifyFilesChangedAsync"/>) and its watcher's batches,
-    /// the two places its count moved before D133; an attached client's change is
+    /// the two places its count moved before D133, and as a disk-only change for a write its watcher saw to a
+    /// document a client holds open; an attached client's change is
     /// <see cref="ISharedEngineHost.RecordClientChange"/>, which the host announces itself.
     /// </remarks>
-    public event Action? WorkspaceChanged;
+    public event Action<WorkspaceChangeKind>? WorkspaceChanged;
 
     /// <inheritdoc />
     async Task<byte[]> ISharedEngineHost.BackendInitializeResultAsync(CancellationToken cancellationToken)
@@ -2522,15 +2537,43 @@ internal sealed partial class OwnedRoslynEngine
     }
 
     /// <summary>
-    /// The host this engine is attached to told Roslyn of a change this engine did not make (D133).
+    /// The host this engine is attached to told Roslyn of a change this engine did not make, or saw a write
+    /// on disk to a document a client there holds open (D133).
     /// </summary>
     /// <remarks>
     /// Another client's edit to a document it has open, or the host's own watcher's batch: an attached
     /// engine has neither the watcher (Roslyn registers it with the host, D88) nor the client, so this is
-    /// the only word of either it gets. The count moves once per announcement; the host coalesces a burst
-    /// into a few (<see cref="SharedRoslynHost.AnnouncementWindow"/>), and its own number is not read.
+    /// the only word of either it gets. A count moves once per announcement; the host coalesces a burst
+    /// into a few (<see cref="SharedRoslynHost.AnnouncementWindow"/>), and its own number is not read. A
+    /// disk-only announcement moves the build count alone: Roslyn's text is the client's still, so a
+    /// workspace pass and the Razor answers kept from it are as current as they were.
     /// </remarks>
-    private void OnHostWorkspaceChanged() => Interlocked.Increment(ref _changeEpoch);
+    /// <param name="kind">What the announced changes reached.</param>
+    private void OnHostWorkspaceChanged(WorkspaceChangeKind kind)
+    {
+        if (kind == WorkspaceChangeKind.Disk)
+        {
+            Interlocked.Increment(ref _diskOnlyChanges);
+        }
+        else
+        {
+            Interlocked.Increment(ref _changeEpoch);
+        }
+    }
+
+    /// <summary>
+    /// This engine's watcher saw a write on disk to a document a client holds open, which it did not post to
+    /// Roslyn (D56): what a test run builds has changed, and what Roslyn answers from has not (D133).
+    /// </summary>
+    /// <remarks>
+    /// Every client attached to this engine's Roslyn is told, as a disk-only change: its own watcher is
+    /// this one (D88).
+    /// </remarks>
+    private void OnOpenDocumentChangedOnDisk()
+    {
+        Interlocked.Increment(ref _diskOnlyChanges);
+        WorkspaceChanged?.Invoke(WorkspaceChangeKind.Disk);
+    }
 
     // ---------------------------------------------------------------------------------------------
     // Requests

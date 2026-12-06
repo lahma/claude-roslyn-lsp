@@ -90,9 +90,10 @@ internal readonly record struct TestRunUpdate(
 /// <para>
 /// <b>A run is delivered once.</b> A run that ended while no call was waiting is kept for the next call
 /// with its target, which gets its result and removes it; the call after that starts a new run. A kept
-/// run that the engine has since told Roslyn about a changed file (<see cref="IRoslynEngine.ChangeCount"/>)
-/// is dropped instead, because its build was of code that is no longer there, and so is one nobody came
-/// for within <see cref="UnwatchedExpiry"/>. A run still in flight is joined whatever changed, and the
+/// run that the engine has since told Roslyn about a changed file, or seen a file a client holds open
+/// rewritten on disk (<see cref="IRoslynEngine.BuildInputCount"/>, D133), is dropped instead, because its
+/// build was of code that is no longer there, and so is one nobody came for within
+/// <see cref="UnwatchedExpiry"/>. A run still in flight is joined whatever changed, and the
 /// answer says so: replacing it would start a second build of the same project beside the one the first
 /// left running. What a run built is the code as it was when its request went out, so that is the moment
 /// its change count is taken, not the moment it was asked for: a run queued behind another builds what
@@ -152,7 +153,7 @@ internal sealed partial class TestRunHub : IDisposable
     internal const int KeptSignificant = 5000;
 
     private readonly Func<RunTestsRequest, CancellationToken, Task<JsonElement>> _send;
-    private readonly Func<int> _changeCount;
+    private readonly Func<int> _buildInputCount;
     private readonly TimeProvider _time;
     private readonly ILogger _logger;
     private readonly Lock _lock = new();
@@ -162,22 +163,25 @@ internal sealed partial class TestRunHub : IDisposable
 
     /// <summary>Creates the hub.</summary>
     /// <param name="send">Sends one <c>textDocument/runTests</c> and waits for its answer; cancelling it cancels the request.</param>
-    /// <param name="changeCount">The engine's <see cref="IRoslynEngine.ChangeCount"/>.</param>
+    /// <param name="buildInputCount">
+    /// The engine's <see cref="IRoslynEngine.BuildInputCount"/>: what the build reads, which a write to an open
+    /// document behind its client's back moves too, where the count of changes to Roslyn's text does not (D133).
+    /// </param>
     /// <param name="time">The clock.</param>
     /// <param name="logger">Where it says what it did.</param>
     internal TestRunHub(
         Func<RunTestsRequest, CancellationToken, Task<JsonElement>> send,
-        Func<int> changeCount,
+        Func<int> buildInputCount,
         TimeProvider time,
         ILogger logger)
     {
         ArgumentNullException.ThrowIfNull(send);
-        ArgumentNullException.ThrowIfNull(changeCount);
+        ArgumentNullException.ThrowIfNull(buildInputCount);
         ArgumentNullException.ThrowIfNull(time);
         ArgumentNullException.ThrowIfNull(logger);
 
         _send = send;
-        _changeCount = changeCount;
+        _buildInputCount = buildInputCount;
         _time = time;
         _logger = logger;
     }
@@ -225,7 +229,7 @@ internal sealed partial class TestRunHub : IDisposable
 
         lock (_lock)
         {
-            var epoch = _changeCount();
+            var epoch = _buildInputCount();
             ForgetStale(epoch, _time.GetTimestamp());
 
             if (_byTarget.TryGetValue(target, out var existing))
@@ -275,7 +279,7 @@ internal sealed partial class TestRunHub : IDisposable
             run.Watch(-1);
         }
 
-        var snapshot = run.Snapshot(joined, _changeCount(), _time);
+        var snapshot = run.Snapshot(joined, _buildInputCount(), _time);
 
         if (snapshot.Finished)
         {
@@ -453,7 +457,7 @@ internal sealed partial class TestRunHub : IDisposable
 
         try
         {
-            var epoch = _changeCount();
+            var epoch = _buildInputCount();
 
             if (!run.IsWatched && epoch != run.ChangeEpoch)
             {

@@ -49,7 +49,9 @@ namespace ClaudeRoslynLsp.Adapter;
 /// <para>
 /// <b>Open documents are excluded.</b> The client is already telling Roslyn about those through
 /// <c>didChange</c>, at a version number; a watched-file event for the same path would make Roslyn
-/// re-read the copy on disk and quietly discard the unsaved buffer it was given.
+/// re-read the copy on disk and quietly discard the unsaved buffer it was given. The write is still
+/// raised, as <see cref="OpenDocumentChangedOnDisk"/>, because a test run builds from the disk (C87): the
+/// owner moves its build count on it, and not the count of changes to the text Roslyn answers from (D133).
 /// </para>
 /// <para>
 /// <b>A changed document is also handed over as text (D129).</b> Roslyn reloads a closed file
@@ -250,6 +252,20 @@ internal sealed partial class FileWatchBridge : IDisposable
     /// can observe. A C33 nudge is added when the batch goes out, and is not one of them.
     /// </summary>
     internal event Action<string, int>? ChangeObserved;
+
+    /// <summary>
+    /// Raised with the URI of a document a client holds open when the operating system reports its file
+    /// changed, created or deleted on disk — an event that is not put in the batch, because Roslyn answers
+    /// from the client's text (D56).
+    /// </summary>
+    /// <remarks>
+    /// A shell's <c>sed -i</c>, a script or a <c>git checkout</c> rewriting an open file reaches Roslyn no
+    /// other way, and a build reads it (C87), so the owner counts it as a change to what a build reads only
+    /// (D133). Raised at once rather than with the batch, since nothing is posted and nothing waits on the
+    /// window; a write that a client also reports, as Claude Code's <c>Edit</c> does, is counted both ways,
+    /// which moves a count once more than it had to and costs nothing.
+    /// </remarks>
+    internal event Action<string>? OpenDocumentChangedOnDisk;
 
     /// <summary>How many filesystem watchers are live.</summary>
     internal int WatcherCount
@@ -772,7 +788,10 @@ internal sealed partial class FileWatchBridge : IDisposable
         if (_mirror.Find(uri) is not null)
         {
             // The client owns this file's contents right now. Telling Roslyn to re-read it from
-            // disk would discard the unsaved buffer the client already sent.
+            // disk would discard the unsaved buffer the client already sent (D56). The file a build
+            // reads has still changed, and the owner counts that (D133).
+            Log.OpenDocumentChangedOnDisk(_logger, uri);
+            OpenDocumentChangedOnDisk?.Invoke(uri);
             return;
         }
 
@@ -1380,5 +1399,12 @@ internal sealed partial class FileWatchBridge : IDisposable
             Message = "{Count} file(s) deleted and created again in this batch, and there now, reported to Roslyn " +
                       "as changed: replaced in place, not added or removed (C85).")]
         internal static partial void ReportedReplacedAsChanged(ILogger logger, int count);
+
+        [LoggerMessage(
+            EventId = 1415,
+            Level = LogLevel.Debug,
+            Message = "{Uri} changed on disk while a client holds it open: not reported to Roslyn, which " +
+                      "answers from the client's text (D56), and counted as a change a build reads (D133).")]
+        internal static partial void OpenDocumentChangedOnDisk(ILogger logger, string uri);
     }
 }

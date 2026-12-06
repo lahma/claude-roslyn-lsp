@@ -244,7 +244,24 @@ internal interface IRoslynEngine
     /// result kept from an earlier call is checked against, because one computed before a change may
     /// describe code that is no longer there (D126).
     /// </summary>
+    /// <remarks>
+    /// A change to the text Roslyn answers from. A write on disk to a document a client holds open is not
+    /// one (D56), and moves only <see cref="BuildInputCount"/> (D133).
+    /// </remarks>
     int ChangeCount { get; }
+
+    /// <summary>
+    /// How many times what a build of the workspace reads has changed: every move of
+    /// <see cref="ChangeCount"/>, and every write on disk to a document an LSP client holds open, which
+    /// changes no text Roslyn answers from but does change what <c>textDocument/runTests</c> builds (C87,
+    /// D133).
+    /// </summary>
+    /// <remarks>
+    /// A test run is checked against this one (D132). A workspace pass and the Razor answers a tool keeps are
+    /// checked against <see cref="ChangeCount"/>, because Roslyn answers them from the client's text, which
+    /// a write behind the client's back does not touch.
+    /// </remarks>
+    int BuildInputCount { get; }
 
     /// <summary>
     /// Whether there is a solution or a project for Roslyn to open: what makes this a C# session, so

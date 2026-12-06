@@ -101,10 +101,17 @@ internal sealed class SessionHarness : IAsyncDisposable
         await _writer.WriteFrameAsync(Encoding.UTF8.GetBytes(message.Trim()), cancellationToken)
             .ConfigureAwait(false);
 
-    internal async Task HandshakeAsync(CancellationToken cancellationToken)
+    /// <summary>Sends <c>initialize</c>, waits for its answer, then sends <c>initialized</c>.</summary>
+    /// <param name="cancellationToken">Cancels the wait.</param>
+    /// <param name="rootUri">
+    /// The workspace root the client names; a directory nothing is on by default. A test whose session must
+    /// watch files passes a real one, because the watcher drops every base outside the root (C32).
+    /// </param>
+    internal async Task HandshakeAsync(CancellationToken cancellationToken, string rootUri = "file:///w")
     {
         await SendAsync(
-            """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":"file:///w","capabilities":{}}}""",
+            """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"processId":null,"rootUri":"#ROOT#","capabilities":{}}}"""
+                .Replace("#ROOT#", rootUri, StringComparison.Ordinal),
             cancellationToken);
 
         await AwaitResponseAsync(1, cancellationToken);

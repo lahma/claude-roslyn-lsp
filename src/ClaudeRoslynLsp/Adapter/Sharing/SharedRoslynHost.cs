@@ -181,6 +181,7 @@ internal sealed partial class SharedRoslynHost : IAsyncDisposable
     private int _changes;
     private long? _changesAnnouncedAt;
     private bool _announcementDue;
+    private WorkspaceChangeKind _announcementKind;
     private ITimer? _announcementTimer;
     private int _disposed;
 
@@ -1024,7 +1025,7 @@ internal sealed partial class SharedRoslynHost : IAsyncDisposable
     private void RecordClientChange()
     {
         _owner.RecordClientChange();
-        Announce();
+        Announce(WorkspaceChangeKind.Text);
     }
 
     /// <summary>Forwards <c>didOpen</c> only when nobody had the document open already.</summary>
@@ -1234,15 +1235,24 @@ internal sealed partial class SharedRoslynHost : IAsyncDisposable
     }
 
     /// <summary>
-    /// Tells every attached client that what Roslyn answers from has changed, at most once per
-    /// <see cref="AnnouncementWindow"/> (D133).
+    /// Tells every attached client that what Roslyn answers from has changed, or only what a build reads, at
+    /// most once per <see cref="AnnouncementWindow"/> (D133).
     /// </summary>
     /// <remarks>
+    /// <para>
     /// The first change after a quiet window goes at once; one inside it is announced when the window
     /// closes, with the count as it then stands. Two announcements can cross on their way out, which costs
     /// nothing: a client moves its own count once per announcement and reads no order into the numbers.
+    /// </para>
+    /// <para>
+    /// An announcement held for a window carries a change to the text if any of the changes it gathered was
+    /// one, and is a disk-only one otherwise: a write on disk to an open document must never reach an
+    /// attached engine as a change to the text, which would throw away the workspace pass and the Razor
+    /// answers it keeps for nothing (D133).
+    /// </para>
     /// </remarks>
-    private void Announce()
+    /// <param name="kind">What the change reached.</param>
+    private void Announce(WorkspaceChangeKind kind)
     {
         byte[] body;
 
@@ -1250,8 +1260,14 @@ internal sealed partial class SharedRoslynHost : IAsyncDisposable
         {
             _changes++;
 
-            if (_announcementDue || Volatile.Read(ref _disposed) != 0)
+            if (Volatile.Read(ref _disposed) != 0)
             {
+                return;
+            }
+
+            if (_announcementDue)
+            {
+                _announcementKind = WorkspaceChange.Merge(_announcementKind, kind);
                 return;
             }
 
@@ -1260,6 +1276,7 @@ internal sealed partial class SharedRoslynHost : IAsyncDisposable
             if (since < AnnouncementWindow)
             {
                 _announcementDue = true;
+                _announcementKind = kind;
                 _announcementTimer ??= _time.CreateTimer(
                     static state => ((SharedRoslynHost) state!).AnnounceIfDue(),
                     this,
@@ -1270,7 +1287,7 @@ internal sealed partial class SharedRoslynHost : IAsyncDisposable
                 return;
             }
 
-            body = TakeAnnouncementLocked();
+            body = TakeAnnouncementLocked(kind);
         }
 
         // Through the same filter as Roslyn's own notifications, as BackendChange is.
@@ -1291,17 +1308,18 @@ internal sealed partial class SharedRoslynHost : IAsyncDisposable
 
             _announcementDue = false;
             _announcementTimer?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
-            body = TakeAnnouncementLocked();
+            body = TakeAnnouncementLocked(_announcementKind);
         }
 
         OnBackendMessage(body);
     }
 
     /// <summary>Renders the count as it stands and starts the next window, with the lock held.</summary>
-    private byte[] TakeAnnouncementLocked()
+    /// <param name="kind">What the changes the announcement carries reached.</param>
+    private byte[] TakeAnnouncementLocked(WorkspaceChangeKind kind)
     {
         _changesAnnouncedAt = _time.GetTimestamp();
-        return WorkspaceChange.Build(_changes);
+        return WorkspaceChange.Build(_changes, kind);
     }
 
     /// <summary>Sends one message to every attached client.</summary>

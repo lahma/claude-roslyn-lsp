@@ -30,6 +30,12 @@ namespace ClaudeRoslynLsp.Tests.Adapter.Sharing;
 /// A count that must <em>not</em> move is asserted after a round trip that was dispatched behind the
 /// notification on every hop it crossed, so the assertion cannot pass by asking too early.
 /// </para>
+/// <para>
+/// A file a client holds open, rewritten on disk behind it — <c>sed -i</c>, a script, a <c>git checkout</c> —
+/// is the second kind of change (amended 2026-12-06): Roslyn is not told, because it answers from the
+/// client's text (D56), but a test run builds from the disk (C87). It moves the build count a run is checked
+/// against, and not the count a workspace pass is, in each engine, through either host.
+/// </para>
 /// </remarks>
 public class SharedWorkspaceChangeTests
 {
@@ -207,6 +213,211 @@ public class SharedWorkspaceChangeTests
         await SessionHarness.WaitAsync(() => attached.ChangeCount > before, Cancellation);
     }
 
+    /// <summary>
+    /// <c>mcp</c> hosts: a file the attached editor has open, rewritten on disk behind it, is not reported to
+    /// Roslyn (D56), and still makes the host engine's next run build again — a build reads the disk (C87), so
+    /// the write is in no build the finished run made.
+    /// </summary>
+    [Test]
+    public async Task AWriteToAFileTheAttachedEditorHasOpenMakesTheHostsNextRunBuildAgain()
+    {
+        using var home = TempWorkspace.Create("disk-run-mcp");
+        var shared = Shared.In(home, watched: true);
+
+        await using var host = await HostEngineAsync(shared, home);
+        await using var editor = await AttachEditorAsync(shared);
+        await SessionHarness.WaitAsync(() => host.Engine.Watching.WatcherCount > 0, Cancellation);
+
+        await EndARunUnwatchedAsync(host.Engine, shared);
+
+        await editor.OpenAsync(shared.Uri, shared.TestsText);
+        await editor.FenceAsync();
+
+        var builds = host.Engine.BuildInputCount;
+
+        await RewriteBehindTheClientAsync(shared, "public class CalculatorTests { int x; }\n");
+        await SessionHarness.WaitAsync(() => host.Engine.BuildInputCount > builds, Cancellation);
+
+        var next = await host.Engine
+            .RunTestsAsync(shared.Uri, shared.Range, Patience, null, Cancellation)
+            .WaitAsync(Patience, Cancellation);
+
+        Assert.That(next.Joined, Is.False, "the run from before the write was delivered as current");
+        Assert.That(shared.Runs.Runs, Has.Count.EqualTo(2));
+        Assert.That(
+            host.Backend.Latest!.ReceivedMethods,
+            Has.None.EqualTo("workspace/didChangeWatchedFiles"),
+            "the write to an open document reached Roslyn, which would re-read it over the editor's text");
+    }
+
+    /// <summary>
+    /// <c>mcp</c> hosts: the same write leaves the host engine's workspace pass joined rather than replaced, and
+    /// the count its Razor answers are kept against where it was — Roslyn answers both from the editor's text,
+    /// which a write behind the editor's back does not touch.
+    /// </summary>
+    [Test]
+    public async Task AWriteToAFileTheAttachedEditorHasOpenLeavesTheHostsPassJoined()
+    {
+        using var home = TempWorkspace.Create("disk-pass-mcp");
+        var shared = Shared.In(home, watched: true);
+
+        shared.Pass.Plan = index => index == 0 ? ([shared.CalculatorReport], false) : ([shared.CalculatorReport, shared.ProjectReport], true);
+
+        await using var host = await HostEngineAsync(shared, home);
+        await using var editor = await AttachEditorAsync(shared);
+        await SessionHarness.WaitAsync(() => host.Engine.Watching.WatcherCount > 0, Cancellation);
+
+        var first = await host.Engine.WorkspaceDiagnosticAsync(null, Brief, Cancellation).WaitAsync(Patience, Cancellation);
+        Assert.That(first.Coverage.Complete, Is.False, "the first pass is still going");
+
+        await editor.OpenAsync(shared.Uri, shared.TestsText);
+        await editor.FenceAsync();
+
+        var changes = host.Engine.ChangeCount;
+        var builds = host.Engine.BuildInputCount;
+
+        await RewriteBehindTheClientAsync(shared, "public class CalculatorTests { int x; }\n");
+        await SessionHarness.WaitAsync(() => host.Engine.BuildInputCount > builds, Cancellation);
+
+        await host.Engine.WorkspaceDiagnosticAsync(null, Brief, Cancellation).WaitAsync(Patience, Cancellation);
+
+        Assert.That(shared.Pass.Pulls, Has.Count.EqualTo(1), "a write Roslyn was never told of replaced the pass");
+        Assert.That(host.Engine.ChangeCount, Is.EqualTo(changes), "a write Roslyn was never told of moved the count of its text");
+    }
+
+    /// <summary>
+    /// <c>mcp</c> hosts: an engine attached beside the editor hears of the write from the host, whose watcher is
+    /// the only one (D88), as a write only a build reads — its build count moves, and its other count does not.
+    /// </summary>
+    [Test]
+    public async Task AnEngineAttachedBesideTheEditorMovesOnlyItsBuildCountForAWriteToAnOpenFile()
+    {
+        using var home = TempWorkspace.Create("disk-second-mcp");
+        var shared = Shared.In(home, watched: true);
+
+        await using var host = await HostEngineAsync(shared, home);
+        await using var editor = await AttachEditorAsync(shared);
+        await using var second = await AttachEngineAsync(shared, home);
+        await SessionHarness.WaitAsync(() => host.Engine.Watching.WatcherCount > 0, Cancellation);
+
+        await editor.OpenAsync(shared.Uri, shared.TestsText);
+        await editor.FenceAsync();
+        await FenceAsync(second);
+
+        var changes = second.ChangeCount;
+        var builds = second.BuildInputCount;
+        var hostChanges = host.Engine.ChangeCount;
+
+        await RewriteBehindTheClientAsync(shared, "public class CalculatorTests { int x; }\n");
+        await SessionHarness.WaitAsync(() => second.BuildInputCount > builds, Cancellation);
+        await FenceAsync(second);
+
+        Assert.That(second.ChangeCount, Is.EqualTo(changes), "a write only a build reads was announced as a change to the text");
+        Assert.That(host.Engine.ChangeCount, Is.EqualTo(hostChanges), "the host engine counted it as a change to the text");
+    }
+
+    /// <summary>
+    /// <c>lsp</c> hosts: a file its own client has open, rewritten on disk behind it, reaches the attached engine
+    /// as the host's disk-only announcement — its build count moves, so its finished run is built again, and its
+    /// other count does not.
+    /// </summary>
+    [Test]
+    public async Task AWriteToAFileTheHostEditorHasOpenMakesAnAttachedEnginesNextRunBuildAgain()
+    {
+        using var home = TempWorkspace.Create("disk-run-lsp");
+        var shared = Shared.In(home, watched: true);
+
+        await using var host = await HostEditorAsync(shared);
+        await using var attached = await AttachEngineAsync(shared, home);
+        await SessionHarness.WaitAsync(() => host.Session.Watching is { WatcherCount: > 0 }, Cancellation);
+
+        await EndARunUnwatchedAsync(attached, shared);
+
+        await host.OpenAsync(shared.Uri, shared.TestsText);
+        await host.FenceAsync();
+        await FenceAsync(attached);
+
+        var changes = attached.ChangeCount;
+        var builds = attached.BuildInputCount;
+
+        await RewriteBehindTheClientAsync(shared, "public class CalculatorTests { int x; }\n");
+        await SessionHarness.WaitAsync(() => attached.BuildInputCount > builds, Cancellation);
+        await FenceAsync(attached);
+
+        Assert.That(attached.ChangeCount, Is.EqualTo(changes), "a write only a build reads was announced as a change to the text");
+        Assert.That(
+            host.Backend!.Latest!.ReceivedMethods,
+            Has.None.EqualTo("workspace/didChangeWatchedFiles"),
+            "the write to an open document reached Roslyn, which would re-read it over the editor's text");
+
+        var next = await attached
+            .RunTestsAsync(shared.Uri, shared.Range, Patience, null, Cancellation)
+            .WaitAsync(Patience, Cancellation);
+
+        Assert.That(next.Joined, Is.False, "the run from before the write was delivered as current");
+        Assert.That(shared.Runs.Runs, Has.Count.EqualTo(2));
+    }
+
+    /// <summary>
+    /// <c>mcp</c> hosts, the window on a hand-moved clock: a write to an open file that the window holds back is
+    /// announced as a disk-only change when it closes, and as a change to the text when an edit joined it inside
+    /// the window — D133's coalescing keeps the kind of what it gathered.
+    /// </summary>
+    [Test]
+    public async Task AWriteToAnOpenFileHeldInTheWindowKeepsItsKindUnlessAnEditJoinsIt()
+    {
+        using var home = TempWorkspace.Create("disk-window-mcp");
+        var shared = Shared.In(home, watched: true);
+        var time = new TestTimeProvider();
+
+        await using var host = await HostEngineAsync(shared, home, time);
+        await using var editor = await AttachEditorAsync(shared);
+        await using var second = await AttachEngineAsync(shared, home);
+        await SessionHarness.WaitAsync(() => host.Engine.Watching.WatcherCount > 0, Cancellation);
+
+        await editor.OpenAsync(shared.Uri, shared.TestsText);
+
+        // An edit, told at once as the first change after a quiet window. The clock stands still from here, so
+        // what follows is inside that window until the test moves it.
+        var changes = second.ChangeCount;
+        await editor.ChangeAsync(shared.Uri, 2, "public class CalculatorTests { int x; }\n");
+        await SessionHarness.WaitAsync(() => second.ChangeCount > changes, Cancellation);
+
+        // A write behind the editor's back, held until the window closes, and then told as what it is.
+        changes = second.ChangeCount;
+        var builds = second.BuildInputCount;
+
+        await RewriteAndWaitForTheHostAsync(host, shared, "public class CalculatorTests { int y; }\n");
+        await time.WaitForTimerAsync(SharedRoslynHost.AnnouncementWindow, Cancellation);
+        time.Advance(SharedRoslynHost.AnnouncementWindow);
+
+        await SessionHarness.WaitAsync(() => second.BuildInputCount > builds, Cancellation);
+        await FenceAsync(second);
+        Assert.That(second.ChangeCount, Is.EqualTo(changes), "a held write only a build reads was announced as a change to the text");
+
+        // Another such write and an edit inside one window: one announcement, of a change to the text.
+        await RewriteAndWaitForTheHostAsync(host, shared, "public class CalculatorTests { int z; }\n");
+        await editor.ChangeAsync(shared.Uri, 3, "public class CalculatorTests { int w; }\n");
+        await editor.FenceAsync();
+
+        await time.WaitForTimerAsync(SharedRoslynHost.AnnouncementWindow, Cancellation);
+        time.Advance(SharedRoslynHost.AnnouncementWindow);
+        await SessionHarness.WaitAsync(() => second.ChangeCount > changes, Cancellation);
+    }
+
+    /// <summary>Rewrites the test file on disk, as a shell would, behind every client that has it open.</summary>
+    private static Task RewriteBehindTheClientAsync(Shared shared, string text) =>
+        File.WriteAllTextAsync(shared.TestsPath, text, Cancellation);
+
+    /// <summary>Rewrites the test file and waits until the hosting engine's watcher has counted it.</summary>
+    private static async Task RewriteAndWaitForTheHostAsync(HostedEngine host, Shared shared, string text)
+    {
+        var builds = host.Engine.BuildInputCount;
+
+        await RewriteBehindTheClientAsync(shared, text);
+        await SessionHarness.WaitAsync(() => host.Engine.BuildInputCount > builds, Cancellation);
+    }
+
     /// <summary>Asks for a run with a short wait, then lets it end while nobody is waiting for it.</summary>
     private static async Task EndARunUnwatchedAsync(OwnedRoslynEngine engine, Shared shared)
     {
@@ -238,10 +449,18 @@ public class SharedWorkspaceChangeTests
     }
 
     /// <summary>An <c>mcp</c> engine hosting the scripted Roslyn, loaded.</summary>
-    private static async Task<HostedEngine> HostEngineAsync(Shared shared, TempWorkspace home)
+    /// <param name="shared">The solution and its scripted backend.</param>
+    /// <param name="home">The workspace.</param>
+    /// <param name="hostTime">The clock the host's announcement window runs on; the system's when null.</param>
+    private static async Task<HostedEngine> HostEngineAsync(Shared shared, TempWorkspace home, TimeProvider? hostTime = null)
     {
         var inner = new RestartableFakeRoslynFactory(shared.Script);
-        var factory = new SharingRoslynFactory(inner, shared.Registry, () => shared.Solution, TimeProvider.System, NullLogger.Instance);
+        var factory = new SharingRoslynFactory(
+            inner,
+            shared.Registry,
+            () => shared.Solution,
+            hostTime ?? TimeProvider.System,
+            NullLogger.Instance);
 
         var engine = new OwnedRoslynEngine(
             factory,
@@ -258,7 +477,7 @@ public class SharedWorkspaceChangeTests
         var ready = await engine.EnsureReadyAsync(Patience, Cancellation);
         Assert.That(ready.Engine, Is.EqualTo(OwnedRoslynEngine.Engine));
 
-        return new HostedEngine(engine);
+        return new HostedEngine(engine, inner);
     }
 
     /// <summary>An <c>lsp</c> session hosting the scripted Roslyn, loaded, with its client driven by the test.</summary>
@@ -269,10 +488,12 @@ public class SharedWorkspaceChangeTests
         var session = new SessionHarness(factory, TimeProvider.System, solution: shared.Solution);
 
         factory.Own(session.Session);
-        await session.HandshakeAsync(Cancellation);
+
+        // A real root only when the session must watch it: the watcher drops every base outside the root.
+        await session.HandshakeAsync(Cancellation, shared.Watched ? shared.RootUri : "file:///w");
         await LoadAsync(factory, inner);
 
-        var editor = new Editor(session);
+        var editor = new Editor(session, inner);
         await editor.FenceAsync();
 
         return editor;
@@ -329,18 +550,27 @@ public class SharedWorkspaceChangeTests
     }
 
     /// <summary>A hosting engine, disposed within the test's patience.</summary>
-    private sealed class HostedEngine(OwnedRoslynEngine engine) : IAsyncDisposable
+    private sealed class HostedEngine(OwnedRoslynEngine engine, RestartableFakeRoslynFactory backend) : IAsyncDisposable
     {
         internal OwnedRoslynEngine Engine { get; } = engine;
+
+        /// <summary>The scripted Roslyn it launched.</summary>
+        internal RestartableFakeRoslynFactory Backend { get; } = backend;
 
         public async ValueTask DisposeAsync() =>
             await Engine.DisposeAsync().AsTask().WaitAsync(Patience, CancellationToken.None);
     }
 
     /// <summary>An <c>lsp</c> session's client, as an editor drives it: opens, edits, closes, and a round trip.</summary>
-    private sealed class Editor(SessionHarness session) : IAsyncDisposable
+    private sealed class Editor(SessionHarness session, RestartableFakeRoslynFactory? backend = null) : IAsyncDisposable
     {
         private int _nextId = 100;
+
+        /// <summary>The session the editor is the client of.</summary>
+        internal AdapterSession Session => session.Session;
+
+        /// <summary>The scripted Roslyn the session launched, when it hosts; null when it attached.</summary>
+        internal RestartableFakeRoslynFactory? Backend { get; } = backend;
 
         internal Task OpenAsync(string uri, string text) => session.SendAsync(
             $$$$"""{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"{{{{uri}}}}","languageId":"csharp","version":1,"text":{{{{Json(text)}}}}}}}""",
@@ -377,8 +607,10 @@ public class SharedWorkspaceChangeTests
     /// <summary>One solution on disk, its session directory, and the backend's scripted runs and passes.</summary>
     private sealed class Shared
     {
-        private Shared(TempWorkspace home)
+        private Shared(TempWorkspace home, bool watched)
         {
+            Watched = watched;
+            Root = home.Root;
             Registry = SessionRegistry.ForHome(home.Directory_("adapter-home"), NullLogger.Instance);
             Solution = home.File_("Fixture.slnx", """<Solution><Project Path="Core/Core.csproj" /></Solution>""");
 
@@ -386,7 +618,8 @@ public class SharedWorkspaceChangeTests
             var calculator = home.File_("Core/Calculator.cs", "class Calculator { }\n");
 
             CalculatorUri = new Uri(calculator).AbsoluteUri;
-            Uri = new Uri(home.File_("Core/CalculatorTests.cs", TestsText)).AbsoluteUri;
+            TestsPath = home.File_("Core/CalculatorTests.cs", TestsText);
+            Uri = new Uri(TestsPath).AbsoluteUri;
             CalculatorReport = ScriptedWorkspacePass.Report(calculator, ScriptedWorkspacePass.Diagnostic("CS0168", 0, "unused"));
             ProjectReport = ScriptedWorkspacePass.Report(project);
 
@@ -395,6 +628,15 @@ public class SharedWorkspaceChangeTests
         }
 
         internal string TestsText { get; } = "public class CalculatorTests { }\n";
+
+        /// <summary>Whether the backend registers a watcher on the workspace, so its owner watches real files.</summary>
+        internal bool Watched { get; }
+
+        internal string Root { get; }
+
+        internal string RootUri => new Uri(Root + Path.DirectorySeparatorChar).AbsoluteUri;
+
+        internal string TestsPath { get; }
 
         internal SessionRegistry Registry { get; }
 
@@ -414,12 +656,20 @@ public class SharedWorkspaceChangeTests
 
         internal ScriptedWorkspacePass Pass { get; } = new();
 
-        internal static Shared In(TempWorkspace home) => new(home);
+        /// <summary>The solution in a workspace.</summary>
+        /// <param name="home">The workspace.</param>
+        /// <param name="watched">Whether the backend registers a watcher on it (<see cref="ScriptedWatcher"/>).</param>
+        internal static Shared In(TempWorkspace home, bool watched = false) => new(home, watched);
 
         /// <summary>The 5.12 startup, with the runs and the passes the tests ask about.</summary>
         internal FakeRoslynScript Script()
         {
             var script = FakeRoslynScript.Roslyn512Startup(projectLoadDelay: null);
+
+            if (Watched)
+            {
+                script.Steps.Add(ScriptedWatcher.Registration(Root));
+            }
 
             return new FakeRoslynScript
             {

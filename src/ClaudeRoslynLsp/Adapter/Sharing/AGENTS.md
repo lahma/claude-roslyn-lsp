@@ -164,7 +164,10 @@ document notification, the owner's own client's, its watcher's batch or an engin
 coalesced to one per 250 ms, and an attached engine moves its change count on it
 ([`../../Mcp/Engine/AGENTS.md`](../../Mcp/Engine/AGENTS.md#what-moves-the-change-count)). The
 host also judges each attached client's document notification against D133's rule and has its owner
-count it (`ISharedEngineHost.RecordClientChange`).
+count it (`ISharedEngineHost.RecordClientChange`). *Amended 2026-12-06:* the owner's watcher also
+raises a write on disk to a document a client holds open, which it does not post (D56). The host
+announces it with `"disk": true`, and an attached engine moves only the count a test run is checked
+against. A window that gathered an edit too is announced as an edit.
 
 **D90 — An attached engine changes a Roslyn setting through the host, and waits for the answer.**
 Roslyn asks the *host* for configuration, so an override set in an attached process's own

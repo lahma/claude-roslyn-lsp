@@ -78,6 +78,9 @@ internal sealed class FakeRoslynEngine : IRoslynEngine
     public int ChangeCount { get; set; }
 
     /// <inheritdoc />
+    public int BuildInputCount { get; set; }
+
+    /// <inheritdoc />
     public bool OpensWorkspace { get; set; }
 
     /// <summary>The project the last workspace pull asked about, or null for the solution.</summary>

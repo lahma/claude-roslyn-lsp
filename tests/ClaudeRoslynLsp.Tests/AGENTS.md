@@ -170,8 +170,11 @@ too, where VSTest and the stack's paths are the other platform's. Locally the fi
 through an `lsp` host and an `mcp` host, and an attached engine's workspace pass through an `mcp` host,
 which before D132 lost every report. `SharedWorkspaceChangeTests`, not live, holds D133 in both shapes.
 An editor's edit makes a finished run build again and replaces a pass. Opening or closing the disk's
-text moves nothing, and every attached engine hears of an edit. Each assertion that a count did not
-move comes after a round trip that crossed every hop behind the notification.
+text moves nothing, and every attached engine hears of an edit. A file an editor has open, rewritten
+on disk behind it, makes a finished run build again and leaves a pass joined, and reaches an attached
+engine as a disk-only change, which a window holding an edit too announces as an edit; a hand-moved
+clock holds that window. Each assertion that a count did not move comes after a round trip that
+crossed every hop behind the notification.
 
 `RazorLiveTests` points an engine of its own at a copy of `tests/fixtures/RazorSolution` and requires
 `getDiagnostics` to report its broken component's CS1061 at the component's own position, line 1

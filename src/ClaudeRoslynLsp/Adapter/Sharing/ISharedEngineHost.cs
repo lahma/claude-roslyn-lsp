@@ -132,10 +132,16 @@ internal interface ISharedEngineHost
 
     /// <summary>
     /// Raised after the owner itself has told Roslyn something that changes what it answers from — its own
-    /// client's document notification, its watcher's batch, a tool's write — so the host can announce it to
-    /// the attached clients (D133).
+    /// client's document notification, its watcher's batch, a tool's write — or its watcher has seen a write on
+    /// disk to a document a client holds open, which changes only what a build reads; so the host can announce
+    /// it to the attached clients, as the kind it is (D133).
     /// </summary>
-    event Action? WorkspaceChanged;
+    /// <remarks>
+    /// The second kind is the owner's alone to see: the host's watcher is the owner's, because Roslyn
+    /// registers its watchers with the host (D88), and an attached client has none. So no attached client
+    /// raises one, and <see cref="RecordClientChange"/> stays a change to the text.
+    /// </remarks>
+    event Action<WorkspaceChangeKind>? WorkspaceChanged;
 
     /// <summary>
     /// Raised for every message Roslyn sends that is not a response — the stream the host filters its

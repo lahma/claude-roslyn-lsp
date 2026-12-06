@@ -25,6 +25,13 @@ namespace ClaudeRoslynLsp.Adapter.Sharing;
 /// again. Written and read by hand, as <see cref="BackendChange"/> is: one number, this product's own
 /// vocabulary on its own pipe.
 /// </para>
+/// <para>
+/// <b>Two kinds of change (amended 2026-12-06).</b> A write on disk to a document a client holds open
+/// reaches no Roslyn — the watcher drops it, because the client's text is what Roslyn answers from (D56) —
+/// but a test run builds from the disk (C87). So an announcement says <c>"disk": true</c> when everything
+/// it carries is of that kind (<see cref="WorkspaceChangeKind.Disk"/>), and an attached engine then moves
+/// its build count and not the count its kept workspace pass and Razor answers are checked against.
+/// </para>
 /// </remarks>
 internal static class WorkspaceChange
 {
@@ -64,41 +71,73 @@ internal static class WorkspaceChange
 
     /// <summary>Renders the notification for one value of the host's count.</summary>
     /// <param name="changes">How many changes the host has seen.</param>
-    internal static byte[] Build(int changes)
+    /// <param name="kind">
+    /// What the changes it carries reached: <see cref="WorkspaceChangeKind.Disk"/> only when every one of them
+    /// was a write to an open document on disk, which adds <c>"disk": true</c>.
+    /// </param>
+    internal static byte[] Build(int changes, WorkspaceChangeKind kind)
     {
-        var buffer = new ArrayBufferWriter<byte>(32);
+        var buffer = new ArrayBufferWriter<byte>(48);
 
         using (var writer = new Utf8JsonWriter(buffer))
         {
             writer.WriteStartObject();
             writer.WriteNumber("changes"u8, changes);
+
+            if (kind == WorkspaceChangeKind.Disk)
+            {
+                writer.WriteBoolean("disk"u8, true);
+            }
+
             writer.WriteEndObject();
         }
 
         return JsonRpcErrors.Notification(Method, buffer.WrittenSpan);
     }
 
-    /// <summary>Reads the host's count back, treating anything unreadable as absent.</summary>
+    /// <summary>
+    /// Reads the host's count and the kind of change back. An unreadable count is absent; an unreadable kind
+    /// is <see cref="WorkspaceChangeKind.Text"/>, which moves every count, because a check that cannot judge
+    /// must not be what keeps a stale answer.
+    /// </summary>
     /// <param name="body">The whole message.</param>
-    internal static int? TryParse(ReadOnlySpan<byte> body)
+    internal static (int? Changes, WorkspaceChangeKind Kind) Read(ReadOnlySpan<byte> body)
     {
         try
         {
             using var document = JsonDocument.Parse(body.ToArray());
 
-            return document.RootElement.TryGetProperty("params", out var parameters)
-                   && parameters.ValueKind == JsonValueKind.Object
-                   && parameters.TryGetProperty("changes", out var changes)
-                   && changes.ValueKind == JsonValueKind.Number
-                   && changes.TryGetInt32(out var value)
+            if (!document.RootElement.TryGetProperty("params", out var parameters)
+                || parameters.ValueKind != JsonValueKind.Object)
+            {
+                return (null, WorkspaceChangeKind.Text);
+            }
+
+            int? count = parameters.TryGetProperty("changes", out var changes)
+                         && changes.ValueKind == JsonValueKind.Number
+                         && changes.TryGetInt32(out var value)
                 ? value
                 : null;
+
+            var kind = parameters.TryGetProperty("disk", out var disk) && disk.ValueKind == JsonValueKind.True
+                ? WorkspaceChangeKind.Disk
+                : WorkspaceChangeKind.Text;
+
+            return (count, kind);
         }
         catch (JsonException)
         {
-            return null;
+            return (null, WorkspaceChangeKind.Text);
         }
     }
+
+    /// <summary>The kind of two changes announced as one: text when either was.</summary>
+    /// <param name="held">The kind of what an announcement already carries.</param>
+    /// <param name="next">The kind of the change joining it.</param>
+    internal static WorkspaceChangeKind Merge(WorkspaceChangeKind held, WorkspaceChangeKind next) =>
+        held == WorkspaceChangeKind.Text || next == WorkspaceChangeKind.Text
+            ? WorkspaceChangeKind.Text
+            : WorkspaceChangeKind.Disk;
 
     /// <summary>Whether a document's text differs from its file's, line endings aside.</summary>
     /// <param name="uri">The document's URI.</param>
@@ -127,4 +166,21 @@ internal static class WorkspaceChange
             TextFileCodec.NormalizeNewLines(text, "\n"),
             StringComparison.Ordinal);
     }
+}
+
+/// <summary>What a change reached: the text Roslyn answers from, or only the file a build reads (D133).</summary>
+internal enum WorkspaceChangeKind
+{
+    /// <summary>
+    /// The text Roslyn answers from, and the files a build reads with it: a document notification that
+    /// counts, a watched-file batch, a tool's write. It moves both of an engine's counts.
+    /// </summary>
+    Text,
+
+    /// <summary>
+    /// Only the file a build reads: a write on disk to a document a client holds open, which the watcher does
+    /// not post to Roslyn, because Roslyn answers from the client's text (D56). It moves an engine's build
+    /// count alone (<see cref="Mcp.Engine.IRoslynEngine.BuildInputCount"/>).
+    /// </summary>
+    Disk,
 }

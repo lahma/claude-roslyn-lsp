@@ -2,7 +2,7 @@
   "lspServers": {
     "csharp": {
       "command": "dnx",
-      "args": ["claude-roslyn-lsp@1.2.1", "--yes", "lsp"],
+      "args": ["claude-roslyn-lsp@1.2.2", "--yes", "lsp"],
       "fileExtensions": {
         ".cs": "csharp",
         ".razor": "aspnetcorerazor",

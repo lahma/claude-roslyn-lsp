@@ -98,7 +98,9 @@ Razor projects are checked one by one beside the pass, because Roslyn's solution
 nothing for them.
 
 The 120-second readiness budget (`CLAUDE_ROSLYN_LSP_READY_TIMEOUT_SECONDS`) has roughly 2.5x headroom
-on a 239-project solution; raise it if yours is larger or is being loaded for the first time.
+on a 239-project solution; raise it if yours is larger or is being loaded for the first time. Claude
+Code still gives up on an LSP request after the plugin's 150 s `requestTimeout`; the MCP tools wait
+out whatever budget you set.
 
 **The C# in Razor files is served too.** Roslyn's language server carries its own Razor support, so
 the C# inside `.razor` and `.cshtml` files takes part:
@@ -153,9 +155,10 @@ claude plugin marketplace add lahma/claude-roslyn-lsp
 claude plugin install roslyn-adapter@claude-roslyn-lsp
 ```
 
-The plugin is called `roslyn-adapter`; the marketplace, the binary and the NuGet package are
-`claude-roslyn-lsp`. Its MCP tools appear as `mcp__plugin_roslyn-adapter_roslyn__<tool>`, which is
-the name to use in `permissions` rules.
+The plugin needs Claude Code 2.1.288 or later, which reads its LSP `requestTimeout`; an earlier one
+refuses it. The plugin is called `roslyn-adapter`; the marketplace, the binary and the NuGet package
+are `claude-roslyn-lsp`. Its MCP tools appear as `mcp__plugin_roslyn-adapter_roslyn__<tool>`, which
+is the name to use in `permissions` rules.
 
 **Upgrading from 0.9.0 or earlier**, where the plugin was itself called `claude-roslyn-lsp`: the old
 name is gone from the marketplace, so `/plugin update` will not find it. Install the new one and
@@ -652,8 +655,8 @@ teaches an agent that the server is useless. That single behaviour is most of wh
 exists.
 
 So requests queue in arrival order and are released in that order once the workspace is loaded.
-`CLAUDE_ROSLYN_LSP_READY_TIMEOUT_SECONDS` (120 s, matching the plugin's own `startupTimeout`, so the
-client and the server give up at the same moment) is a floor rather than a promise: after it, held
+`CLAUDE_ROSLYN_LSP_READY_TIMEOUT_SECONDS` (120 s, with the plugin's `requestTimeout` of 150 s above
+it, so Claude Code waits for the answer) is a floor rather than a promise: after it, held
 requests are passed through anyway, because a partially loaded workspace answering some questions
 beats a server that has stopped answering. A cancellation for a held request is honoured; a backend
 that failed answers with an error naming `doctor`; and a client left waiting is told every ten

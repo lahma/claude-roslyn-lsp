@@ -106,6 +106,9 @@ internal sealed class NotWiredRoslynEngine : IRoslynEngine
     public int ChangeCount => 0;
 
     /// <inheritdoc />
+    public bool OpensWorkspace => false;
+
+    /// <inheritdoc />
     public Task SetCompilerDiagnosticsScopeAsync(CompilerDiagnosticsScope scope, CancellationToken cancellationToken) =>
         throw NotWired();
 

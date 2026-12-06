@@ -323,6 +323,13 @@ internal sealed partial class OwnedRoslynEngine
     /// <inheritdoc />
     public int ChangeCount => Volatile.Read(ref _changeEpoch);
 
+    /// <inheritdoc />
+    /// <remarks>
+    /// The selection the opener reads; the <c>mcp</c> verb's is a <see cref="Lazy{T}"/> (D85), so asking
+    /// here runs discovery at most once, and a setting naming a file that is not there opens nothing (D39).
+    /// </remarks>
+    public bool OpensWorkspace => _selectWorkspace() is { Failed: false, OpensSomething: true };
+
     /// <summary>Whether a workspace diagnostic pass has covered this backend's workspace (D126), for the tests.</summary>
     internal bool HasCachedWorkspaceReport => _workspaceDiagnostics.HasReference;
 

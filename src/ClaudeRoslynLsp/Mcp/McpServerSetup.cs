@@ -183,6 +183,10 @@ internal static class McpServerSetup
     /// D117: the skill is registered here for the same reason. Off, nothing of it is: the server
     /// declares neither the Skills extension nor the resources capability.
     /// </para>
+    /// <para>
+    /// D131: so is the <c>tools/list</c> filter that marks the two entry tools to load upfront in a
+    /// session with C# in it.
+    /// </para>
     /// </remarks>
     /// <param name="builder">The MCP server builder.</param>
     /// <param name="jsonOptions">The tool-facing serializer options from <see cref="CreateToolSerializerOptions"/>.</param>
@@ -198,7 +202,11 @@ internal static class McpServerSetup
         builder.WithTools<DiagnosticTools>(jsonOptions);
         builder.WithTools<CodeActionTools>(jsonOptions);
         builder.WithTools<EditTools>(jsonOptions);
-        builder.WithRequestFilters(filters => filters.AddCallToolFilter(ToolArgumentNames.Filter));
+        builder.WithRequestFilters(filters =>
+        {
+            filters.AddCallToolFilter(ToolArgumentNames.Filter);
+            filters.AddListToolsFilter(UpfrontTools.Filter);
+        });
 
         // D117: served unless switched off — and the Claude Code plugin switches it off, because it
         // installs the same file as a plugin skill.

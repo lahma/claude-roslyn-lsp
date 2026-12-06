@@ -247,6 +247,16 @@ internal interface IRoslynEngine
     int ChangeCount { get; }
 
     /// <summary>
+    /// Whether there is a solution or a project for Roslyn to open: what makes this a C# session, so
+    /// <c>tools/list</c> marks the entry tools to load upfront (D131).
+    /// </summary>
+    /// <remarks>
+    /// It reads what discovery chose, which is a scan of the workspace decided once per process, and
+    /// neither waits for a load nor starts one: <c>tools/list</c> arrives before any of that.
+    /// </remarks>
+    bool OpensWorkspace { get; }
+
+    /// <summary>
     /// Changes the <b>compiler</b> diagnostic scope Roslyn runs with.
     /// </summary>
     /// <remarks>

@@ -4,13 +4,14 @@ description: >-
   Navigate, refactor and check C# through the claude-roslyn-lsp adapter, which fronts Microsoft's
   Roslyn language server. Use when a task touches C# symbols rather than C# text — renaming a type
   or member across a solution, finding callers or implementations, reading one member, listing what
-  a type has on it, asking whether an edit still compiles, fixing one warning everywhere it occurs,
-  organising usings or formatting — and the adapter is attached as an MCP server (`resolveSymbol`,
-  `findReferences`, `findImplementations`, `getCallHierarchy`, `getSymbolSource`, `getTypeMembers`,
-  `getDiagnostics`, `getCodeActions`, `applyCodeAction`, `fixDiagnostics`, `renameSymbol`,
-  `formatCode`, `getWorkspaceStatus`), as an LSP server behind the built-in `LSP` tool, or both. Covers the order the calls go in: the symbol before the grep, a semantic rename
-  before an edit, a design-time diagnostic pass before a build, and what to do while the solution
-  is still loading.
+  a type has on it, extracting a method or an interface, asking whether an edit still compiles,
+  fixing one warning everywhere it occurs, organising usings or formatting — and the adapter is
+  attached as an MCP server (`resolveSymbol`, `findReferences`, `findImplementations`,
+  `getCallHierarchy`, `getSymbolSource`, `getTypeMembers`, `getDiagnostics`, `getCodeActions`,
+  `applyCodeAction`, `fixDiagnostics`, `renameSymbol`, `formatCode`, `getWorkspaceStatus`), as an
+  LSP server behind the built-in `LSP` tool, or both. Covers the order the calls go in: the symbol
+  before the grep, a semantic rename before an edit, a design-time diagnostic pass before a build,
+  and what to do while the solution is still loading.
 license: MIT
 compatibility: Requires the claude-roslyn-lsp adapter attached as an MCP server, as an LSP server, or both, plus the .NET 10 SDK. C# and Visual Basic solutions only.
 ---
@@ -47,8 +48,10 @@ it reports the same identifier in a comment, a string and an unrelated namespace
 - *What implements this interface, overrides this member, derives from this class?* —
   `findImplementations`, each with its declaration line. `findReferences` lists those too, but
   buried among the call sites.
-- *What does this type have on it?* — `getTypeMembers`, which answers without reading the file at
-  all, and answers for a type in a NuGet package or the BCL just as well as for one in the checkout.
+- *What does this type have on it?* — `getTypeMembers`, for a type declared in the checkout, without
+  reading the file at all. A type from a NuGet package or the BCL is outside it, by name or by
+  position: `resolveSymbol` at a use of it reports the signature there, and the `LSP` tool's go to
+  definition at that use points into Roslyn's decompiled source of the whole type, a file you can read.
 - *What does this method actually do?* — `getSymbolSource`, by name or position: that one
   declaration, with its doc comment and attributes, instead of a whole file in context. A long one
   comes back cut at a whole line with the `offset` to read on from. Read the file itself when you need
@@ -89,12 +92,28 @@ component's markup, or a component parameter used as an attribute (`<Hello Name=
   are what a text pass gets wrong, and it gets them wrong silently until the build.
 - **Never rename by editing the declaration and letting the compiler find the rest.** That turns one
   operation into a compile-error hunt, and the errors only cover the projects that compile at all.
+- A parameter or a local is renamed the same way, by the `path:line:col` of its declaration or of
+  any use of it.
 - `renameSymbol` renames the *symbol*, not the file. To move a type into a file of its own, call
   `getCodeActions` at the declaration and `applyCodeAction` on the "Move type to X.cs" entry — it
   creates the file, moves the declaration and keeps the usings.
-- The same route covers "extract an interface", "make this static", "use an expression body" and
-  everything else the IDE lightbulb offers: `getCodeActions` at the position, then `applyCodeAction`
-  by the `id` the list reported.
+
+## Refactoring through code actions
+
+Roslyn's refactorings are code actions, and these apply with no dialog: extract a method or a local
+function, introduce a constant or a local (for one occurrence or all of them), introduce a parameter
+(updating the call sites, or as a new overload), extract an interface or a base class, make a member
+static, turn a method into a property, use an expression body, move a type to its own file. Each is
+two calls:
+
+1. `getCodeActions` at the position — for an extraction, at the range: `line` and `col` to `endLine`
+   and `endCol` around the statements or the expression.
+2. `applyCodeAction` with the `id` the list reported; `preview: true` first when it crosses files.
+
+Then tidy what Roslyn made up. An extraction names what it creates `NewMethod`, `V`, `ICalculator` or
+`NewBaseType`: `renameSymbol` each one to what it is. Extracting an interface or a base class takes
+every public member and leaves the new type in the same file; move it with "Move type to X.cs", and
+check the files with `getDiagnostics` at `scope: "file"`, because one such run wrote a `using` twice.
 
 ## After every edit
 

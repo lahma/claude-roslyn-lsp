@@ -1,7 +1,7 @@
 # Agent instructions: what the read tools make of Roslyn's answers
 
 > **Read this when:** you change what a `path:line:col` address names, or what `findImplementations`,
-> `getSymbolSource` or `getCallHierarchy` make of what Roslyn answers.
+> `getSymbolSource`, `getCallHierarchy` or `runTests` make of what Roslyn answers.
 >
 > One of the co-located instruction files indexed from the repository-root
 > [`AGENTS.md`](../../../../AGENTS.md); read that first. What every tool shares — the tool table,
@@ -112,3 +112,61 @@ and Cursor have no `LSP` tool to ask (D4).
 A type-hierarchy tool stays out although Roslyn has answered `prepareTypeHierarchy` since
 dotnet/roslyn#83011 (C75), for D119's reason: supertypes are on the declaration line `resolveSymbol`
 and `getSymbolSource` show, and subtypes are `findImplementations`.
+
+## Running tests
+
+**D132 — `runTests` runs the tests in a method, a class or a file through Roslyn's own
+`textDocument/runTests`, as a run that outlives the call, one at a time.** Decided 2026-12-06. An
+MCP-only client — Codex, Gemini CLI, Cursor — had no way to run a test through this server, and the
+targeted test after an edit is the check `getDiagnostics`' design-time pass is not. Roslyn already
+builds, discovers and runs (C87), so this is mediation, not a test runner (D1).
+
+- **Addressing.** `symbol` (a name or a position, D63, D123) or `path`, exactly one. A symbol's range is
+  the outline range of its declaration, the node `getSymbolSource` cuts (D124), so a method runs itself
+  and a class its tests; a member that is not a test runs its class's tests, which is Roslyn's rule
+  (C87) and shows in `total`. A path runs the whole file. The readiness gate comes first (D66).
+- **A run outlives the call.** `Mcp/Engine/TestRunHub` sends one request per run under a token of its
+  own and keeps what streams. A call waits `TestTools.RunBudget`, 40 s, D126's figure for the same
+  reason: Codex's default tool timeout is 60 s, and the 180 s this repository's Codex pack allows may
+  already be two-thirds spent on the readiness gate. Then it answers `outcome: "running"` with the
+  counts so far and the run goes on. The next call for the same document and range joins it rather
+  than building again, and gets its end; a run that ended unwatched is kept for that call and
+  delivered once. One the engine has since told Roslyn about a changed file (`ChangeCount`) is dropped
+  instead, as its build is of code that is gone, and so is one nobody came for in 15 minutes, D126's
+  cap. A run still in flight is joined whatever changed, with a note, because replacing it would build
+  beside it. The count a run answers for is taken when its request goes out, not when it was asked
+  for, because the build reads the disk then: a run queued behind another builds what was edited
+  meanwhile. A queued run whose turn comes after a change, with no call waiting, is dropped rather than
+  built for nobody. The client's cancellation ends the wait and never the run: a `$/cancelRequest`
+  stops none of Roslyn's work (C89), so cancelling would only throw the result away. The hub lets a run
+  go 30 minutes after its request went out, when the backend changes, and at shutdown.
+- **What a run keeps.** Not its whole stream: every stage's first message (the report orders stages
+  by them), every message with counts (the test results) and every build line with `: error ` in it,
+  up to 5,000 of those, and each stage's last 100 messages (a failed build's summary, discovery's
+  verdict). A large solution's build of thousands of lines keeps about two hundred, and the answer
+  reads the same.
+- **One at a time.** Roslyn serves two runs side by side, so two runs are two `dotnet build`s of one
+  project at once (C90). A second target waits for the first run, and says so.
+- **Progress.** The tool takes the SDK's `IProgress<ProgressNotificationValue>`, bound to the
+  request's progress token and absent from the schema, and reports each stage, each change in the
+  counts and, every ten seconds of silence, a heartbeat — never a build line — so a client that measures
+  a call by its silence does not abort a working run. `SmokeTest` proves the binding on the published
+  binary.
+- **The answer.** `status` and `note` (D66), `outcome` — `passed`, `failed`, `buildFailed`, `noTests`,
+  `running` — the target, the project, the counts, each failure with its name, message and a stack
+  trimmed to the frames in workspace files with relative paths, and for a failed build the errors
+  read off the streamed build output in MSBuild's canonical form, each once (C88), never just "failed
+  to run build". `Mcp/Tools/TestRunReport` reads the stream by its shape — stage order, counts,
+  `[Outcome] Name`, indentation — because the words are localized; the English ones only sharpen a note.
+  An empty discovery says which of C91's two reasons it was. A run Roslyn refused for another reason,
+  or one that stopped, is a tool error with the stream's last lines. Lists are cut by D116.
+- **Annotations: destructive, not idempotent, no `preview`.** It writes no source, but it builds,
+  overwriting `bin` and `obj`, and runs the project's own code, whose effects nothing here bounds.
+  `destructiveHint: false` would invite a client to auto-approve running arbitrary code. A call after a
+  run was answered builds and runs it all again, so it is not idempotent. A preview of a run is the run.
+- **Cost.** 1,927 characters of `tools/list`, 648 of them description and input schema;
+  `ToolSchemaTests`' ceiling rose from 29,000 to 31,000 for this tool alone.
+- **Sharing.** Through a shared host the request is forwarded with its token and each `$/progress` goes
+  to the one client that asked (D88). An `OwnedRoslynEngine` that hosts used to consume every report
+  under its own pass prefix before the host could route it, which dropped an attached engine's
+  workspace pass (D126) and would have dropped its runs; it now hands those reports on as well.

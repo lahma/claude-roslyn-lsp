@@ -257,6 +257,35 @@ internal interface IRoslynEngine
     bool OpensWorkspace { get; }
 
     /// <summary>
+    /// <c>textDocument/runTests</c>: builds the document's project and runs the tests in a range, as a run
+    /// that outlives the call — the next call for the same range joins it rather than starting another
+    /// (D132).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Roslyn streams the build's output, discovery's messages and each batch of test results under the
+    /// run's partial result token (C87), and answers a failed build with an error that carries none of it
+    /// (C88), so the answer is what streamed, with how the run ended. Runs go one at a time, because Roslyn
+    /// would otherwise build one project twice at once (C90).
+    /// </para>
+    /// <para>
+    /// The call waits at most <paramref name="budget"/>. An answer whose run has not ended is not the
+    /// result, and must never be presented as one.
+    /// </para>
+    /// </remarks>
+    /// <param name="uri">The document whose tests run.</param>
+    /// <param name="range">The range: test methods that intersect it, or else the test methods of a class that does.</param>
+    /// <param name="budget">How long the call waits for the run to end.</param>
+    /// <param name="onUpdate">Told as the run streams, and periodically while nothing does.</param>
+    /// <param name="cancellationToken">The client's cancellation. It ends the wait, never the run.</param>
+    Task<TestRunSnapshot> RunTestsAsync(
+        string uri,
+        LspRange range,
+        TimeSpan budget,
+        Action<TestRunUpdate>? onUpdate,
+        CancellationToken cancellationToken);
+
+    /// <summary>
     /// Changes the <b>compiler</b> diagnostic scope Roslyn runs with.
     /// </summary>
     /// <remarks>

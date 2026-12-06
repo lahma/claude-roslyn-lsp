@@ -407,6 +407,58 @@ internal sealed record EditResult(
     internal const string NothingToDoNote = "There was nothing to change; no file was touched.";
 }
 
+/// <summary>One test that failed, as <c>runTests</c> reports it (D132).</summary>
+/// <param name="Name">The test's display name, as the framework reported it.</param>
+/// <param name="Message">Its failure message, de-indented.</param>
+/// <param name="Stack">
+/// Its stack trace, trimmed to the frames in workspace files with their paths workspace-relative, or
+/// to the first frames when none of them is.
+/// </param>
+internal sealed record TestFailure(string Name, string Message, string? Stack = null);
+
+/// <summary>One error from a build that failed, as <c>runTests</c> reads it off the build's output (D132).</summary>
+/// <param name="Message">The error's text.</param>
+/// <param name="Id">The error code: CS0029, MSB4019, NU1101.</param>
+/// <param name="Path">The workspace-relative file, when it is one in the workspace.</param>
+/// <param name="Line">The 1-based line, when the error has one.</param>
+/// <param name="Column">The 1-based column, when the error has one.</param>
+internal sealed record BuildError(
+    string Message,
+    string? Id = null,
+    string? Path = null,
+    int? Line = null,
+    int? Column = null);
+
+/// <summary>What <c>runTests</c> reports (D132).</summary>
+/// <param name="Status">ok, loading or failed.</param>
+/// <param name="Outcome">
+/// passed, failed, buildFailed, noTests, or running when the run had not ended by the time the call
+/// answered.
+/// </param>
+/// <param name="Target">What was run: the symbol it resolved to, or the file.</param>
+/// <param name="Project">The project that was built.</param>
+/// <param name="Passed">Tests that passed.</param>
+/// <param name="Failed">Tests that failed.</param>
+/// <param name="Skipped">Tests that were skipped.</param>
+/// <param name="Total">Tests the run matched in the range.</param>
+/// <param name="Failures">Each failed test, in the order the run reported them.</param>
+/// <param name="BuildErrors">Each error of a build that failed, once.</param>
+/// <param name="HasMore">Whether either list was cut.</param>
+/// <param name="Note">What the outcome means and what to do next.</param>
+internal sealed record TestRunResult(
+    string Status,
+    string? Outcome = null,
+    string? Target = null,
+    string? Project = null,
+    int Passed = 0,
+    int Failed = 0,
+    int Skipped = 0,
+    int Total = 0,
+    IReadOnlyList<TestFailure>? Failures = null,
+    IReadOnlyList<BuildError>? BuildErrors = null,
+    bool HasMore = false,
+    string? Note = null);
+
 /// <summary>Builds the "the workspace is not ready" form of every result.</summary>
 /// <remarks>
 /// One place, so the gated tools cannot drift into as many slightly different ways of saying the
@@ -494,4 +546,9 @@ internal static class NotReadyResults
     /// <param name="state">The workspace state.</param>
     internal static EditResult Edit(WorkspaceState state) =>
         new(ToolStatus.For(state), Applied: false, Note: ToolStatus.NoteFor(state));
+
+    /// <inheritdoc cref="Workspace" />
+    /// <param name="state">The workspace state.</param>
+    internal static TestRunResult TestRun(WorkspaceState state) =>
+        new(ToolStatus.For(state), Note: ToolStatus.NoteFor(state));
 }

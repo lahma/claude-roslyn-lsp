@@ -4,14 +4,14 @@ description: >-
   Navigate, refactor and check C# through the claude-roslyn-lsp adapter, which fronts Microsoft's
   Roslyn language server. Use when a task touches C# symbols rather than C# text — renaming a type
   or member across a solution, finding callers or implementations, reading one member, listing what
-  a type has on it, extracting a method or an interface, asking whether an edit still compiles,
-  fixing one warning everywhere it occurs, organising usings or formatting — and the adapter is
-  attached as an MCP server (`resolveSymbol`, `findReferences`, `findImplementations`,
-  `getCallHierarchy`, `getSymbolSource`, `getTypeMembers`, `getDiagnostics`, `getCodeActions`,
-  `applyCodeAction`, `fixDiagnostics`, `renameSymbol`, `formatCode`, `getWorkspaceStatus`), as an
-  LSP server behind the built-in `LSP` tool, or both. Covers the order the calls go in: the symbol
-  before the grep, a semantic rename before an edit, a design-time diagnostic pass before a build,
-  and what to do while the solution is still loading.
+  a type has on it, extracting a method or an interface, asking whether an edit still compiles or
+  its tests pass, fixing one warning everywhere it occurs, organising usings or formatting — and the
+  adapter is attached as an MCP server (`resolveSymbol`, `findReferences`, `findImplementations`,
+  `getCallHierarchy`, `getSymbolSource`, `getTypeMembers`, `getDiagnostics`, `runTests`,
+  `getCodeActions`, `applyCodeAction`, `fixDiagnostics`, `renameSymbol`, `formatCode`,
+  `getWorkspaceStatus`), as an LSP server behind the built-in `LSP` tool, or both. Covers the order
+  the calls go in: the symbol before the grep, a semantic rename before an edit, a design-time
+  diagnostic pass before a build, and what to do while the solution loads.
 license: MIT
 compatibility: Requires the claude-roslyn-lsp adapter attached as an MCP server, as an LSP server, or both, plus the .NET 10 SDK. C# and Visual Basic solutions only.
 ---
@@ -130,11 +130,17 @@ you do not have to ask for the file you are working in. What is worth asking for
    nothing has been looked at yet; neither is a clean result. `scope: "project"` answers as soon as
    that project is analysed. Repeat calls are quick once a pass has finished, and Razor components
    are checked with the rest.
+3. `runTests` on the test method or class that covers the change — or `path` for a file of tests —
+   when the question is whether it still *works*. It is a real build of that project and a real run,
+   so it is the check the design-time pass is not; keep it targeted rather than the whole suite. A
+   run not done in 40 s answers `running`: call again with the same arguments, which waits for that
+   run instead of starting another. `noTests` with a note about VSTest means this Roslyn cannot run
+   that project's tests; use `dotnet test` there.
 
 `getDiagnostics` is a *design-time* pass — the same analysis an IDE underlines with — not a build. It
 does not run source generators the way a build does, it has no MSBuild errors in it, and it runs no
-tests. Run the real build when the question is any of those: a generator's output, a packaging or
-target-framework problem, an MSBuild task, or whether the tests pass. Run it once, at the end,
+tests. Run the real build when the question is any of those but the tests — a generator's output, a
+packaging or target-framework problem, an MSBuild task — and the whole suite once, at the end,
 instead of after every edit.
 
 ## Fixing warnings at scale

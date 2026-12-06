@@ -11,12 +11,12 @@
 
 ## The tool surface
 
-Thirteen tools: the ten D20 froze, `findImplementations` (D119), `getSymbolSource` (D124) and
-`getCallHierarchy` (D125). Names are camelCase verb-noun; lines and columns are **1-based** in and
-out; paths are workspace-relative with forward slashes; every tool sets `UseStructuredContent` and
-every result carries `status` (`ok` / `loading` / `failed`) and an optional `note` in the same place
-(D66). Every `symbol`-shaped argument accepts a name or a `path:line:col` address (D63), and a
-position names the symbol at it (D123).
+Fourteen tools: the ten D20 froze, `findImplementations` (D119), `getSymbolSource` (D124),
+`getCallHierarchy` (D125) and `runTests` (D132). Names are camelCase verb-noun; lines and columns
+are **1-based** in and out; paths are workspace-relative with forward slashes; every tool sets
+`UseStructuredContent` and every result carries `status` (`ok` / `loading` / `failed`) and an
+optional `note` in the same place (D66). Every `symbol`-shaped argument accepts a name or a
+`path:line:col` address (D63), and a position names the symbol at it (D123).
 
 | Tool | Annotations | What it does |
 |---|---|---|
@@ -32,9 +32,10 @@ position names the symbol at it (D123).
 | `applyCodeAction` | **destructive**, not idempotent | `path`, `line`, `col`, `id?`, `title?`, `endLine?`, `endCol?`, `fixAllScope?`, `preview` → resolves and applies one action, optionally across the document, project or solution. |
 | `renameSymbol` | mutating, not destructive, idempotent | `symbol`, `newName`, `preview` → a solution-wide semantic rename. Does not rename the file. |
 | `fixDiagnostics` | **destructive**, idempotent | `diagnosticId`, `scope?`, `path?`, `project?`, `preview` → finds a site of the diagnostic, then Roslyn's own fix-all across that scope (D65). |
+| `runTests` | **destructive**, not idempotent | `symbol?`, `path?` → builds the project and runs the tests in a method, a class or a file through Roslyn's `textDocument/runTests`: counts, each failure's message and stack, or a failed build's errors; a run outlives a call's 40 s and the next call joins it (D132). |
 | `formatCode` | mutating, not destructive, idempotent | `paths?`, `project?`, `organizeUsings?`, `preview` → `textDocument/formatting`, honouring `.editorconfig` — its `end_of_line` and `insert_final_newline` included (D113) — never shelling out to `dotnet format`. |
 
-All thirteen declare `openWorldHint: false`. The four mutating tools all take `preview` (default `false`),
+All fourteen declare `openWorldHint: false`. The four mutating tools all take `preview` (default `false`),
 return the same `EditResult` shape, and answer an applied edit with one fixed sentence (D62).
 
 **D20 — The MCP tool table and its annotations.** Settled by WP5a; the table is *The tool surface*
@@ -42,11 +43,11 @@ above and the arguments are **D60-D69**. camelCase verb-noun names, 1-based posi
 workspace-relative paths, structured content, and a `preview` flag on every mutating tool. Amended
 2026-11-28 by D119, which adds an eleventh tool: the 1.0.0 contract allows adding one, and the ten
 this froze keep their names, arguments, annotations and result shapes. D124 and D125 added a twelfth
-and a thirteenth on the same terms on 2026-12-05.
+and a thirteenth on the same terms on 2026-12-05, and D132 a fourteenth on 2026-12-06.
 
 D119 (`findImplementations`), D124 (`getSymbolSource`) and D125 (`getCallHierarchy`) — what each
 read tool makes of Roslyn's answer — are in [`Tools/AGENTS.md`](Tools/AGENTS.md), with D123, what a
-position names.
+position names, and D132, `runTests`.
 
 **D131 — In a session with C# to open, `resolveSymbol` and `findReferences` ask Claude Code to load
 them upfront.** Claude Code defers every MCP tool behind its tool search unless the tool's `_meta`
@@ -68,7 +69,7 @@ and to sessions with C#.
 
 **Adding a tool means editing seven places**, and the tests fail if any of them is missed:
 
-1. the tool method itself, in one of the five classes under `src/ClaudeRoslynLsp/Mcp/Tools/`;
+1. the tool method itself, in one of the six classes under `src/ClaudeRoslynLsp/Mcp/Tools/`;
 2. its result record in `Mcp/Models/ToolResults.cs`, **and** a `[JsonSerializable]` line for it in
    `Mcp/Models/RoslynToolJsonContext.cs` — without which the schema exporter cannot describe it and
    `dotnet test` fails rather than the AOT publish (D6);

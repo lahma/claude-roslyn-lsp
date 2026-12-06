@@ -158,6 +158,18 @@ for Roslyn, so the phase cannot pass by waiting out the window). The rename's pu
 user does not, and fails only on a hand-over that does not wait for every framework's project to have
 the new file (D128) — which CI on Linux caught when the wait trusted the first one (C83).
 
+`RunTestsLiveTests` points an engine of its own at a private copy of `HelloSolution` and runs tests
+through `runTests` (D132), in phases over that copy: `ShapeTests` as the fixture is, answered
+`buildFailed` with exactly CS0029 at `Hello.App/Program.cs:22:17`; then `Program.cs` fixed in the copy
+and the class run, 4 of 4 passed; then one assertion broken and `SquareHasAnArea` run alone, 1 failed,
+named, with xunit's `Expected: 5` and a stack whose frame is `Hello.Tests/ShapeTests.cs`; then the
+file whole, 3 passed and 1 failed; and `Calculator`, a class with no test, `noTests` (C87, C88, C91).
+It calls again while a run answers `running`, as an agent is told to, and has to pass on CI's Linux
+too, where VSTest and the stack's paths are the other platform's. Locally the five runs take 4.7, 5.7, 9.8,
+6.6 and 1.6 s after an 8.6 s load. `SharedTestRunTests`, not live, runs an attached engine's test
+through an `lsp` host and an `mcp` host, and an attached engine's workspace pass through an `mcp` host,
+which before D132 lost every report.
+
 `RazorLiveTests` points an engine of its own at a copy of `tests/fixtures/RazorSolution` and requires
 `getDiagnostics` to report its broken component's CS1061 at the component's own position, line 1
 column 13, at solution, project and file scope — the error the workspace pull alone never reports

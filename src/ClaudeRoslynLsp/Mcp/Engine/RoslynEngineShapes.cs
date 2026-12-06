@@ -617,3 +617,48 @@ internal sealed record WorkspaceState(
     /// <summary>Whether the workspace will answer a question truthfully rather than emptily (C27).</summary>
     internal bool IsReady => Status == WorkspaceLoadStatus.Ready;
 }
+
+/// <summary>
+/// One streamed message of a <c>textDocument/runTests</c> run: a stage's name, one line or block of
+/// output, and the counts once tests are running (C87).
+/// </summary>
+/// <remarks>
+/// <c>RunTestsPartialResult</c> in <c>src/LanguageServer/Protocol/Handler/Testing/RunTestsPartialResult.cs</c>
+/// of dotnet/roslyn at the pin. The stage names are Roslyn's localized resources (<c>Building project...</c>,
+/// <c>Discovering tests...</c>, <c>Running tests...</c> in English), so nothing above the engine compares
+/// them to a literal: it reads the order they arrive in.
+/// </remarks>
+internal sealed record TestRunPartial
+{
+    /// <summary>The stage this message belongs to, as Roslyn names it.</summary>
+    [JsonPropertyName("stage")]
+    public string Stage { get; init; } = string.Empty;
+
+    /// <summary>One line of <c>dotnet build</c>'s output, a discovery message, or a batch of test results.</summary>
+    [JsonPropertyName("message")]
+    public string Message { get; init; } = string.Empty;
+
+    /// <summary>The counts so far; present on every message of the run stage and on none before it.</summary>
+    [JsonPropertyName("progress")]
+    public TestRunCounts? Progress { get; init; }
+}
+
+/// <summary>A run's counts, as <c>TestProgress</c> in Roslyn's <c>Handler/Testing/TestProgress.cs</c> reports them.</summary>
+internal sealed record TestRunCounts
+{
+    /// <summary>Tests that passed so far.</summary>
+    [JsonPropertyName("testsPassed")]
+    public long TestsPassed { get; init; }
+
+    /// <summary>Tests that failed so far.</summary>
+    [JsonPropertyName("testsFailed")]
+    public long TestsFailed { get; init; }
+
+    /// <summary>Tests that were skipped so far.</summary>
+    [JsonPropertyName("testsSkipped")]
+    public long TestsSkipped { get; init; }
+
+    /// <summary>The tests discovery matched in the range: the run's total from its first message.</summary>
+    [JsonPropertyName("totalTests")]
+    public long TotalTests { get; init; }
+}

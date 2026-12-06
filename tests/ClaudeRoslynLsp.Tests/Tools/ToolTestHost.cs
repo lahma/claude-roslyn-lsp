@@ -14,7 +14,7 @@ using ModelContextProtocol.Server;
 namespace ClaudeRoslynLsp.Tests.Tools;
 
 /// <summary>
-/// Shared scaffolding for the tool-layer tests: the five tool classes, the
+/// Shared scaffolding for the tool-layer tests: the six tool classes, the
 /// <see cref="McpServerTool"/> instances built exactly the way the server builds them, and a context
 /// wired to a scriptable engine.
 /// </summary>
@@ -49,7 +49,7 @@ internal static class ToolTestHost
     /// <summary>The production tool-facing serializer options, created once for the whole assembly.</summary>
     internal static JsonSerializerOptions SerializerOptions { get; } = McpServerSetup.CreateToolSerializerOptions();
 
-    /// <summary>The five classes registered with <c>WithTools&lt;T&gt;</c>, from the production list.</summary>
+    /// <summary>The six classes registered with <c>WithTools&lt;T&gt;</c>, from the production list.</summary>
     internal static IReadOnlyList<Type> ToolTypes { get; } = McpServerSetup.ToolTypes;
 
     /// <summary>Every <c>[McpServerTool]</c> method, discovered the way the SDK discovers them.</summary>

@@ -2,6 +2,7 @@ using System.Reflection;
 
 using ClaudeRoslynLsp.Mcp.Tools;
 
+using ModelContextProtocol;
 using ModelContextProtocol.Server;
 
 using NUnit.Framework;
@@ -50,25 +51,28 @@ public class ToolInventoryTests
         "getWorkspaceStatus",
         "renameSymbol",
         "resolveSymbol",
+        "runTests",
     ];
 
     /// <summary>
     /// The parameter types the SDK binds from DI or from the protocol, and therefore leaves out of
-    /// the generated schema. Everything else is a model-supplied argument.
+    /// the generated schema. Everything else is a model-supplied argument. The progress reporter is
+    /// bound to the request's progress token (D132).
     /// </summary>
     private static readonly Type[] InjectedParameterTypes =
     [
         typeof(RoslynToolContext),
+        typeof(IProgress<ProgressNotificationValue>),
         typeof(CancellationToken),
     ];
 
     [Test]
-    public void ExactlyThirteenToolsAreDeclaredAcrossTheFiveToolClasses()
+    public void ExactlyFourteenToolsAreDeclaredAcrossTheSixToolClasses()
     {
-        Assert.That(ToolTestHost.ToolTypes.Count, Is.EqualTo(5));
+        Assert.That(ToolTestHost.ToolTypes.Count, Is.EqualTo(6));
         Assert.That(ToolTestHost.ToolMethods.Count, Is.EqualTo(ExpectedToolNames.Length));
         Assert.That(ToolTestHost.Tools.Count, Is.EqualTo(ExpectedToolNames.Length));
-        Assert.That(ExpectedToolNames.Length, Is.EqualTo(13));
+        Assert.That(ExpectedToolNames.Length, Is.EqualTo(14));
     }
 
     [Test]
@@ -76,13 +80,13 @@ public class ToolInventoryTests
         Assert.That(ToolTestHost.Tools.Select(tool => tool.ProtocolTool.Name).ToArray(), Is.EqualTo(ExpectedToolNames));
 
     [Test]
-    public void TheToolClassesAreTheFiveTheDesignNames()
+    public void TheToolClassesAreTheSixTheDesignNames()
     {
         var names = ToolTestHost.ToolTypes.Select(type => type.Name).Order(StringComparer.Ordinal).ToArray();
 
         Assert.That(
             names,
-            Is.EqualTo(["CodeActionTools", "DiagnosticTools", "EditTools", "SymbolTools", "WorkspaceTools"]));
+            Is.EqualTo(["CodeActionTools", "DiagnosticTools", "EditTools", "SymbolTools", "TestTools", "WorkspaceTools"]));
     }
 
     [TestCase("getWorkspaceStatus", "Get workspace status")]
@@ -98,6 +102,7 @@ public class ToolInventoryTests
     [TestCase("renameSymbol", "Rename symbol")]
     [TestCase("fixDiagnostics", "Fix diagnostics")]
     [TestCase("formatCode", "Format code")]
+    [TestCase("runTests", "Run tests")]
     public void TitleIsTheOneTheDesignSpecifies(string name, string expectedTitle)
     {
         var tool = ToolTestHost.Find(name).ProtocolTool;
@@ -158,11 +163,18 @@ public class ToolInventoryTests
     /// <c>applyCodeAction</c> does not, because "use expression body" and "convert to positional
     /// record" applied twice are two different transformations of two different sources.
     /// </para>
+    /// <para>
+    /// <c>runTests</c> writes no source, and is both destructive and not idempotent all the same (D132):
+    /// it builds the project and runs the project's own tests, whose effects nothing here bounds, so a
+    /// client that confirms before such a tool should confirm before this one; and a call after a run was
+    /// answered builds and runs everything again.
+    /// </para>
     /// </remarks>
     [TestCase("applyCodeAction", true, false)]
     [TestCase("renameSymbol", false, true)]
     [TestCase("fixDiagnostics", true, true)]
     [TestCase("formatCode", false, true)]
+    [TestCase("runTests", true, false)]
     public void MutatingToolsDeclareDestructionAndIdempotenceExplicitly(string name, bool destructive, bool idempotent)
     {
         var annotations = ToolTestHost.Find(name).ProtocolTool.Annotations;
@@ -328,7 +340,7 @@ public class ToolInventoryTests
     /// Every mutating tool takes <c>preview</c>, and no read tool does. The flag is the product's
     /// safety story — "look before you write" is only available if it is available everywhere — and a
     /// preview flag on a tool that writes nothing would be a promise about an operation that does not
-    /// exist.
+    /// exist. <c>runTests</c> writes no source, and a preview of a run would be the run (D132).
     /// </summary>
     [TestCase("applyCodeAction", true)]
     [TestCase("renameSymbol", true)]
@@ -343,6 +355,7 @@ public class ToolInventoryTests
     [TestCase("getCallHierarchy", false)]
     [TestCase("getDiagnostics", false)]
     [TestCase("getCodeActions", false)]
+    [TestCase("runTests", false)]
     public void PreviewExistsOnEveryMutatingToolAndOnNoOther(string name, bool expected)
     {
         var parameter = ToolTestHost.FindMethod(name)

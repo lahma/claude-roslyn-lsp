@@ -3,7 +3,7 @@
   "name": "roslyn-adapter",
   "displayName": "Roslyn C# for Claude Code",
   "version": "1.2.2",
-  "description": "Microsoft's Roslyn language server, mediated for Claude Code: navigation and edit-time diagnostics over LSP, plus an MCP refactoring surface (rename, code actions, fix-all, format, diagnostics on demand).",
+  "description": "Microsoft's Roslyn language server, mediated for Claude Code: navigation and edit-time diagnostics over LSP, plus an MCP refactoring surface (rename, code actions, fix-all, format, diagnostics and test runs on demand).",
   "author": {
     "name": "lahma",
     "url": "https://github.com/lahma"

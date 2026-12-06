@@ -26,7 +26,7 @@ namespace ClaudeRoslynLsp.Tests.Tools;
 public class ToolSchemaTests
 {
     /// <summary>Parameter names the SDK must never expose: they are bound from DI or the protocol.</summary>
-    private static readonly string[] NeverInSchema = ["context", "cancellationToken"];
+    private static readonly string[] NeverInSchema = ["context", "progress", "cancellationToken"];
 
     /// <summary>
     /// The schemas above are only the shipped ones if the options that produced them are the shipped
@@ -151,12 +151,13 @@ public class ToolSchemaTests
     /// them — and the list measured 24,576 with it, under 25,000. D124 and D125 raised it again, for
     /// those two tools and nothing else: <c>getSymbolSource</c> costs 1,471 (768 description and input
     /// schema) and <c>getCallHierarchy</c> 2,500 (886), and the list measured 28,549 with both, under
-    /// 29,000.
+    /// 29,000. D132 raised it for <c>runTests</c> and nothing else: 1,927 characters, 648 of them its
+    /// description and input schema, and the list measured 30,497 with it, under 31,000.
     /// </summary>
     [Test]
     public void TheToolListStaysUnderItsCeiling()
     {
-        const int Ceiling = 29_000;
+        const int Ceiling = 31_000;
 
         var listed = new ListToolsResult { Tools = [.. ToolTestHost.Tools.Select(tool => tool.ProtocolTool)] };
         var json = JsonSerializer.Serialize(listed, McpJsonUtilities.DefaultOptions.GetTypeInfo(typeof(ListToolsResult)));
@@ -188,6 +189,7 @@ public class ToolSchemaTests
     [TestCase("renameSymbol", "symbol,newName,preview", "symbol,newName")]
     [TestCase("fixDiagnostics", "diagnosticId,scope,path,project,preview", "diagnosticId")]
     [TestCase("formatCode", "paths,project,organizeUsings,preview", "")]
+    [TestCase("runTests", "symbol,path", "")]
     public void InputSchemaExposesExactlyTheModelSuppliedArguments(string name, string properties, string required)
     {
         var schema = ToolTestHost.Find(name).ProtocolTool.InputSchema;
@@ -358,6 +360,7 @@ public class ToolSchemaTests
     [TestCase("findImplementations", "symbol")]
     [TestCase("getSymbolSource", "symbol")]
     [TestCase("getCallHierarchy", "symbol")]
+    [TestCase("runTests", "symbol")]
     [TestCase("getTypeMembers", "type")]
     public void EveryPositionArgumentSaysItIsOneBased(string tool, string property)
     {

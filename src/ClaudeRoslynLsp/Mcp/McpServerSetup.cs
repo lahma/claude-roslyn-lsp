@@ -150,7 +150,7 @@ internal static class McpServerSetup
     }
 
     /// <summary>
-    /// The five classes the thirteen tools live in, in the order they are registered. Shared with the
+    /// The six classes the fourteen tools live in, in the order they are registered. Shared with the
     /// tests so the inventory they assert against is the inventory the server publishes.
     /// </summary>
     internal static IReadOnlyList<Type> ToolTypes { get; } =
@@ -160,6 +160,7 @@ internal static class McpServerSetup
         typeof(DiagnosticTools),
         typeof(CodeActionTools),
         typeof(EditTools),
+        typeof(TestTools),
     ];
 
     /// <summary>
@@ -202,6 +203,7 @@ internal static class McpServerSetup
         builder.WithTools<DiagnosticTools>(jsonOptions);
         builder.WithTools<CodeActionTools>(jsonOptions);
         builder.WithTools<EditTools>(jsonOptions);
+        builder.WithTools<TestTools>(jsonOptions);
         builder.WithRequestFilters(filters =>
         {
             filters.AddCallToolFilter(ToolArgumentNames.Filter);

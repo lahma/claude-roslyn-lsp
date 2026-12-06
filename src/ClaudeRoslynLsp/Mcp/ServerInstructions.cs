@@ -32,7 +32,7 @@ internal static class ServerInstructions
         - Any tool taking a `symbol` accepts a name (`IScheduler.Start`, matched as a dot-segment suffix) or a position (`src/Core/Calculator.cs:7:15`).
         - Mutating tools write to disk immediately. After one, re-read any file it lists before editing that file yourself.
         - Every mutating tool takes `preview: true`, which writes nothing and returns the diff; calling it again with `preview: false` applies exactly that edit.
-        - `getDiagnostics` is a design-time pass, about a second, not a build: no source generators as a build runs them, no MSBuild errors, no tests. Run the real build before claiming the solution compiles.
+        - `getDiagnostics` is a design-time pass, about a second, not a build: no source generators as a build runs them, no MSBuild errors, no tests (`runTests` builds and runs those). Run the real build before claiming the solution compiles.
         - The solution takes a few seconds to load and can take up to two minutes. Until it has, tools answer `status: "loading"` instead of hanging; `getWorkspaceStatus` says how far it has got.
         - `renameSymbol` renames a symbol and its uses. It does not rename the file - `getCodeActions` offers "Move type to X.cs" for that.
         """;

@@ -67,4 +67,7 @@ namespace ClaudeRoslynLsp.Mcp.Engine;
 [JsonSerializable(typeof(DidChangeWatchedFilesRequest))]
 [JsonSerializable(typeof(HoverResult))]
 [JsonSerializable(typeof(PrepareRenameResult))]
+[JsonSerializable(typeof(RunTestsRequest))]
+[JsonSerializable(typeof(TestRunPartial))]
+[JsonSerializable(typeof(TestRunPartial[]))]
 internal sealed partial class RoslynEngineJsonContext : JsonSerializerContext;

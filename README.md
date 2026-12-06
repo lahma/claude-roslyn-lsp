@@ -37,7 +37,7 @@ tree is three packages, all from Microsoft or the official MCP organisation; the
 
 ```
 claude-roslyn-lsp lsp        The LSP server. What an editor or an agent's LSP client launches.
-claude-roslyn-lsp mcp        The MCP server: thirteen tools, over stdio.
+claude-roslyn-lsp mcp        The MCP server: fourteen tools, over stdio.
 claude-roslyn-lsp doctor     Report everything, then start Roslyn and complete one handshake.
 claude-roslyn-lsp install    The same, with the download allowed.
 ```
@@ -498,7 +498,7 @@ your repository. Read-only work is what it is good for.
 
 ## MCP tools
 
-Thirteen tools. Nine answer questions, four change files. They exist because an LSP client's tool surface
+Fourteen tools. Nine answer questions, four change files, and one builds and runs tests. They exist because an LSP client's tool surface
 is read-only and position-addressed: it needs a file, a line and a character for every call, which a
 model does not have until it has searched for one — and searching for one is the grep habit this
 project exists to replace.
@@ -513,6 +513,7 @@ project exists to replace.
 | `getSymbolSource` | The source of one declaration — a method, a property, a type, an enum member — with its doc comment and attributes, instead of the whole file it is in. A long one is cut at whole lines, with the offset to read on from. | read-only, idempotent |
 | `getCallHierarchy` | Who calls a method, a constructor, a property or a field, or what it calls, one level at a time: one entry per member with the lines of its calls and a position to pass back for the next level. De-duplicated across target frameworks, paged. | read-only, idempotent |
 | `getDiagnostics` | Compiler errors and warnings — and, on request, IDE and CA analyzer diagnostics — for a file, a project or the whole solution. About a second for a file; a project or solution call waits up to 40 s for the first analysis pass and says how much it covers. | read-only, idempotent |
+| `runTests` | Runs the tests in a test method, a test class or a file: Roslyn builds the project and runs them through VSTest, and the answer is the counts, each failure's message and trimmed stack, or a failed build's compiler errors. A run not done in 40 s goes on, and calling again with the same arguments waits for it. | **destructive**, not idempotent |
 | `getCodeActions` | The quick fixes and refactorings Roslyn offers at a position: the lightbulb list, each with a short stable id, the diagnostic ids it addresses, and the scopes its fix-all accepts. | read-only, idempotent |
 | `applyCodeAction` | Applies one of them, optionally across the document, the project or the whole solution. | **destructive**, not idempotent |
 | `renameSymbol` | A solution-wide semantic rename: overrides, interface implementations, other projects. Not a search and replace, and not a file rename. | write, **not** destructive, idempotent |
@@ -521,13 +522,14 @@ project exists to replace.
 
 Every tool declares `openWorldHint: false` — nothing here leaves the machine, let alone the
 workspace — and returns structured content. `applyCodeAction` and `fixDiagnostics` are marked
-destructive because a code action can delete a file and a fix-all rewrites a solution; `renameSymbol`
+destructive because a code action can delete a file and a fix-all rewrites a solution, and `runTests`
+because it runs the project's own code, whose effects nothing here can bound; `renameSymbol`
 and `formatCode` deliberately are not, because putting a confirmation prompt in front of the two
 operations this product most wants a model to reach for is how a user learns to click through the
 prompts that matter. The full annotation table, and the reasoning for each judgement call, is in
 [`src/ClaudeRoslynLsp/Mcp/AGENTS.md`](src/ClaudeRoslynLsp/Mcp/AGENTS.md).
 
-Four conventions run through all thirteen:
+Four conventions run through all fourteen:
 
 - **Lines and columns are 1-based**, in and out, and paths are workspace-relative with forward
   slashes. LSP counts from zero; every editor, compiler error and stack trace in the C# world counts

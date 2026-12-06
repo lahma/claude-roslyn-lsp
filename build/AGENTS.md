@@ -60,8 +60,12 @@ with `CLAUDE_ROSLYN_LSP_FAKE_BACKEND=none`, so no Roslyn is wired in at all (D69
 exactly the point: the handshake and `tools/list` must not depend on a backend; its 2026-07-28 run
 serves the skill, as a user who sets nothing gets it (D117). The second runs `mcp --smoke`, where a
 backend *is* started as the client arrives (D76), on both revisions — stderr must log it, and every
-stdout line must be JSON-RPC — and its 2026-07-28 run carries `CLAUDE_PLUGIN_OPTION_CLAUDE_ROSLYN_LSP_SKILLS=off`
-exactly as the plugin writes it, and must declare and list no skill. The same legs
+stdout line must be JSON-RPC. Its 2025-06-18 run also calls `runTests` on a file with a progress token
+and requires the scripted run's one passing test and a `notifications/progress` under that token: the
+only proof that the SDK's binding of the tool's progress parameter survives the Native AOT publish
+(D132). Its 2026-07-28 run carries
+`CLAUDE_PLUGIN_OPTION_CLAUDE_ROSLYN_LSP_SKILLS=off` exactly as the plugin writes it, and must declare
+and list no skill. The same legs
 (`AssertServerAnswers`) run against every binary that ships: the archive's (`SmokeTest`), each RID
 tool package's (`PackRuntime`) and the `any` fallback's (`Pack`).
 

@@ -34,9 +34,12 @@ with the published 1.2.1 binary and with the change, on the fixture and Quartz.N
 is built on. C85 was observed the same day by probes of what a Windows and a Linux watcher report for a
 file replaced in place, and by C84's probes with D129's amendment. C86 was observed on 2026-12-06
 when a probe's `"params": null` ended the published 1.2.1 binary's Roslyn and, through D74's replay,
-its `lsp` session, and was then read in StreamJsonRpc's and dotnet/roslyn's sources at the pin. They
-are cited from code comments and tests by number. Add to that file, never restate a fact in an
-instruction file; a finding that changes on a pin bump gets re-verified there with the new date.
+its `lsp` session, and was then read in StreamJsonRpc's and dotnet/roslyn's sources at the pin.
+C87-C91 were observed the same day by probes driving `textDocument/runTests` against the pin on
+copies of the fixture — a passing, a failing, a failed-build, a slowed and a cancelled run, and two
+at once — and are what D132 is built on. They are cited from code comments and tests by number. Add
+to that file, never restate a fact in an instruction file; a finding that changes on a pin bump gets
+re-verified there with the new date.
 
 **If a solution ever stops finishing its load, read C52 and then C48**, in that order. They are two
 independent causes of the same silence — every project reported "successfully loaded", a restore

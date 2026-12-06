@@ -628,12 +628,23 @@ internal sealed partial class AdapterSession : IAdapterChannel, ISharedEngineHos
         // client all have to see one document, and the client's mark is not part of it (C67).
         body = DocumentMirror.WithoutByteOrderMark(body, method);
 
+        // D133: the text a close lets go of, read before the mirror does, and only when a shared host is
+        // listening for changes.
+        var held = WorkspaceChanged is not null
+                   && string.Equals(method, "textDocument/didClose", StringComparison.Ordinal)
+                   && UriOf(body) is { } closing
+            ? _mirror.Find(closing)?.Text
+            : null;
+
         string? uri = null;
+        string? opened = null;
 
         switch (method)
         {
             case "textDocument/didOpen":
-                uri = _mirror.Open(body)?.Uri;
+                var document = _mirror.Open(body);
+                uri = document?.Uri;
+                opened = document?.Text;
                 break;
 
             case "textDocument/didChange":
@@ -658,6 +669,7 @@ internal sealed partial class AdapterSession : IAdapterChannel, ISharedEngineHos
         {
             server.Post(body);
             NotifyDiagnostics(method, uri);
+            AnnounceDocumentChange(method, uri, opened ?? held);
             return;
         }
 
@@ -667,6 +679,25 @@ internal sealed partial class AdapterSession : IAdapterChannel, ISharedEngineHos
         // didOpen per document is both smaller and correct in the case a queue gets wrong — three
         // edits before the backend was up become one didOpen at the third text.
         Log.DocumentBuffered(_logger, method, _mirror.Count);
+    }
+
+    /// <summary>
+    /// Tells a shared host listening on this session that the client's document notification, now at
+    /// Roslyn, changed what it answers from or what a build reads (D133).
+    /// </summary>
+    /// <remarks>
+    /// A session attached to another process's Roslyn has no host listening — the host it is attached to
+    /// judges the notification when it arrives there — so this costs nothing unless this session hosts.
+    /// </remarks>
+    /// <param name="method">The notification's method.</param>
+    /// <param name="uri">The document.</param>
+    /// <param name="text">For an open the text it opened with, for a close the text Roslyn held until then.</param>
+    private void AnnounceDocumentChange(string method, string? uri, string? text)
+    {
+        if (WorkspaceChanged is { } changed && WorkspaceChange.Counts(method, uri, text))
+        {
+            changed();
+        }
     }
 
     /// <summary>Tells the diagnostics bridge what the client just did to a document.</summary>
@@ -1796,7 +1827,19 @@ internal sealed partial class AdapterSession : IAdapterChannel, ISharedEngineHos
     // -----------------------------------------------------------------------------------------
 
     /// <inheritdoc />
-    void IAdapterChannel.NotifyServer(ReadOnlyMemory<byte> body) => Server?.Post(body);
+    /// <remarks>
+    /// Only the watcher sends through here (D55), so every call is a change on disk that a shared host's
+    /// attached clients are told of (D133). The configuration round trip posts through
+    /// <see cref="PostToServer"/> instead, because a setting is not a change to the code.
+    /// </remarks>
+    void IAdapterChannel.NotifyServer(ReadOnlyMemory<byte> body)
+    {
+        PostToServer(body);
+        WorkspaceChanged?.Invoke();
+    }
+
+    /// <summary>Sends a notification to Roslyn, dropping it when there is no backend.</summary>
+    private void PostToServer(ReadOnlyMemory<byte> body) => Server?.Post(body);
 
     /// <inheritdoc />
     void IAdapterChannel.NotifyClient(ReadOnlyMemory<byte> body) => _client.Post(body);
@@ -2055,6 +2098,19 @@ internal sealed partial class AdapterSession : IAdapterChannel, ISharedEngineHos
     public event Action<byte[]>? BackendMessage;
 
     /// <inheritdoc />
+    /// <remarks>Raised for this session's own client's edits and its watcher's batches.</remarks>
+    public event Action? WorkspaceChanged;
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// Nothing to move: an <c>lsp</c> session keeps no test run or workspace pass a change could make
+    /// stale, and its diagnostics bridge is driven by Roslyn's refreshes. The host announces the change.
+    /// </remarks>
+    void ISharedEngineHost.RecordClientChange()
+    {
+    }
+
+    /// <inheritdoc />
     async Task<byte[]> ISharedEngineHost.BackendInitializeResultAsync(CancellationToken cancellationToken)
     {
         TaskCompletionSource<byte[]> handshake;
@@ -2096,7 +2152,7 @@ internal sealed partial class AdapterSession : IAdapterChannel, ISharedEngineHos
             _configuration,
             section,
             rawValue,
-            ((IAdapterChannel) this).NotifyServer,
+            PostToServer,
             _time,
             _logger,
             cancellationToken);

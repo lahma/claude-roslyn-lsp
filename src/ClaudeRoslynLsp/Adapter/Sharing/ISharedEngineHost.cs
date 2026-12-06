@@ -12,9 +12,10 @@ namespace ClaudeRoslynLsp.Adapter.Sharing;
 /// their glue does different jobs. This interface is the seam that WP5b's note said was the one
 /// worth cutting: it is six members wide, every one of them something both classes already do for
 /// themselves, and neither class had to be restructured to expose them. WP10 added one more, the
-/// owner's <see cref="BackendRecycler"/>, for the idle policy (D95), and D129 another,
+/// owner's <see cref="BackendRecycler"/>, for the idle policy (D95), D129 another,
 /// <see cref="FlushFileChanges"/>, because the watcher an attached engine's question depends on is the
-/// owner's.
+/// owner's, and D133 the two that carry a change in either direction, <see cref="RecordClientChange"/>
+/// and <see cref="WorkspaceChanged"/>.
 /// </para>
 /// <para>
 /// The members deliberately do <em>not</em> include anything about serving a peer. The multiplexer
@@ -116,6 +117,25 @@ internal interface ISharedEngineHost
     /// off (an <c>lsp</c> session with <c>CLAUDE_ROSLYN_LSP_FILE_WATCHER=off</c>) has nothing to send.
     /// </remarks>
     void FlushFileChanges();
+
+    /// <summary>
+    /// Records that an attached client has just told Roslyn something that changes what it answers from
+    /// (D133): a document notification <see cref="WorkspaceChange.Counts"/> counts, or a watched-file batch.
+    /// </summary>
+    /// <remarks>
+    /// An owner that keeps a change count of its own — an MCP engine, whose test runs and workspace passes
+    /// are only as current as it — moves it; an <c>lsp</c> session has none. Announcing the change to the
+    /// other attached clients is the host's own business, so this is not raised back as
+    /// <see cref="WorkspaceChanged"/>.
+    /// </remarks>
+    void RecordClientChange();
+
+    /// <summary>
+    /// Raised after the owner itself has told Roslyn something that changes what it answers from — its own
+    /// client's document notification, its watcher's batch, a tool's write — so the host can announce it to
+    /// the attached clients (D133).
+    /// </summary>
+    event Action? WorkspaceChanged;
 
     /// <summary>
     /// Raised for every message Roslyn sends that is not a response — the stream the host filters its

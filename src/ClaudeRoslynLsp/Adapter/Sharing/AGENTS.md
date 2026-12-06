@@ -157,7 +157,14 @@ gate; and `workspace/diagnostic/refresh`, converted from a request into a notifi
 attached client consumes it without owing anybody an answer under an id its connection never issued.
 The replay is not a nicety: a client that attaches after the load would otherwise hold every request
 until its own budget ran out on a workspace that finished loading minutes ago. The owner raises
-*everything* and decides nothing, so the list lives in one place.
+*everything* and decides nothing, so the list lives in one place. *Amended 2026-12-06 by D133:* the
+set also holds the host's own `claude-roslyn-lsp/workspaceChanged`, beside D105's `backendChanged`.
+It tells every attached client that an edit reached Roslyn through the host: another client's
+document notification, the owner's own client's, its watcher's batch or an engine's write. It is
+coalesced to one per 250 ms, and an attached engine moves its change count on it
+([`../../Mcp/Engine/AGENTS.md`](../../Mcp/Engine/AGENTS.md#what-moves-the-change-count)). The
+host also judges each attached client's document notification against D133's rule and has its owner
+count it (`ISharedEngineHost.RecordClientChange`).
 
 **D90 — An attached engine changes a Roslyn setting through the host, and waits for the answer.**
 Roslyn asks the *host* for configuration, so an override set in an attached process's own

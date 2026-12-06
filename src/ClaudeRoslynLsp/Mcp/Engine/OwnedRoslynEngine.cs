@@ -319,6 +319,9 @@ internal sealed partial class OwnedRoslynEngine
 
         // D105: an attached engine learns from its host that the Roslyn behind the pipe was replaced.
         _serverHandler.BackendChanged += OnHostBackendChanged;
+
+        // D133: and that an edit reached it through the host — another client's, or the host's own watcher's.
+        _serverHandler.WorkspaceChanged += _ => OnHostWorkspaceChanged();
     }
 
     /// <summary>The readiness gate, exposed for the live tests.</summary>
@@ -1578,6 +1581,9 @@ internal sealed partial class OwnedRoslynEngine
                 new DidChangeWatchedFilesRequest { Changes = [.. events] },
                 RoslynEngineJsonContext.Default.DidChangeWatchedFilesRequest)));
 
+        // And every client attached to this engine's Roslyn is told (D133).
+        WorkspaceChanged?.Invoke();
+
         if (nudged.Count > 0)
         {
             Log.Nudged(_logger, nudged.Count);
@@ -1677,6 +1683,7 @@ internal sealed partial class OwnedRoslynEngine
     {
         Interlocked.Increment(ref _changeEpoch);
         Server?.Post(body);
+        WorkspaceChanged?.Invoke();
     }
 
     /// <inheritdoc />
@@ -1711,6 +1718,14 @@ internal sealed partial class OwnedRoslynEngine
     public event Action<byte[]>? BackendMessage;
 
     /// <inheritdoc />
+    /// <remarks>
+    /// Raised for this engine's own writes (<see cref="NotifyFilesChangedAsync"/>) and its watcher's batches,
+    /// the two places its count moved before D133; an attached client's change is
+    /// <see cref="ISharedEngineHost.RecordClientChange"/>, which the host announces itself.
+    /// </remarks>
+    public event Action? WorkspaceChanged;
+
+    /// <inheritdoc />
     async Task<byte[]> ISharedEngineHost.BackendInitializeResultAsync(CancellationToken cancellationToken)
     {
         TaskCompletionSource<byte[]> handshake;
@@ -1722,6 +1737,13 @@ internal sealed partial class OwnedRoslynEngine
 
         return await handshake.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
     }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// An LSP client attached to this engine's Roslyn edited a document it has open, which the watcher will
+    /// never report (D56): a test run or a workspace pass from before it is of code that is gone (D133).
+    /// </remarks>
+    void ISharedEngineHost.RecordClientChange() => Interlocked.Increment(ref _changeEpoch);
 
     /// <inheritdoc />
     async Task<byte[]> ISharedEngineHost.ForwardAsync(
@@ -2498,6 +2520,17 @@ internal sealed partial class OwnedRoslynEngine
             _testRuns.StopAll("the shared host's language server changed");
         }
     }
+
+    /// <summary>
+    /// The host this engine is attached to told Roslyn of a change this engine did not make (D133).
+    /// </summary>
+    /// <remarks>
+    /// Another client's edit to a document it has open, or the host's own watcher's batch: an attached
+    /// engine has neither the watcher (Roslyn registers it with the host, D88) nor the client, so this is
+    /// the only word of either it gets. The count moves once per announcement; the host coalesces a burst
+    /// into a few (<see cref="SharedRoslynHost.AnnouncementWindow"/>), and its own number is not read.
+    /// </remarks>
+    private void OnHostWorkspaceChanged() => Interlocked.Increment(ref _changeEpoch);
 
     // ---------------------------------------------------------------------------------------------
     // Requests

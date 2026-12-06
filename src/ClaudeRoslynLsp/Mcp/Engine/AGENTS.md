@@ -2,7 +2,7 @@
 
 > **Read this when:** you touch `IRoslynEngine` or an implementation of it — `OwnedRoslynEngine`,
 > `NotWiredRoslynEngine`, the attached engine — the workspace status, the workspace diagnostic pull,
-> or a configuration round trip.
+> a configuration round trip, or what moves the change count.
 >
 > One of the co-located instruction files indexed from the repository-root
 > [`AGENTS.md`](../../../../AGENTS.md); read that first. The tools above this seam are in
@@ -144,8 +144,8 @@ wrong one (C61).
   computing, never a hold (C77): a rule that read it as one stopped OrchardCore's recomputing second
   pass and answered "0 of 239". Only a stream that started, stopped short of the last answered pass
   and then went a minute without a report (`OwnedRoslynEngine.StalledPass`) is let go, and says it
-  stopped. A pass that started before this engine told Roslyn a file
-  changed (a tool's edit, its watcher) is replaced by the next call rather than joined. Roslyn's
+  stopped. A pass that started before this engine told Roslyn a file changed (a tool's edit, its
+  watcher, an LSP client's edit — D133) is replaced by the next call rather than joined. Roslyn's
   refreshes are not that signal: OrchardCore sends one every two seconds with nothing edited (C77).
 - **Coverage is counted in project files, and Roslyn's answer is the measure.** A project is analysed
   once its file has reported per framework (C76): as often as in the last answered pass, else as often
@@ -176,3 +176,53 @@ wrong one (C61).
 The scope round trip is D82's and D83's: after a change the cache is dropped, the pass starts after
 the refresh and the settle, and a pass Roslyn answers inside `ScopeConfirmBudget` that still looks
 like the old scope — no project reported, or the count from before — is sampled again.
+
+## What moves the change count
+
+**D133 — An LSP client's edit to a document it has open moves the engine's change count, whichever
+verb hosts the shared Roslyn.** Decided 2026-12-06 (task zz5r). `IRoslynEngine.ChangeCount` moved for
+a new backend, the engine's own writes (`NotifyFilesChangedAsync`) and its watcher's batches. A
+client's `didChange` and `didSave` reached Roslyn without counting, and the watcher skips an open
+document (D56). So after Claude Code's `Edit` on a file the `lsp` half had open, a run that ended
+unwatched was delivered as current (D132) and an older pass was joined (D126).
+- **What counts** (`Adapter/Sharing/WorkspaceChange.Counts`):
+  - `didChange` always.
+  - `didSave` always: Roslyn's text is unchanged, but a test run builds from the disk (C87), and the
+    save is the only word of that for an open document.
+  - `didOpen` only when its text differs from the disk, line endings compared away as D112 compares
+    them. Different text is an unsaved edit Roslyn now answers from. Claude Code opens every file it
+    reads, and a look must not throw away a 30-second pass.
+  - `didClose` by the same rule, on the text Roslyn held until then.
+  - A text or file that cannot be read counts.
+- **`mcp` hosts** (the plugin's shape, D76). `SharedRoslynHost` judges each attached client's document
+  notification, and an attached engine's `workspace/didChangeWatchedFiles`. It then calls
+  `ISharedEngineHost.RecordClientChange`, which moves the hosting engine's count.
+- **`lsp` hosts, and every other attached client.** The host sends `claude-roslyn-lsp/workspaceChanged`
+  (D105's model, in D89's fan-out set) when one attached client changes something. It sends it too when
+  its owner raises `ISharedEngineHost.WorkspaceChanged`: for its client's counted notifications, its
+  watcher's batches and an engine's writes. An attached engine moves its count once per notification.
+  It reads no order into the host's number, which only rides along.
+- **Coalescing is on the pipe, not on the count.** Moving the count starts nothing: a run or a pass is
+  compared with it when the next call comes. A burst of keystrokes between two calls therefore costs
+  that call what one edit would.
+  - The host sends the first change after a quiet window at once.
+  - It sends the rest of that window as one notification when the window closes, carrying its number
+    as it stands. That is at most one per `SharedRoslynHost.AnnouncementWindow` (250 ms) to each client.
+  - An attached engine's flush before a tool call (D129) sends a pending one at once.
+- **`CLAUDE_ROSLYN_LSP_SHARE=off`** needs nothing. Each verb has a private Roslyn, the editor's
+  documents are in the other process's mirror, and this engine's watcher counts the disk write.
+  `OwnedRoslynEngineChangeCountTests` holds that.
+- **Each consumer is now right.**
+  - `TestRunHub` (D132) drops a finished run after an editor's edit, and does not build a queued run
+    for nobody.
+  - The workspace pass (D126) is replaced rather than joined.
+  - `Mcp/Tools/RazorDocuments` forgets what it pulled. That is conservative, as it already was for a
+    tool's write: every kept file, for any edit.
+- **What stays open.**
+  - An engine's own write comes back to it from its host as one more move. That is conservative.
+  - An attached engine reads an announcement one pipe hop late. A write the host's batch was still
+    holding can therefore be compared before its word arrives. D129's flush is a notification by
+    design, and the hop is well under a millisecond.
+  - A `didOpen` carrying the text a client's own `Edit` just wrote, read before the watcher's event,
+    counts nowhere. The operating system's event normally comes first (C84).
+  - A shell write to an open document moves nothing (D56), although `runTests` builds from the disk.

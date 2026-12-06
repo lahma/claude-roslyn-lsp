@@ -115,6 +115,134 @@ public class SharedRoslynHostTests
     }
 
     /// <summary>
+    /// A <c>"params": null</c> from an attached client never reaches Roslyn, which dies on one (C86): a
+    /// request is rebuilt from its params anyway, and a notification, forwarded as it arrived, has the
+    /// member cut out first. The scripted backend dies on one too, so an answer is the proof.
+    /// </summary>
+    [Test]
+    public async Task AnAttachedClientsNullParamsNeverReachRoslyn()
+    {
+        await using var harness = await HostHarness.StartAsync();
+        await using var client = harness.Attach();
+
+        await client.HandshakeAsync(1);
+
+        harness.Backend.CompleteProjectInitialization();
+        await WaitUntilAsync(() => harness.Session.Gate.IsOpen);
+
+        await client.SendAsync("""{"jsonrpc":"2.0","method":"custom/notice","params":null}""");
+        await client.SendAsync("""{"jsonrpc":"2.0","id":2,"method":"workspace/_roslyn_restorableProjects","params":null}""");
+
+        var answered = await client.AwaitResponseAsync(2);
+
+        Assert.That(answered.TryGetProperty("error", out _), Is.False);
+        Assert.That(
+            harness.Backend.ReceivedMessages.Single(x => x.Contains("custom/notice", StringComparison.Ordinal)),
+            Is.EqualTo("""{"jsonrpc":"2.0","method":"custom/notice"}"""));
+        Assert.That(
+            harness.Backend.ReceivedMessages
+                .Single(x => x.Contains("_roslyn_restorableProjects", StringComparison.Ordinal))
+                .Contains("params", StringComparison.Ordinal),
+            Is.False);
+    }
+
+    /// <summary>
+    /// A string, number or boolean <c>params</c> from an attached client is refused at the host as it
+    /// is where a direct client's bytes enter (C86): a request answered <c>-32600</c>, a notification
+    /// dropped, and the backend — which dies on one — reached by neither.
+    /// </summary>
+    [Test]
+    public async Task AnAttachedClientsUnstructuredParamsAreRefusedAtTheHost()
+    {
+        await using var harness = await HostHarness.StartAsync();
+        await using var client = harness.Attach();
+
+        await client.HandshakeAsync(1);
+
+        harness.Backend.CompleteProjectInitialization();
+        await WaitUntilAsync(() => harness.Session.Gate.IsOpen);
+
+        await client.SendAsync("""{"jsonrpc":"2.0","method":"custom/notice","params":"x"}""");
+        await client.SendAsync("""{"jsonrpc":"2.0","id":2,"method":"workspace/_roslyn_restorableProjects","params":5}""");
+
+        var refused = await client.AwaitResponseAsync(2);
+
+        Assert.That(refused.GetProperty("error").GetProperty("code").GetInt32(), Is.EqualTo(JsonRpcErrors.InvalidRequest));
+        Assert.That(
+            refused.GetProperty("error").GetProperty("message").GetString(),
+            Is.EqualTo(AdapterSession.RefusedParamsMessage("workspace/_roslyn_restorableProjects")));
+
+        var answered = await client.RequestAsync(3, "textDocument/definition", Position());
+
+        Assert.That(answered.GetProperty("result").EnumerateArray(), Is.Not.Empty);
+        Assert.That(
+            harness.Backend.ReceivedMessages,
+            Has.None.Matches<string>(x => x!.Contains("_roslyn_restorableProjects", StringComparison.Ordinal)
+                                          || x.Contains("custom/notice", StringComparison.Ordinal)));
+        Assert.That(harness.Factory.ConnectCount, Is.EqualTo(1));
+    }
+
+    /// <summary>
+    /// The host asks again once when its backend died holding an attached client's request, and only
+    /// once (D74, shared): a request that kills the relaunch too is answered with an error, and the next
+    /// one is answered by the third backend.
+    /// </summary>
+    /// <remarks>
+    /// The attached client's own session would re-hold the request only if the <em>pipe</em> ended,
+    /// which a relaunch behind the host does not do; so this, with AdapterSession's own bound when the
+    /// host process itself goes, is every way an attached request can be sent again.
+    /// </remarks>
+    [Test]
+    public async Task AnAttachedRequestThatKillsTwoBackendsIsAskedAgainOnceAndThenRefused()
+    {
+        HostHarness harness = null!;
+        harness = await HostHarness.StartAsync(
+            RestartableFakeRoslynFactory.ScriptDyingOn("test/poison", () => harness.Factory.Kill()));
+
+        try
+        {
+            await using var client = harness.Attach();
+
+            await client.HandshakeAsync(1);
+            harness.Backend.CompleteProjectInitialization();
+            await WaitUntilAsync(() => harness.Session.Gate.IsOpen);
+
+            await client.SendAsync(Request(5, "test/poison", "{}"));
+
+            await WaitUntilAsync(() => harness.Factory.ConnectCount == 2);
+            Assert.That(client.TryFind(5), Is.Null);
+
+            harness.Backend.CompleteProjectInitialization();
+            await WaitUntilAsync(() => harness.Factory.ConnectCount == 3);
+
+            var refused = await client.AwaitResponseAsync(5);
+            var error = refused.GetProperty("error");
+
+            // The text a direct session gives, which in the plugin is the text Claude Code's model reads.
+            Assert.That(error.GetProperty("code").GetInt32(), Is.EqualTo(JsonRpcErrors.InternalError));
+            Assert.That(error.GetProperty("message").GetString(), Is.EqualTo(AdapterSession.ExitedTwiceMessage("test/poison")));
+
+            var servers = harness.Factory.Servers;
+
+            Assert.That(servers[0].ReceivedMethods.Count(x => x == "test/poison"), Is.EqualTo(1));
+            Assert.That(servers[1].ReceivedMethods.Count(x => x == "test/poison"), Is.EqualTo(1));
+
+            servers[2].CompleteProjectInitialization();
+            await WaitUntilAsync(() => harness.Session.Gate.IsOpen);
+
+            var answered = await client.RequestAsync(6, "textDocument/definition", Position());
+
+            Assert.That(answered.GetProperty("result").EnumerateArray(), Is.Not.Empty);
+            Assert.That(servers[2].ReceivedMethods, Has.None.EqualTo("test/poison"));
+            Assert.That(harness.Session.Supervisor.RestartsInWindow, Is.EqualTo(RoslynSupervisor.MaxRestarts));
+        }
+        finally
+        {
+            await harness.DisposeAsync();
+        }
+    }
+
+    /// <summary>
     /// Rule 5: a client that attached after the load is told so, or it would hold every request until
     /// its own budget ran out on a workspace that finished loading minutes ago.
     /// </summary>
@@ -622,7 +750,8 @@ public class SharedRoslynHostTests
             _clientEnd = clientEnd;
             _writer = new LspFrameWriter(clientEnd.Output);
 
-            Factory = new InProcessFakeRoslynFactory(NullLogger.Instance, script);
+            // Restartable, so a test can kill the backend under the host; one script for every backend.
+            Factory = new RestartableFakeRoslynFactory(() => script);
 
             Session = new AdapterSession(
                 sessionEnd.Input,
@@ -643,9 +772,10 @@ public class SharedRoslynHostTests
 
         internal SharedRoslynHost Host { get; }
 
-        internal InProcessFakeRoslynFactory Factory { get; }
+        internal RestartableFakeRoslynFactory Factory { get; }
 
-        internal FakeRoslynServer Backend => Factory.Server!;
+        /// <summary>The backend connected most recently.</summary>
+        internal FakeRoslynServer Backend => Factory.Latest!;
 
         internal static async Task<HostHarness> StartAsync(FakeRoslynScript? script = null)
         {
@@ -660,7 +790,7 @@ public class SharedRoslynHostTests
 
             // The host cannot answer an attached initialize until it has one of its own to answer it
             // from, so every test starts from there.
-            await WaitUntilAsync(() => harness.Factory.Server is not null);
+            await WaitUntilAsync(() => harness.Factory.Latest is not null);
             await WaitUntilAsync(() =>
                 harness.Backend.ReceivedMethods.Contains("solution/open", StringComparer.Ordinal));
 

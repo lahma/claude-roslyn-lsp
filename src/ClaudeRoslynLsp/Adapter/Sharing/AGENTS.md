@@ -193,7 +193,9 @@ went briefly quiet, not a backend that went away. A request that *was* in flight
 died is re-held and asked again once the gate reopens, which is D74 extended over the pipe for D74's
 own reason — everything an attached client forwards is a read. The connection that stops the host is
 generation-numbered, so a superseded attempt being disposed after a relaunch cannot withdraw a
-session file that names a pipe carrying two clients.
+session file that names a pipe carrying two clients. *Amended 2026-12-06:* asked again once; a
+backend that dies holding the second try too answers it with D74's "exited twice" text, as a direct
+session does, because in the plugin `lsp` attaches and this is what the model reads (C86).
 
 **D105 — The host tells attached clients when its backend changes, and stops claiming a workspace is
 loaded while it reloads.** `claude-roslyn-lsp/backendChanged` carries the state, Roslyn's process

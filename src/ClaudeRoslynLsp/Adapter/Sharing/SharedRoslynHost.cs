@@ -414,9 +414,36 @@ internal sealed partial class SharedRoslynHost : IAsyncDisposable
             return;
         }
 
+        // C86: a "params": null ends Roslyn's process. An attached session of this binary has already
+        // cut it where its own client's bytes entered (AdapterSession), and a request is rebuilt from
+        // its params on the way to Roslyn anyway (SharedForwarding); this is for a notification from
+        // anything else that reaches the pipe, which is forwarded as it arrived.
+        if (info.HasNullParams)
+        {
+            body = LspMessageScanner.WithoutParams(body, info);
+            info = LspMessageScanner.Scan(body);
+        }
+
         var method = info.Method!;
         var isRequest = info.Kind == LspMessageKind.Request;
         var idToken = info.IdToken(body).ToArray();
+
+        // C86's other values, refused as AdapterSession refuses them where its client's bytes enter:
+        // a request rebuilt from a string, number or boolean params would carry it to Roslyn intact.
+        if (RequestRouter.RefusesParams(info))
+        {
+            Log.ParamsRefused(_logger, client.Id, method, info.ParamsKind);
+
+            if (isRequest)
+            {
+                client.Post(JsonRpcErrors.Error(
+                    idToken,
+                    JsonRpcErrors.InvalidRequest,
+                    AdapterSession.RefusedParamsMessage(method)));
+            }
+
+            return;
+        }
 
         // D95: an attached client's activity is the host's activity — one clock, so the shared Roslyn
         // is recycled only when everybody using it has been quiet. Stamped before the switch so that
@@ -708,6 +735,10 @@ internal sealed partial class SharedRoslynHost : IAsyncDisposable
     /// Forwards one request, and asks again once when the backend died holding it (D74, shared).
     /// </summary>
     /// <remarks>
+    /// A backend that dies holding the second try too is not asked a third time, and the client is
+    /// answered with the text a direct client gets for the same thing (<see cref="AskAgainAsync"/>).
+    /// </remarks>
+    /// <remarks>
     /// The same argument as D74 makes over a direct connection: everything an attached client
     /// forwards is a read, the host is about to have a working backend again, and answering
     /// <c>-32603</c> in the gap would put a crash in front of the model as a failed tool call seconds
@@ -737,7 +768,7 @@ internal sealed partial class SharedRoslynHost : IAsyncDisposable
                 Log.Replaying(_logger, client.Id, method);
 
                 reply = await WaitForGateAsync(method, cancellation.Token).ConfigureAwait(false)
-                    ? await _owner.ForwardAsync(body, idToken, cancellation.Token).ConfigureAwait(false)
+                    ? await AskAgainAsync(client, body, idToken, method, cancellation.Token).ConfigureAwait(false)
                     : JsonRpcErrors.Error(idToken, JsonRpcErrors.InternalError, _owner.Gate.FailureMessage);
             }
 
@@ -764,6 +795,31 @@ internal sealed partial class SharedRoslynHost : IAsyncDisposable
             ReleasePartialResults(client, partialResultToken);
             client.Complete(id);
             cancellation.Dispose();
+        }
+    }
+
+    /// <summary>The second and last try at one attached client's request (D74, shared).</summary>
+    /// <remarks>
+    /// The answer to a second death is D74's "exited twice" text, as a direct session gives it, not
+    /// the connection's own message: in the plugin `mcp` hosts and `lsp` attaches, so this is the
+    /// text Claude Code's model reads, and it is the one that says what happened and where to look.
+    /// </remarks>
+    private async Task<byte[]> AskAgainAsync(
+        SharedClient client,
+        byte[] body,
+        byte[] idToken,
+        string method,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await _owner.ForwardAsync(body, idToken, cancellationToken).ConfigureAwait(false);
+        }
+        catch (IOException) when (!cancellationToken.IsCancellationRequested)
+        {
+            Log.NotAskedAgain(_logger, client.Id, method);
+
+            return JsonRpcErrors.Error(idToken, JsonRpcErrors.InternalError, AdapterSession.ExitedTwiceMessage(method));
         }
     }
 
@@ -1283,6 +1339,19 @@ internal sealed partial class SharedRoslynHost : IAsyncDisposable
             Message = "The shared host can no longer accept on {PipeName} ({Reason}); processes that " +
                       "attach from now on will launch their own Roslyn instead.")]
         internal static partial void ListenLost(ILogger logger, string pipeName, string reason);
+
+        [LoggerMessage(
+            EventId = 5420,
+            Level = LogLevel.Warning,
+            Message = "Client {ClientId}'s {Method} carried a {Kind} 'params', which Roslyn exits on; refused (C86).")]
+        internal static partial void ParamsRefused(ILogger logger, int clientId, string method, JsonTokenType kind);
+
+        [LoggerMessage(
+            EventId = 5421,
+            Level = LogLevel.Warning,
+            Message = "The Roslyn backend went away again while client {ClientId}'s '{Method}' was in flight; " +
+                      "answered with an error rather than asked a third time (D74).")]
+        internal static partial void NotAskedAgain(ILogger logger, int clientId, string method);
 
         [LoggerMessage(EventId = 5419, Level = LogLevel.Information, Message = "Stopped sharing on {PipeName}.")]
         internal static partial void Stopped(ILogger logger, string pipeName);

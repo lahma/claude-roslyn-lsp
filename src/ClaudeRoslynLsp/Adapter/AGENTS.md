@@ -83,7 +83,9 @@ that have never met both count from one, so an unrewritten id lets a client requ
 request collide, and one answer is then delivered as the other's — a *wrong answer*, not an error.
 One counter serves both kinds of outbound request, which makes the collision structurally impossible
 rather than merely unlikely; there is one `IdMap` per direction, because Roslyn asks the client
-questions too.
+questions too. *Amended 2026-12-06:* where a client's message enters, a `"params": null` is cut out
+of the bytes too, and any other value but an object or an array refuses it (`-32600`, a notification
+dropped): Roslyn exits on all of them (C86).
 
 **D48 — The adapter answers `workspace/configuration` itself, with agent-tuned defaults.** The
 section names contain a pipe (`csharp|background_analysis...`), which Claude Code's dotted settings
@@ -226,7 +228,9 @@ re-issued on the bridge's own schedule anyway. When the supervisor gives up, the
 released as `Failed`, which is `-32603` with a `doctor` hint — the state a user can act on. Safe
 because every request this adapter forwards is a *read*: the v1 LSP half writes no files (D21 puts
 edits in the MCP half), so replaying one cannot apply anything twice. Found by CI on Linux, where
-the kill lands after the forward far more often than on Windows (C56).
+the kill lands after the forward far more often than on Windows (C56). *Amended 2026-12-06:* once,
+directly or through a shared host; in flight at the next death too, it is answered `-32603` "exited
+twice", naming `doctor`, as C86's request killed every relaunch until D57 refused everything.
 
 **D58 — Call-hierarchy answers are de-duplicated.** A multi-targeted project reports every call once
 per target framework (C24), which `workspace/symbol` and `rename` collapse themselves and call

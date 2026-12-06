@@ -30,15 +30,40 @@ internal enum LspMessageKind
 /// <param name="Id">The id as a comparable value.</param>
 /// <param name="IdTokenStart">Byte offset of the id token in the message body, or <c>-1</c>.</param>
 /// <param name="IdTokenLength">Byte length of the id token, including a string's quotes.</param>
+/// <param name="ParamsKind">
+/// The token the message's own <c>params</c> value starts with, or <see cref="JsonTokenType.None"/>
+/// when it has no such member.
+/// </param>
+/// <param name="ParamsMemberStart">
+/// Byte offset of the <c>params</c> member's name when its value is not an object or an array, or
+/// <c>-1</c>.
+/// </param>
+/// <param name="ParamsMemberEnd">Byte offset just past that member's value, or <c>-1</c>.</param>
 internal readonly record struct LspMessageInfo(
     LspMessageKind Kind,
     string? Method,
     JsonRpcId Id,
     int IdTokenStart,
-    int IdTokenLength)
+    int IdTokenLength,
+    JsonTokenType ParamsKind = JsonTokenType.None,
+    int ParamsMemberStart = -1,
+    int ParamsMemberEnd = -1)
 {
     /// <summary>True when the message carries an id token that can be rewritten.</summary>
     internal bool HasIdToken => IdTokenStart >= 0;
+
+    /// <summary>
+    /// True when the message's own <c>params</c> is JSON <c>null</c>, which ends Roslyn's process
+    /// (C86) and which <see cref="LspMessageScanner.WithoutParams"/> removes.
+    /// </summary>
+    internal bool HasNullParams => ParamsKind == JsonTokenType.Null && ParamsMemberStart >= 0;
+
+    /// <summary>
+    /// True when a <c>params</c> member is present and is neither an object nor an array — the one
+    /// shape JSON-RPC 2.0 forbids, and every value of it ends Roslyn's process (C86).
+    /// </summary>
+    internal bool HasUnstructuredParams =>
+        ParamsKind is not (JsonTokenType.None or JsonTokenType.StartObject or JsonTokenType.StartArray);
 
     /// <summary>The id exactly as it was written, for restoring it on the way back.</summary>
     /// <param name="body">The body this info was scanned from.</param>
@@ -121,6 +146,74 @@ internal static class LspMessageScanner
             .CopyTo(rewritten.AsSpan(info.IdTokenStart + idToken.Length));
 
         return rewritten;
+    }
+
+    /// <summary>
+    /// Produces a copy of <paramref name="body"/> without its <c>params</c> member, when that member
+    /// holds <c>null</c>, and every other byte identical.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>Why it exists (C86).</b> JSON-RPC 2.0 lets <c>params</c> be an object, an array, or absent;
+    /// <c>null</c> is none of those, but a client can send it, and Python's <c>json.dumps</c> does as
+    /// soon as a caller passes <c>None</c>. The pinned Roslyn reads any <c>params</c> member that is
+    /// present, <c>null</c> included, and StreamJsonRpc throws on one that is not an object or an
+    /// array, in its read loop, which ends the process. Absent and <c>null</c> mean the same to every
+    /// method that has no parameters, so removing the member is the one edit that keeps the request's
+    /// meaning and lets Roslyn answer it.
+    /// </para>
+    /// <para>
+    /// <b>Why here, as bytes.</b> It is <see cref="RewriteId"/>'s argument again (D47): the message is
+    /// forwarded as the client wrote it, so this cuts one member out of the original bytes rather than
+    /// reserialising them. The member goes with one comma — the one after it, or, for the last member,
+    /// the one before it — so the object stays well formed; whitespace between tokens is all JSON
+    /// allows there, so the scan for that comma steps over whitespace and nothing else.
+    /// </para>
+    /// </remarks>
+    /// <param name="body">The original message.</param>
+    /// <param name="info">Its scan, which must report <see cref="LspMessageInfo.HasNullParams"/>.</param>
+    internal static byte[] WithoutParams(ReadOnlySpan<byte> body, in LspMessageInfo info)
+    {
+        if (!info.HasNullParams)
+        {
+            throw new InvalidOperationException("The message carries no null params member to remove.");
+        }
+
+        var start = info.ParamsMemberStart;
+        var end = info.ParamsMemberEnd;
+
+        var after = end;
+
+        while (after < body.Length && IsWhitespace(body[after]))
+        {
+            after++;
+        }
+
+        if (after < body.Length && body[after] == (byte) ',')
+        {
+            end = after + 1;
+        }
+        else
+        {
+            var before = start - 1;
+
+            while (before >= 0 && IsWhitespace(body[before]))
+            {
+                before--;
+            }
+
+            if (before >= 0 && body[before] == (byte) ',')
+            {
+                start = before;
+            }
+        }
+
+        var trimmed = new byte[body.Length - (end - start)];
+
+        body[..start].CopyTo(trimmed);
+        body[end..].CopyTo(trimmed.AsSpan(start));
+
+        return trimmed;
     }
 
     /// <summary>
@@ -214,6 +307,9 @@ internal static class LspMessageScanner
         var idLength = 0;
         var hasResult = false;
         var hasError = false;
+        var paramsKind = JsonTokenType.None;
+        var paramsStart = -1;
+        var paramsEnd = -1;
 
         while (reader.Read() && reader.TokenType != JsonTokenType.EndObject)
         {
@@ -228,10 +324,24 @@ internal static class LspMessageScanner
             var isMethod = !isId && reader.ValueTextEquals("method"u8);
             var isResult = !isId && !isMethod && reader.ValueTextEquals("result"u8);
             var isError = !isId && !isMethod && !isResult && reader.ValueTextEquals("error"u8);
+            var isParams = !isId && !isMethod && !isResult && !isError && reader.ValueTextEquals("params"u8);
+
+            // The name's opening quote, kept in case the value turns out to be one WithoutParams cuts.
+            var nameStart = (int) reader.TokenStartIndex;
 
             if (!reader.Read())
             {
                 break;
+            }
+
+            if (isParams)
+            {
+                // Only the token kind for an object or an array, which are what JSON-RPC allows; the
+                // span as well for anything else, because that is a member the caller may remove (C86).
+                paramsKind = reader.TokenType;
+                var structured = paramsKind is JsonTokenType.StartObject or JsonTokenType.StartArray;
+                paramsStart = structured ? -1 : nameStart;
+                paramsEnd = structured ? -1 : (int) reader.BytesConsumed;
             }
 
             if (isId)
@@ -262,8 +372,11 @@ internal static class LspMessageScanner
             : hasResult ? LspMessageKind.Response
             : LspMessageKind.Invalid;
 
-        return new LspMessageInfo(kind, method, id, idStart, idLength);
+        return new LspMessageInfo(kind, method, id, idStart, idLength, paramsKind, paramsStart, paramsEnd);
     }
+
+    /// <summary>The four bytes JSON allows between tokens (RFC 8259, section 2).</summary>
+    private static bool IsWhitespace(byte value) => value is (byte) ' ' or (byte) '\t' or (byte) '\n' or (byte) '\r';
 
     /// <summary>Advances past a composite value; a no-op on a primitive one.</summary>
     /// <param name="reader">The reader, positioned on a value token.</param>

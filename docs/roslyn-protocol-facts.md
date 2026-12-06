@@ -942,4 +942,49 @@ of Quartz.NET (`SystemTime.UtcNow` renamed in `src/Quartz/SystemTime.cs` and in 
   - **A file replaced by rename arrives as created.** This product's own applier writes a temporary
     file and moves it over the target; on Windows the watcher reports each such file as deleted and
     created, so every MCP edit also sends C33's nudge for each project it touched, and Roslyn reloads
-    them (1.5-2.6 s, "Completed (re)load of all projects"). `sed -i` replaces files the same way.
+    them (1.5-2.6 s, "Completed (re)load of all projects"). `sed -i` replaces files the same way. C85
+    has what each operating system reports, and what the bridge makes of it since.
+
+## A file replaced in place (2026-12-06)
+
+Observed on Windows 11 (NTFS) through .NET 10's `FileSystemWatcher`, and on Linux (WSL2, kernel 6.18,
+ext4) through raw inotify, by probes that wrote a file in place, moved a temporary file over it as
+`WorkspaceEditApplier.WriteAtomically` does, ran `sed -i` (Git for Windows' and GNU's), and deleted and
+rewrote it. Then measured against the pin on Windows with Release builds of `main` (`c995fdf`) and of
+the change, driving `mcp` over stdio on copies of `HelloSolution` and Quartz.NET: `renameSymbol` back and
+forth, and `sed -i` on the declaration and a caller, each followed by a file pull of the caller. Read
+alongside dotnet/roslyn at the pin's commit, `HostWorkspace/FileWatching/LspFileChangeWatcher.cs`, and
+dotnet/runtime's `FileSystemWatcher.Linux.cs` on `release/10.0`.
+
+- **C85** **A file replaced in place reaches a Windows watcher as a deletion and a creation of its
+  path, and a Linux one as a creation alone; Roslyn reads only the path.**
+  - **Windows.** A move over the file raises `Deleted` for it and then `Renamed` from the temporary
+    name, 0.3 ms apart, after the temporary file's own `Created` and `Changed`. `sed -i` raises
+    `Deleted` then `Created`. A write in place raises two `Changed`; a deletion and a rewrite `Deleted`,
+    `Created`, `Changed`. The bridge reports a rename as the old name deleted, outside every pattern
+    here, and the new one created.
+  - **Linux.** The same move is `IN_MOVED_FROM` for the temporary name and `IN_MOVED_TO` for the
+    target, one cookie, and no `IN_DELETE`; GNU `sed -i` likewise, through a `sedXXXXXX` file. .NET
+    pairs the two into `Renamed`, which the bridge reports as a creation alone, indistinguishable from
+    a new file without knowing the target was there.
+  - **Roslyn.** `FileChangeContext.WatchedFilesHandler_OnNotificationRaised` raises `FileChanged` with
+    each entry's path and never reads its `type`. A deletion and a creation of a document Roslyn holds
+    therefore do what one `Changed` does; the difference is C33's nudge, which the pair draws from the
+    bridge and a `Changed` does not.
+  - **Before, with the pair.** The watcher's batch after a `renameSymbol` had 11 entries on the fixture
+    (four files deleted and created, three nudges) and 33 on Quartz.NET (16 files, one nudge), and
+    handed nothing over. Roslyn reloaded each project nudged, 6 renames of 6: all three of the
+    fixture's, "Completed (re)load of all projects in" 1.5-1.9 s, and Quartz.NET's core project, in
+    1.9-2.2 s. `sed -i` on a declaration and a caller in one project reloaded it 6 times of 6, in
+    0.8-0.9 s and 2.0-5.4 s, and the caller pulled at once was stale every time: CS1061 on the fixture,
+    five CS0117 on Quartz.NET.
+  - **After, with one `Changed`.** No nudge, no reload of those projects, and every batch handed over:
+    the four and 16 files of a rename, the two of a `sed -i`. Pulled at once after `sed -i`, 0 callers
+    of 6 stale on each solution. The first pull after a Quartz.NET rename took 437-1,109 ms against
+    328-750 ms, as the watcher's hand-over repeats D128's for the same 16 files.
+  - **Roslyn reloads some projects on any change anyway.** `LoadedProject` watches each project's
+    directory for `.cs`, `.cshtml` and `.razor` and asks for a reload whenever a path matches the
+    project's file globs, whatever the change ("TODO: we only should listen for add/removals here").
+    So the fixture's single-target `Hello.App` and `Hello.Tests` were still reloaded after every
+    rename, in 1.4-1.6 s, with only `Changed` entries sent. The multi-targeted `Hello.Core`
+    and Quartz.NET's core project never were; why their globs did not match was not established.

@@ -31,6 +31,14 @@ namespace ClaudeRoslynLsp.Adapter;
 /// mapping is the difference between "a file created by Bash is found" and "restart your editor".
 /// </para>
 /// <para>
+/// <b>A file replaced in place is a change, not a disappearance and an appearance (C85).</b> A write
+/// that moves a temporary file over its target — this product's own applier, <c>sed -i</c> — reaches
+/// a Windows watcher as a deletion and a creation of the same path. Reported as that, it would cost a
+/// project reload for a file set that did not change, and keep the batch from being handed over; so a
+/// path a batch deleted and created again, which was there before and is there when the batch goes
+/// out, is reported once, as changed (<see cref="ReportReplacedAsChanged"/>).
+/// </para>
+/// <para>
 /// <b>113 of Roslyn's watchers are one per reference assembly under the NuGet cache</b> (C32), and
 /// standing up a filesystem watcher on the package cache would be absurd — it is shared, enormous,
 /// and written to by every build on the machine. Bases outside the workspace root are therefore
@@ -237,11 +245,11 @@ internal sealed partial class FileWatchBridge : IDisposable
     internal event Action? ProjectFilesChanged;
 
     /// <summary>
-    /// Raised with the URI of every change put in the batch other than a C33 nudge, for the live
-    /// tests: for a filesystem event it is the moment the operating system has delivered it, which no
-    /// request can observe.
+    /// Raised with the URI and the LSP change type of every change put in the batch, for the tests:
+    /// for a filesystem event it is the moment the operating system has delivered it, which no request
+    /// can observe. A C33 nudge is added when the batch goes out, and is not one of them.
     /// </summary>
-    internal event Action<string>? ChangeObserved;
+    internal event Action<string, int>? ChangeObserved;
 
     /// <summary>How many filesystem watchers are live.</summary>
     internal int WatcherCount
@@ -312,7 +320,7 @@ internal sealed partial class FileWatchBridge : IDisposable
         {
             foreach (var path in EnumerateWorkspace(root, pattern))
             {
-                Enqueue(path, Changed, syntheticFor: null);
+                Enqueue(path, Changed);
                 count++;
             }
         }
@@ -748,29 +756,20 @@ internal sealed partial class FileWatchBridge : IDisposable
             return;
         }
 
-        Enqueue(fullPath, changeType, syntheticFor: null);
+        Enqueue(fullPath, changeType);
     }
 
-    /// <summary>Adds a change to the batch, with the C33 project nudge when one is due.</summary>
+    /// <summary>Adds a change to the batch; the C33 project nudge is added when the batch goes out.</summary>
     /// <param name="fullPath">The file.</param>
     /// <param name="changeType">The LSP change type.</param>
-    /// <param name="syntheticFor">
-    /// Set when this entry <em>is</em> the nudge, so a nudge cannot recursively nudge.
-    /// </param>
-    private void Enqueue(string fullPath, int changeType, string? syntheticFor)
+    private void Enqueue(string fullPath, int changeType)
     {
-        string uri;
-
-        try
-        {
-            uri = new Uri(fullPath).AbsoluteUri;
-        }
-        catch (UriFormatException)
+        if (UriOf(fullPath) is not { } uri)
         {
             return;
         }
 
-        if (syntheticFor is null && _mirror.Find(uri) is not null)
+        if (_mirror.Find(uri) is not null)
         {
             // The client owns this file's contents right now. Telling Roslyn to re-read it from
             // disk would discard the unsaved buffer the client already sent.
@@ -800,30 +799,7 @@ internal sealed partial class FileWatchBridge : IDisposable
             _batchTimer.Change(BatchWindow, Timeout.InfiniteTimeSpan);
         }
 
-        if (syntheticFor is null)
-        {
-            ChangeObserved?.Invoke(uri);
-        }
-
-        if (syntheticFor is null && NeedsProjectNudge(fullPath, changeType))
-        {
-            // C33: the only thing that makes Roslyn notice a .cs file that appeared or vanished.
-            if (NearestProjectFile(fullPath, Root) is { } project)
-            {
-                if (_logger.IsEnabled(LogLevel.Debug))
-                {
-                    var file = FileNameOf(fullPath);
-                    var name = FileNameOf(project);
-                    Log.Nudging(_logger, file, name);
-                }
-
-                Enqueue(project, Changed, syntheticFor: fullPath);
-            }
-            else
-            {
-                Log.NoProjectFor(_logger, fullPath);
-            }
-        }
+        ChangeObserved?.Invoke(uri, changeType);
     }
 
     /// <summary>
@@ -849,7 +825,7 @@ internal sealed partial class FileWatchBridge : IDisposable
 
         lock (_flushLock)
         {
-            FileChange[] batch;
+            FileChange[] pending;
 
             lock (_lock)
             {
@@ -858,7 +834,7 @@ internal sealed partial class FileWatchBridge : IDisposable
                     return;
                 }
 
-                batch = [.. _pending];
+                pending = [.. _pending];
                 _pending.Clear();
                 _pendingKeys.Clear();
             }
@@ -870,18 +846,165 @@ internal sealed partial class FileWatchBridge : IDisposable
                 return;
             }
 
+            var batch = WithProjectNudges(ReportReplacedAsChanged(pending));
+
             _channel.NotifyServer(BuildNotification(batch));
-            Log.Sent(_logger, batch.Length);
+            Log.Sent(_logger, batch.Count);
 
             HandOver(batch);
 
-            projectFilesChanged = Array.Exists(batch, x => x.IsProjectFile);
+            projectFilesChanged = batch.Exists(x => x.IsProjectFile);
         }
 
         if (projectFilesChanged)
         {
             ProjectFilesChanged?.Invoke();
         }
+    }
+
+    /// <summary>
+    /// Reports each file the batch deleted and created again, and which is there now, as changed: it
+    /// was replaced in place (C85).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Decided when the batch goes out rather than as the events arrive, because whether the file is
+    /// there is the question, and the creation that answers it can come after the deletion by any
+    /// time inside the window. The path's first event in the batch says whether it was there before:
+    /// a deletion or a change means it was, and only then is it a replacement. A file that is new to
+    /// Roslyn — created first, whatever happened after — or gone at the end keeps its events, and the
+    /// C33 nudge with them, as before.
+    /// </para>
+    /// <para>
+    /// Roslyn never reads an entry's change type, only its path (C85), so the one <c>Changed</c> tells
+    /// it what the pair would have, without the project evaluation the nudge starts; and a batch whose
+    /// documents were only replaced is handed over (D129).
+    /// </para>
+    /// </remarks>
+    /// <param name="pending">The batch, in arrival order, one entry per path and change type.</param>
+    private List<FileChange> ReportReplacedAsChanged(FileChange[] pending)
+    {
+        var firstType = new Dictionary<string, int>(StringComparer.Ordinal);
+        var deleted = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var change in pending)
+        {
+            firstType.TryAdd(change.Uri, change.Type);
+
+            if (change.Type == Deleted)
+            {
+                deleted.Add(change.Uri);
+            }
+        }
+
+        HashSet<string>? replaced = null;
+
+        foreach (var change in pending)
+        {
+            if (change.Type == Created
+                && deleted.Contains(change.Uri)
+                && firstType[change.Uri] != Created
+                && File.Exists(change.Path))
+            {
+                (replaced ??= new HashSet<string>(StringComparer.Ordinal)).Add(change.Uri);
+            }
+        }
+
+        if (replaced is null)
+        {
+            return [.. pending];
+        }
+
+        var batch = new List<FileChange>(pending.Length);
+        var reported = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var change in pending)
+        {
+            if (!replaced.Contains(change.Uri))
+            {
+                batch.Add(change);
+            }
+            else if (reported.Add(change.Uri))
+            {
+                batch.Add(change with { Type = Changed });
+            }
+        }
+
+        Log.ReportedReplacedAsChanged(_logger, replaced.Count);
+        return batch;
+    }
+
+    /// <summary>
+    /// Adds the C33 nudge — a <c>Changed</c> for the nearest project file — for every source file the
+    /// batch reports as appeared or vanished, once per project.
+    /// </summary>
+    /// <param name="batch">The batch, replaced files already reported as changed.</param>
+    private List<FileChange> WithProjectNudges(List<FileChange> batch)
+    {
+        HashSet<string>? reported = null;
+        Dictionary<string, string?>? projectByDirectory = null;
+        var count = batch.Count;
+
+        for (var index = 0; index < count; index++)
+        {
+            var change = batch[index];
+
+            if (!NeedsProjectNudge(change.Path, change.Type))
+            {
+                continue;
+            }
+
+            // One walk per directory: a checkout adds hundreds of files to a handful of them.
+            projectByDirectory ??= new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+            var directory = Path.GetDirectoryName(change.Path) ?? change.Path;
+
+            if (!projectByDirectory.TryGetValue(directory, out var project))
+            {
+                project = NearestProjectFile(change.Path, Root);
+                projectByDirectory[directory] = project;
+            }
+
+            if (project is null)
+            {
+                Log.NoProjectFor(_logger, change.Path);
+                continue;
+            }
+
+            if (UriOf(project) is not { } uri)
+            {
+                continue;
+            }
+
+            if (reported is null)
+            {
+                reported = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                foreach (var existing in batch)
+                {
+                    if (existing.Type == Changed)
+                    {
+                        reported.Add(existing.Uri);
+                    }
+                }
+            }
+
+            if (!reported.Add(uri))
+            {
+                continue;
+            }
+
+            if (_logger.IsEnabled(LogLevel.Debug))
+            {
+                var file = FileNameOf(change.Path);
+                var name = FileNameOf(project);
+                Log.Nudging(_logger, file, name);
+            }
+
+            // C33: the only thing that makes Roslyn notice a .cs file that appeared or vanished.
+            batch.Add(new FileChange(uri, project, Changed, IsProjectFile: true));
+        }
+
+        return batch;
     }
 
     /// <summary>
@@ -915,29 +1038,29 @@ internal sealed partial class FileWatchBridge : IDisposable
     /// </para>
     /// </remarks>
     /// <param name="batch">The batch just sent.</param>
-    private void HandOver(FileChange[] batch)
+    private void HandOver(List<FileChange> batch)
     {
         if (_channel.Readiness != ReadinessState.ProjectsLoaded)
         {
             return;
         }
 
-        if (Array.Exists(batch, change => change.Type != Changed && IsSourceDocument(change.Path)))
+        if (batch.Exists(change => change.Type != Changed && IsSourceDocument(change.Path)))
         {
             Log.HandOverSkippedForMembership(_logger);
             return;
         }
 
-        var documents = Array.FindAll(batch, change => change.Type == Changed && IsSourceDocument(change.Path));
+        var documents = batch.FindAll(change => change.Type == Changed && IsSourceDocument(change.Path));
 
-        if (documents.Length == 0)
+        if (documents.Count == 0)
         {
             return;
         }
 
-        if (documents.Length > MaxHandOver)
+        if (documents.Count > MaxHandOver)
         {
-            Log.HandOverSkippedForSize(_logger, documents.Length, MaxHandOver);
+            Log.HandOverSkippedForSize(_logger, documents.Count, MaxHandOver);
             return;
         }
 
@@ -1051,6 +1174,19 @@ internal sealed partial class FileWatchBridge : IDisposable
         }
 
         _watchers.Clear();
+    }
+
+    /// <summary>A path's URI as the notification names it, or null when it cannot be one.</summary>
+    private static string? UriOf(string path)
+    {
+        try
+        {
+            return new Uri(path).AbsoluteUri;
+        }
+        catch (UriFormatException)
+        {
+            return null;
+        }
     }
 
     /// <summary>Whether a path is a build file whose change re-evaluates a project.</summary>
@@ -1237,5 +1373,12 @@ internal sealed partial class FileWatchBridge : IDisposable
             Message = "A document appeared or vanished in this batch, so its changed documents reach Roslyn " +
                       "through the watched-file notification alone, behind the project's reload (D129, C82).")]
         internal static partial void HandOverSkippedForMembership(ILogger logger);
+
+        [LoggerMessage(
+            EventId = 1414,
+            Level = LogLevel.Debug,
+            Message = "{Count} file(s) deleted and created again in this batch, and there now, reported to Roslyn " +
+                      "as changed: replaced in place, not added or removed (C85).")]
+        internal static partial void ReportedReplacedAsChanged(ILogger logger, int count);
     }
 }

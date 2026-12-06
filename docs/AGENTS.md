@@ -31,7 +31,8 @@ Quartz.NET, and are what D128 is built on; C83, the same day, by a probe that po
 project contexts back to back after a CI failure on Linux showed C82's signal was one framework's.
 C84 was observed on 2026-12-06 by probes that wrote renames behind the `mcp` and `lsp` verbs' backs,
 with the published 1.2.1 binary and with the change, on the fixture and Quartz.NET, and is what D129
-is built on. They are cited from code
+is built on. C85 was observed the same day by probes of what a Windows and a Linux watcher report for a
+file replaced in place, and by C84's probes with D129's amendment. They are cited from code
 comments and tests by number. Add to that file, never restate a fact in an instruction file; a
 finding that changes on a pin bump gets re-verified there with the new date.
 

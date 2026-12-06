@@ -106,7 +106,7 @@ internal sealed class OutsideEdit : IDisposable
         _signal.Dispose();
     }
 
-    private void OnObserved(string uri)
+    private void OnObserved(string uri, int changeType)
     {
         if (!Uri.TryCreate(uri, UriKind.Absolute, out var parsed) || !parsed.IsFile)
         {

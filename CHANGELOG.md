@@ -1,3 +1,16 @@
+# 1.2.2
+
+- A file edited behind the server's back, by an agent's own `Edit`, `Write` or `sed -i` or by a
+  script, is handed to Roslyn before the next MCP tool asks. In 1.2.1, `getDiagnostics` on a caller
+  straight after such a rename could still report the old name as missing (CS1061) for a few hundred
+  milliseconds.
+- A file rewritten by moving a temporary file over it, which is how this product's own edits and
+  `sed -i` write, is now reported to Roslyn as changed rather than deleted and created again. On
+  Windows an MCP rename no longer makes Roslyn reload each project it touched (1.5-2.6 s a rename),
+  and `getDiagnostics` straight after a `sed -i` is no longer stale. Linux reports such a move as a
+  new file, so there the reload stays.
+- Roslyn stays pinned at 5.12.0-1.26426.8.
+
 # 1.2.1
 
 - The mutating tools answer only once Roslyn's workspace holds the edit. `getDiagnostics` straight

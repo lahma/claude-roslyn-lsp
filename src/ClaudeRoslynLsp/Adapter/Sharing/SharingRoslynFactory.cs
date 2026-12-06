@@ -375,7 +375,7 @@ internal sealed partial class SharingRoslynFactory : IRoslynConnectionFactory
         }
 
         var pipeName = SharedRoslynHost.CreatePipeName();
-        var host = new SharedRoslynHost(owner, pipeName, _logger);
+        var host = new SharedRoslynHost(owner, pipeName, _logger, _time);
 
         try
         {

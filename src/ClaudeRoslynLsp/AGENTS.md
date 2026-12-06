@@ -46,6 +46,8 @@ src/ClaudeRoslynLsp/        One production project; AssemblyName claude-roslyn-l
                             both owners implement), SharedRoslynHost + SharedClient +
                             SharedForwarding (the pipe server and the multiplexing rules),
                             BackendChange (the host's own backendChanged notification, D105),
+                            WorkspaceChange (what counts as a change, and the host's
+                            workspaceChanged notification, D133),
                             AttachedRoslynFactory (the other end) and SharingRoslynFactory
                             (attach, else host, else keep it private)
   Testing/                  The scripted fake Roslyn server (D49), shared by the tests, `lsp --smoke`

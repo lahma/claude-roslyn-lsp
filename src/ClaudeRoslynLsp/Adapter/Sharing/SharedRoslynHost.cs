@@ -49,7 +49,8 @@ namespace ClaudeRoslynLsp.Adapter.Sharing;
 /// converted from a request into a notification, so the attached client consumes it without owing
 /// anybody an answer. A client that attaches after the load gets the readiness notification replayed,
 /// because otherwise it would hold every request until its own budget ran out on a workspace that is
-/// already loaded.
+/// already loaded. Two more are this host's own: <see cref="BackendChange"/> (D105) and
+/// <see cref="WorkspaceChange"/> (D133).
 /// </description></item>
 /// <item><description>
 /// A <c>$/progress</c> whose token a client's forwarded request carried as its
@@ -127,9 +128,9 @@ internal sealed partial class SharedRoslynHost : IAsyncDisposable
 
     /// <summary>Notifications every attached client is given verbatim.</summary>
     /// <remarks>
-    /// Four from Roslyn, and one this host originates itself (D105): the readiness and diagnostics
-    /// rules are D89's, and <see cref="BackendChange.Method"/> is here too so that this set stays the
-    /// one place that says what an attached client sees.
+    /// Four from Roslyn, and two this host originates itself (D105, D133): the readiness and diagnostics
+    /// rules are D89's, and <see cref="BackendChange.Method"/> and <see cref="WorkspaceChange.Method"/> are
+    /// here too so that this set stays the one place that says what an attached client sees.
     /// </remarks>
     private static readonly HashSet<string> FannedOut = new(StringComparer.Ordinal)
     {
@@ -138,7 +139,27 @@ internal sealed partial class SharedRoslynHost : IAsyncDisposable
         "workspace/projectInitializationComplete",
         "workspace/diagnostic/refresh",
         BackendChange.Method,
+        WorkspaceChange.Method,
     };
+
+    /// <summary>The shortest gap between two <see cref="WorkspaceChange"/> announcements (D133).</summary>
+    /// <remarks>
+    /// <para>
+    /// An editor sends a <c>didChange</c> per keystroke, and one announcement each would put a message on
+    /// every attached client's pipe per keystroke. So the first change after a quiet window is announced at
+    /// once, and whatever follows inside the window is announced once, when it closes, with the count as it
+    /// then stands: at most one announcement per window to each client however fast anybody types, and
+    /// the last change of a burst told at most this long after it.
+    /// </para>
+    /// <para>
+    /// The count itself needs no coalescing. Moving it starts nothing — a test run or a workspace pass is
+    /// compared with it when the next call comes, and a burst of moves between two calls costs that call
+    /// what one move would. A quarter of a second is long against a typist's keystrokes and short against
+    /// any model's turn; and an attached engine's flush before a tool call (D129) sends a pending
+    /// announcement at once rather than at the window's end.
+    /// </para>
+    /// </remarks>
+    internal static readonly TimeSpan AnnouncementWindow = TimeSpan.FromMilliseconds(250);
 
     /// <summary>The readiness notification, replayed to a client that attached after the load.</summary>
     private static readonly byte[] ProjectsLoadedNotification =
@@ -150,30 +171,38 @@ internal sealed partial class SharedRoslynHost : IAsyncDisposable
     private readonly Dictionary<string, SharedClient> _partialResults = new(StringComparer.Ordinal);
     private readonly CancellationTokenSource _stopping = new();
     private readonly ISharedEngineHost _owner;
+    private readonly TimeProvider _time;
     private readonly ILogger _logger;
 
     private Task? _accepting;
     private int _nextClientId;
     private bool _projectsLoaded;
     private (string State, int? ProcessId, int Recycles)? _lastAnnounced;
+    private int _changes;
+    private long? _changesAnnouncedAt;
+    private bool _announcementDue;
+    private ITimer? _announcementTimer;
     private int _disposed;
 
     /// <summary>Creates a host over an owner's backend. Nothing is accepted until <see cref="Listen"/>.</summary>
     /// <param name="owner">Whichever half of this product launched the Roslyn being shared.</param>
     /// <param name="pipeName">The pipe to accept on, which is what the session file publishes.</param>
     /// <param name="logger">The stderr log. stdout is the protocol channel in both verbs.</param>
-    internal SharedRoslynHost(ISharedEngineHost owner, string pipeName, ILogger logger)
+    /// <param name="time">The clock <see cref="AnnouncementWindow"/> is measured on; the system's when null.</param>
+    internal SharedRoslynHost(ISharedEngineHost owner, string pipeName, ILogger logger, TimeProvider? time = null)
     {
         ArgumentNullException.ThrowIfNull(owner);
         ArgumentNullException.ThrowIfNull(pipeName);
         ArgumentNullException.ThrowIfNull(logger);
 
         _owner = owner;
+        _time = time ?? TimeProvider.System;
         _logger = logger;
         PipeName = pipeName;
 
         _owner.BackendMessage += OnBackendMessage;
         _owner.Recycler.StatusChanged += OnBackendStatusChanged;
+        _owner.WorkspaceChanged += Announce;
     }
 
     /// <summary>The pipe this host accepts on.</summary>
@@ -270,7 +299,18 @@ internal sealed partial class SharedRoslynHost : IAsyncDisposable
 
         _owner.BackendMessage -= OnBackendMessage;
         _owner.Recycler.StatusChanged -= OnBackendStatusChanged;
+        _owner.WorkspaceChanged -= Announce;
         await _stopping.CancelAsync().ConfigureAwait(false);
+
+        ITimer? announcement;
+
+        lock (_lock)
+        {
+            announcement = _announcementTimer;
+            _announcementTimer = null;
+        }
+
+        announcement?.Dispose();
 
         SharedClient[] clients;
 
@@ -509,8 +549,11 @@ internal sealed partial class SharedRoslynHost : IAsyncDisposable
                 return;
 
             case FlushFileChangesMethod:
-                // Synchronously, so the request this client sends next is posted behind the flush.
+                // Synchronously, so the request this client sends next is posted behind the flush. A change
+                // the flush sent, or one still waiting out the announcement window, is told at once: this
+                // client is about to compare its count with what it kept (D133).
                 _owner.FlushFileChanges();
+                AnnounceIfDue();
                 return;
 
             case DocumentTextMethod:
@@ -536,6 +579,13 @@ internal sealed partial class SharedRoslynHost : IAsyncDisposable
                 else
                 {
                     _owner.NotifyBackend(body);
+
+                    // An attached engine's own write (NotifyFilesChangedAsync): a change from anyone is a
+                    // change to everyone else's results (D133).
+                    if (string.Equals(method, "workspace/didChangeWatchedFiles", StringComparison.Ordinal))
+                    {
+                        RecordClientChange();
+                    }
                 }
 
                 return;
@@ -937,6 +987,7 @@ internal sealed partial class SharedRoslynHost : IAsyncDisposable
                 // pull see it, and what makes a Roslyn relaunch replay it (D57).
                 _owner.Documents.Change(body);
                 _owner.NotifyBackend(body);
+                RecordDocumentChange(method, uri, null);
                 return;
 
             case "textDocument/didClose":
@@ -946,8 +997,34 @@ internal sealed partial class SharedRoslynHost : IAsyncDisposable
             case "textDocument/didSave":
             default:
                 _owner.NotifyBackend(body);
+                RecordDocumentChange(method, uri, null);
                 return;
         }
+    }
+
+    /// <summary>
+    /// Counts one attached client's document notification that has reached Roslyn, when it changed what
+    /// Roslyn answers from or what a build reads (D133).
+    /// </summary>
+    /// <param name="method">The notification's method.</param>
+    /// <param name="uri">The document.</param>
+    /// <param name="text">For an open the text it opened with, for a close the text Roslyn held until then.</param>
+    private void RecordDocumentChange(string method, string uri, string? text)
+    {
+        if (WorkspaceChange.Counts(method, uri, text))
+        {
+            RecordClientChange();
+        }
+    }
+
+    /// <summary>
+    /// An attached client changed what Roslyn answers from: the owner counts it, and every attached client
+    /// is told (D133).
+    /// </summary>
+    private void RecordClientChange()
+    {
+        _owner.RecordClientChange();
+        Announce();
     }
 
     /// <summary>Forwards <c>didOpen</c> only when nobody had the document open already.</summary>
@@ -976,8 +1053,9 @@ internal sealed partial class SharedRoslynHost : IAsyncDisposable
 
         if (forward)
         {
-            _owner.Documents.Open(body);
+            var opened = _owner.Documents.Open(body);
             _owner.NotifyBackend(body);
+            RecordDocumentChange("textDocument/didOpen", uri, opened?.Text);
         }
 
         Log.DocumentOpened(_logger, client.Id, uri, forward);
@@ -1007,8 +1085,13 @@ internal sealed partial class SharedRoslynHost : IAsyncDisposable
 
         if (forward)
         {
+            // Read before the mirror lets go: a close changes something only if what Roslyn held was not
+            // the disk's (D133).
+            var held = _owner.Documents.Find(uri)?.Text;
+
             _owner.Documents.Close(body);
             _owner.NotifyBackend(body);
+            RecordDocumentChange("textDocument/didClose", uri, held);
         }
 
         Log.DocumentClosed(_logger, client.Id, uri, forward);
@@ -1148,6 +1231,77 @@ internal sealed partial class SharedRoslynHost : IAsyncDisposable
         }
 
         client?.Post(body);
+    }
+
+    /// <summary>
+    /// Tells every attached client that what Roslyn answers from has changed, at most once per
+    /// <see cref="AnnouncementWindow"/> (D133).
+    /// </summary>
+    /// <remarks>
+    /// The first change after a quiet window goes at once; one inside it is announced when the window
+    /// closes, with the count as it then stands. Two announcements can cross on their way out, which costs
+    /// nothing: a client moves its own count once per announcement and reads no order into the numbers.
+    /// </remarks>
+    private void Announce()
+    {
+        byte[] body;
+
+        lock (_lock)
+        {
+            _changes++;
+
+            if (_announcementDue || Volatile.Read(ref _disposed) != 0)
+            {
+                return;
+            }
+
+            var since = _changesAnnouncedAt is { } last ? _time.GetElapsedTime(last) : AnnouncementWindow;
+
+            if (since < AnnouncementWindow)
+            {
+                _announcementDue = true;
+                _announcementTimer ??= _time.CreateTimer(
+                    static state => ((SharedRoslynHost) state!).AnnounceIfDue(),
+                    this,
+                    Timeout.InfiniteTimeSpan,
+                    Timeout.InfiniteTimeSpan);
+
+                _announcementTimer.Change(AnnouncementWindow - since, Timeout.InfiniteTimeSpan);
+                return;
+            }
+
+            body = TakeAnnouncementLocked();
+        }
+
+        // Through the same filter as Roslyn's own notifications, as BackendChange is.
+        OnBackendMessage(body);
+    }
+
+    /// <summary>Sends the announcement a window is holding back, if there is one, now.</summary>
+    private void AnnounceIfDue()
+    {
+        byte[] body;
+
+        lock (_lock)
+        {
+            if (!_announcementDue || Volatile.Read(ref _disposed) != 0)
+            {
+                return;
+            }
+
+            _announcementDue = false;
+            _announcementTimer?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+            body = TakeAnnouncementLocked();
+        }
+
+        OnBackendMessage(body);
+    }
+
+    /// <summary>Renders the count as it stands and starts the next window, with the lock held.</summary>
+    private byte[] TakeAnnouncementLocked()
+    {
+        _changesAnnouncedAt = _time.GetTimestamp();
+        return WorkspaceChange.Build(_changes);
     }
 
     /// <summary>Sends one message to every attached client.</summary>

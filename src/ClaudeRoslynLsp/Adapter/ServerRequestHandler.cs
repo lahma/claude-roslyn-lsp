@@ -104,6 +104,13 @@ internal sealed partial class ServerRequestHandler
     /// </remarks>
     internal event Action? BackendChanged;
 
+    /// <summary>
+    /// Raised when the shared host this process is attached to says what Roslyn answers from has changed
+    /// (D133), with the host's count of changes when it could be read.
+    /// </summary>
+    /// <remarks>Consumed here and never forwarded, for <see cref="BackendChanged"/>'s reason.</remarks>
+    internal event Action<int?>? WorkspaceChanged;
+
     /// <summary>The most recent one, parsed, for an attached engine's <c>getWorkspaceStatus</c>.</summary>
     internal Sharing.HostBackend? HostBackend { get; private set; }
 
@@ -216,6 +223,10 @@ internal sealed partial class ServerRequestHandler
                 }
 
                 BackendChanged?.Invoke();
+                return ServerMessageOutcome.Consumed;
+
+            case Sharing.WorkspaceChange.Method:
+                WorkspaceChanged?.Invoke(Sharing.WorkspaceChange.TryParse(body));
                 return ServerMessageOutcome.Consumed;
 
             // D127: Razor cohosting publishes each document's HTML projection to the client, and

@@ -168,7 +168,10 @@ It calls again while a run answers `running`, as an agent is told to, and has to
 too, where VSTest and the stack's paths are the other platform's. Locally the five runs take 4.7, 5.7, 9.8,
 6.6 and 1.6 s after an 8.6 s load. `SharedTestRunTests`, not live, runs an attached engine's test
 through an `lsp` host and an `mcp` host, and an attached engine's workspace pass through an `mcp` host,
-which before D132 lost every report.
+which before D132 lost every report. `SharedWorkspaceChangeTests`, not live, holds D133 in both shapes.
+An editor's edit makes a finished run build again and replaces a pass. Opening or closing the disk's
+text moves nothing, and every attached engine hears of an edit. Each assertion that a count did not
+move comes after a round trip that crossed every hop behind the notification.
 
 `RazorLiveTests` points an engine of its own at a copy of `tests/fixtures/RazorSolution` and requires
 `getDiagnostics` to report its broken component's CS1061 at the component's own position, line 1

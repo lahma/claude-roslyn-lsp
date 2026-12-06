@@ -316,6 +316,27 @@ public class ServerRequestHandlerTests
         Assert.That(harness.Forwarded, Is.Empty);
     }
 
+    /// <summary>
+    /// D133: a shared host's announcement that what Roslyn answers from has changed is this product's own
+    /// notification on its own pipe — consumed, raised with the host's count, and never forwarded to the
+    /// LSP client on the other side of an attached session, which has never heard of it.
+    /// </summary>
+    [Test]
+    public void TheHostsWorkspaceChangeIsConsumedAndRaised()
+    {
+        var harness = new HandlerHarness();
+        var raised = new List<int?>();
+        harness.Handler.WorkspaceChanged += raised.Add;
+
+        Assert.That(harness.Handle("""
+            {"jsonrpc":"2.0","method":"claude-roslyn-lsp/workspaceChanged","params":{"changes":3}}
+            """), Is.EqualTo(ServerMessageOutcome.Consumed));
+
+        Assert.That(raised, Is.EqualTo([3]));
+        Assert.That(harness.Answers, Is.Empty);
+        Assert.That(harness.Forwarded, Is.Empty);
+    }
+
     /// <summary>A notification cannot be answered, so an unknown one is dropped rather than refused.</summary>
     [Test]
     public void AnUnknownServerNotificationIsDroppedSilently()

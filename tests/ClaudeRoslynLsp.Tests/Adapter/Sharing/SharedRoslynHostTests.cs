@@ -638,6 +638,73 @@ public class SharedRoslynHostTests
     }
 
     /// <summary>
+    /// D133: a burst of edits is announced to the attached clients at most once per
+    /// <see cref="SharedRoslynHost.AnnouncementWindow"/> — the first at once, the rest once when the window
+    /// closes, carrying the count as it then stands — and an attached engine's flush before a tool call sends
+    /// a pending one at once rather than at the window's end.
+    /// </summary>
+    [Test]
+    public async Task ABurstOfEditsIsAnnouncedOncePerWindow()
+    {
+        const string Uri = "file:///w/Fixture/Fixture.Core/Typed.cs";
+        const int Keystrokes = 50;
+
+        var time = new TestTimeProvider();
+
+        await using var harness = await HostHarness.StartAsync(hostTime: time);
+        await using var editor = harness.Attach();
+        await using var engine = harness.Attach();
+
+        await editor.HandshakeAsync(1);
+        await engine.HandshakeAsync(1);
+
+        harness.Backend.CompleteProjectInitialization();
+        await WaitUntilAsync(() => harness.Session.Gate.IsOpen);
+
+        for (var keystroke = 1; keystroke <= Keystrokes; keystroke++)
+        {
+            await editor.SendAsync(DidChange(Uri, keystroke));
+        }
+
+        // The editor's round trip is dispatched after every keystroke, and the engine's after that, so by the
+        // engine's answer everything the burst announced has reached it.
+        await editor.RequestAsync(2, "textDocument/definition", Position());
+        await engine.RequestAsync(2, "textDocument/definition", Position());
+
+        Assert.That(Announcements(engine), Is.EqualTo([1]), "the first edit is told at once, the rest held back");
+
+        await time.WaitForTimerAsync(SharedRoslynHost.AnnouncementWindow, Cancellation);
+        time.Advance(SharedRoslynHost.AnnouncementWindow);
+        await WaitUntilAsync(() => Announcements(engine).Count == 2);
+
+        Assert.That(Announcements(engine), Is.EqualTo([1, Keystrokes]), "one more when the window closes, with the count as it stands");
+        Assert.That(Announcements(editor), Is.EqualTo([1, Keystrokes]), "every attached client is told");
+
+        // Inside the next window an edit is held back again, and the engine's flush before a tool call sends it.
+        await editor.SendAsync(DidChange(Uri, Keystrokes + 1));
+        await editor.RequestAsync(3, "textDocument/definition", Position());
+        await engine.RequestAsync(3, "textDocument/definition", Position());
+        Assert.That(Announcements(engine), Has.Count.EqualTo(2));
+
+        await engine.SendAsync(Notification(SharedRoslynHost.FlushFileChangesMethod, null));
+        await engine.RequestAsync(4, "textDocument/definition", Position());
+
+        Assert.That(Announcements(engine), Is.EqualTo([1, Keystrokes, Keystrokes + 1]));
+        Assert.That(
+            harness.Backend.ReceivedMethods,
+            Has.None.Matches<string>(method => method == WorkspaceChange.Method),
+            "Roslyn has no such method; the host tells its clients");
+    }
+
+    /// <summary>The host's counts carried by every <c>workspaceChanged</c> a client has been sent, in order.</summary>
+    private static List<int> Announcements(AttachedPeer peer) =>
+    [
+        .. peer.Received
+            .Where(static message => message.TryGetProperty("method", out var method) && method.GetString() == WorkspaceChange.Method)
+            .Select(static message => message.GetProperty("params").GetProperty("changes").GetInt32()),
+    ];
+
+    /// <summary>
     /// A script whose Roslyn narrates a save: one log line and one diagnostics refresh.
     /// </summary>
     /// <remarks>
@@ -724,6 +791,10 @@ public class SharedRoslynHostTests
 
     private static string TextDocument(string uri) => $$$"""{"textDocument":{"uri":"{{{uri}}}"}}""";
 
+    private static string DidChange(string uri, int version) => Notification(
+        "textDocument/didChange",
+        $$$"""{"textDocument":{"uri":"{{{uri}}}","version":{{{version}}}},"contentChanges":[{"text":"class Typed { int x{{{version}}}; }"}]}""");
+
     private static string DidOpen(string uri, string text) => Notification(
         "textDocument/didOpen",
         $$$"""{"textDocument":{"uri":"{{{uri}}}","languageId":"csharp","version":1,"text":"{{{text}}}"}}""");
@@ -742,7 +813,7 @@ public class SharedRoslynHostTests
         private readonly Task<int> _run;
         private readonly Task _draining;
 
-        private HostHarness(FakeRoslynScript script)
+        private HostHarness(FakeRoslynScript script, TimeProvider? hostTime)
         {
             var (sessionEnd, clientEnd) = DuplexStreamPair.Create();
 
@@ -762,7 +833,7 @@ public class SharedRoslynHostTests
                 TimeProvider.System,
                 NullLogger.Instance);
 
-            Host = new SharedRoslynHost(Session, "test-pipe", NullLogger.Instance);
+            Host = new SharedRoslynHost(Session, "test-pipe", NullLogger.Instance, hostTime);
 
             _run = Task.Run(() => Session.RunAsync(_stopping.Token), CancellationToken.None);
             _draining = Task.Run(DrainAsync, CancellationToken.None);
@@ -777,9 +848,9 @@ public class SharedRoslynHostTests
         /// <summary>The backend connected most recently.</summary>
         internal FakeRoslynServer Backend => Factory.Latest!;
 
-        internal static async Task<HostHarness> StartAsync(FakeRoslynScript? script = null)
+        internal static async Task<HostHarness> StartAsync(FakeRoslynScript? script = null, TimeProvider? hostTime = null)
         {
-            var harness = new HostHarness(script ?? FakeRoslynScript.Roslyn512Startup(projectLoadDelay: null));
+            var harness = new HostHarness(script ?? FakeRoslynScript.Roslyn512Startup(projectLoadDelay: null), hostTime);
 
             await harness.SendAsync(
                 """

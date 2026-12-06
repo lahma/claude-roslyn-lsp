@@ -290,6 +290,34 @@ internal sealed class FakeRoslynEngine : IRoslynEngine
         return Task.FromResult(new WorkspaceDiagnosticAnswer(WorkspaceDiagnostics.Items, WorkspaceCoverage));
     }
 
+    /// <summary>What <c>textDocument/runTests</c> answers: a completed run with nothing in it unless a test sets one.</summary>
+    internal TestRunSnapshot TestRun { get; set; } = new(TestRunState.Completed, [], TimeSpan.FromSeconds(3));
+
+    /// <summary>The updates a run streams to the waiting call, in order, before it answers.</summary>
+    internal List<TestRunUpdate> TestRunUpdates { get; } = [];
+
+    /// <summary>Where the last run was asked for, and with what budget.</summary>
+    internal (string Uri, LspRange Range, TimeSpan Budget)? TestRunAsked { get; private set; }
+
+    /// <inheritdoc />
+    public Task<TestRunSnapshot> RunTestsAsync(
+        string uri,
+        LspRange range,
+        TimeSpan budget,
+        Action<TestRunUpdate>? onUpdate,
+        CancellationToken cancellationToken)
+    {
+        Calls.Add(nameof(RunTestsAsync));
+        TestRunAsked = (uri, range, budget);
+
+        foreach (var update in TestRunUpdates)
+        {
+            onUpdate?.Invoke(update);
+        }
+
+        return Task.FromResult(TestRun);
+    }
+
     /// <inheritdoc />
     public Task SetCompilerDiagnosticsScopeAsync(CompilerDiagnosticsScope scope, CancellationToken cancellationToken)
     {

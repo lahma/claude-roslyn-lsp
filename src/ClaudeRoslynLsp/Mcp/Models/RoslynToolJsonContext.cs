@@ -56,4 +56,5 @@ namespace ClaudeRoslynLsp.Mcp.Models;
 [JsonSerializable(typeof(DiagnosticsResult))]
 [JsonSerializable(typeof(CodeActionsResult))]
 [JsonSerializable(typeof(EditResult))]
+[JsonSerializable(typeof(TestRunResult))]
 internal sealed partial class RoslynToolJsonContext : JsonSerializerContext;

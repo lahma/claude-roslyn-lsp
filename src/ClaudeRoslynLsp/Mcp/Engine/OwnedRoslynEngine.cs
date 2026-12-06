@@ -185,6 +185,7 @@ internal sealed partial class OwnedRoslynEngine
     private CompilerDiagnosticsScope? _compilerScope;
     private CompilerDiagnosticsScope? _analyzerScope;
     private readonly WorkspaceDiagnosticCache _workspaceDiagnostics;
+    private readonly TestRunHub _testRuns;
     private WorkspacePass? _pass;
     private TaskCompletionSource _passProgress = Completion();
     private int _changeEpoch;
@@ -249,6 +250,15 @@ internal sealed partial class OwnedRoslynEngine
 
         _mirror = new DocumentMirror(logger);
         _workspaceDiagnostics = new WorkspaceDiagnosticCache(time);
+        _testRuns = new TestRunHub(
+            (request, cancellationToken) => AskAsync(
+                "textDocument/runTests",
+                request,
+                RoslynEngineJsonContext.Default.RunTestsRequest,
+                cancellationToken),
+            () => ChangeCount,
+            time,
+            logger);
         _registrations = new RegistrationTracker(logger);
         _progress = new ProgressTracker(logger);
         _supervisor = new RoslynSupervisor(time, logger);
@@ -916,6 +926,33 @@ internal sealed partial class OwnedRoslynEngine
 
         return _workspaceDiagnostics.Snapshot(projects, projectPath);
     }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// The runs are <see cref="TestRunHub"/>'s; this engine sends their requests, routes their streams by
+    /// token, and lets them go when its backend changes. Through a shared host the request is forwarded
+    /// with its token, and each <c>$/progress</c> carrying it comes back to this process only (D89, D126).
+    /// The gate is the tool's to pass first (D66), as for every question: one asked before the workspace
+    /// has loaded is answered as if the workspace were empty (C27).
+    /// </remarks>
+    public Task<TestRunSnapshot> RunTestsAsync(
+        string uri,
+        LspRange range,
+        TimeSpan budget,
+        Action<TestRunUpdate>? onUpdate,
+        CancellationToken cancellationToken)
+    {
+        // A run is somebody using the workspace (D95), however long it then streams on its own.
+        _recycler.RecordActivity();
+
+        return _testRuns.RunAsync(uri, range, budget, onUpdate, cancellationToken);
+    }
+
+    /// <summary>How many <c>textDocument/runTests</c> requests this engine has sent: what a test of joining counts.</summary>
+    internal int TestRunRequests => _testRuns.RequestsSent;
+
+    /// <summary>How many test runs have not ended.</summary>
+    internal int TestRunsInFlight => _testRuns.InFlight;
 
     /// <summary>
     /// Whether a pass Roslyn has answered still looks like it chose its sources under the scope before a
@@ -1961,6 +1998,7 @@ internal sealed partial class OwnedRoslynEngine
         }
 
         ForgetWorkspaceDiagnostics("the language server was relaunched");
+        _testRuns.StopAll("the language server was relaunched");
 
         if (retired is not null)
         {
@@ -2082,14 +2120,29 @@ internal sealed partial class OwnedRoslynEngine
                 break;
         }
 
-        // This engine's own workspace pass streaming (C76, D126). Consumed here: the handler table would
-        // log it as work-done progress, and a shared host has no client to route it to.
+        // A workspace pass's stream (C76, D126) or a test run's (C87, D132). Kept from the handler table,
+        // which would log it as work-done progress — but still raised for a shared host, because an
+        // attached engine's pass and run tokens have the same prefixes as this engine's own: the host
+        // routes a token to the client whose forwarded request carried it, and drops the rest (D88),
+        // where consuming the report here would drop the attached client's stream instead.
         if (string.Equals(info.Method, "$/progress", StringComparison.Ordinal)
-            && PartialResults.TryReadProgress(body, out var token, out var value)
-            && token.StartsWith(PassTokenPrefix, StringComparison.Ordinal))
+            && PartialResults.TryReadProgress(body, out var token, out var value))
         {
-            OnPassReport(token, value);
-            return;
+            if (token.StartsWith(PassTokenPrefix, StringComparison.Ordinal))
+            {
+                OnPassReport(token, value);
+                BackendMessage?.Invoke(body);
+                return;
+            }
+
+            // A run that is no longer waited for is one that was let go, and its late results are
+            // nobody's here (C89).
+            if (token.StartsWith(TestRunHub.TokenPrefix, StringComparison.Ordinal))
+            {
+                _testRuns.OnPartial(token, value);
+                BackendMessage?.Invoke(body);
+                return;
+            }
         }
 
         Observe(body, info);
@@ -2442,6 +2495,7 @@ internal sealed partial class OwnedRoslynEngine
         {
             // And a pass forwarded to the old one is cancelled, so the host stops forwarding it (D126).
             ForgetWorkspaceDiagnostics("the shared host's language server changed");
+            _testRuns.StopAll("the shared host's language server changed");
         }
     }
 
@@ -2821,6 +2875,7 @@ internal sealed partial class OwnedRoslynEngine
 
         _recycler.Dispose();
         _watching.Dispose();
+        _testRuns.Dispose();
 
         if (retired is not null)
         {

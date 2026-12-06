@@ -68,8 +68,10 @@ src/ClaudeRoslynLsp/        One production project; AssemblyName claude-roslyn-l
                             NotWiredRoslynEngine (D69). OwnedRoslynEngine (D75) is the real one:
                             it launches a Roslyn of its own and composes the mediation's components
                             around it, with WorkspaceLoadTracker and WorkspaceProjects (D78)
-                            answering getWorkspaceStatus
-  Mcp/Tools/                The five tool classes behind the thirteen tools (D20, D119, D124, D125),
+                            answering getWorkspaceStatus, and TestRunHub holding the test runs
+                            behind runTests (D132)
+  Mcp/Tools/                The six tool classes behind the fourteen tools (D20, D119, D124, D125,
+                            D132), TestRunReport (what a test run's stream means, D132),
                             the RoslynToolContext they all take, ToolLookup (what an address names,
                             D63, D123), WorkspaceLocations (what the two find tools share, D119),
                             DeclarationSource (D124), CallHierarchyQuery (D125), DiagnosticQuery,

@@ -14,7 +14,7 @@
 
 **D60 — The tool layer talks to an interface, and the fake lives in the test project.**
 `Mcp/Engine/IRoslynEngine` is the whole of what the MCP half needs from a running Roslyn, expressed
-at the LSP level: twenty-eight members, zero-based positions, `data` blobs passed through as
+at the LSP level: twenty-nine members, zero-based positions, `data` blobs passed through as
 `JsonElement`. Almost all of this product's judgement — symbol addressing, per-TFM de-duplication,
 code-action ids, diagnostic filtering, the edit applier, the preview cache — lives *above* that
 line, and none of it needs a quarter-gigabyte child process to be exercised; `FakeRoslynEngine`

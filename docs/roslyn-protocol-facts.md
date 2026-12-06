@@ -1027,3 +1027,72 @@ amended into D47 are built on it.
     cut alone, `"params": 5` ended Roslyn twice with `Unexpected value kind: Number`, D74's bound
     answered it with its error after the second death, and the third Roslyn answered every request
     after it; refused, it was answered `-32600` at once and Roslyn was untouched.
+
+## Running tests (2026-12-06)
+
+Observed on Windows 11 against the pin, driving `roslyn-language-server` directly over stdio — the
+`lsp` verb consumes every `$/progress` (D44's handler table), so a stream is only visible from the
+server itself or through the MCP engine — on copies of `HelloSolution`: unmodified (CS0029), with
+`Program.cs` fixed, with one assertion broken, with an `Exec` of six seconds before `CoreCompile` in
+`Hello.Tests`, and with one test sleeping eight seconds. Read alongside dotnet/roslyn at the pin's
+commit 3aeb96c9: `src/LanguageServer/Microsoft.CodeAnalysis.LanguageServer/Testing/RunTestsHandler.cs`,
+`TestDiscoverer.cs`, `TestDiscoverer.DiscoveryHandler.cs`, `TestRunner.cs`,
+`TestRunner.TestRunHandler.cs`, `src/LanguageServer/Protocol/Handler/Testing/RunTestsParams.cs`,
+`RunTestsPartialResult.cs`, `TestProgress.cs`, and `src/Features/Core/Portable/Testing/`.
+
+- **C87** **`textDocument/runTests` builds the document's project, discovers through VSTest, runs the
+  tests in the range, and streams all of it under the request's `partialResultToken`.**
+  - **The request.** `{textDocument: {uri}, range, attachDebugger: false, runSettingsPath: null,
+    partialResultToken}`. The document need not be open: a closed one was found in the workspace.
+  - **The stream.** One `$/progress` per message, with *positional* parameters `[token, value]` as for
+    the workspace pull (C76), and `value` a single `{stage, message, progress?}` object, never an
+    array. The stages come in order — `Building project...`, `Discovering tests...`, `Running
+    tests...` — and only the run's messages carry `progress: {testsPassed, testsFailed, testsSkipped,
+    totalTests}`, `totalTests` from the first. Stage names and labels are Roslyn's localized resources,
+    and `dotnet build` runs with `shouldLocalizeOutput: true`.
+  - **The build** is `dotnet build <project file>` in the project's directory, one message per output
+    line, restore included. **Discovery** reports its log lines; **the run** reports each batch of
+    results as `[Outcome] DisplayName` lines, then an empty message, then `==== Summary ====`.
+  - **The answer.** With a token, `[]` once everything has streamed. Without one, every message in
+    the answer, in order.
+  - **The range.** The test methods whose syntax intersects it run; when none does, the test methods
+    whose class intersects it (`AbstractTestMethodFinder.GetPotentialTestMethodsAsync`). The whole
+    `ShapeTests` class ran its 4 tests in 4.2 s, build included; a range over one method's signature
+    ran 1, in 2.4 s on a warm build. A member that is not a test runs its class's tests.
+  - **A failed test** is `[Failed] Name`, then `    Message:` and its text at eight spaces, then
+    `    Stack Trace:` and the frames at eight (each frame's own three spaces after them), each frame
+    `at Type.Method() in <absolute path>:line N` while it is in the test's code:
+    `Assert.Equal() Failure: Values differ / Expected: 5 / Actual: 4`, then
+    `at Hello.Tests.ShapeTests.SquareHasAnArea() in …\ShapeTests.cs:line 30` and two reflection
+    frames.
+- **C88** **A build that fails is answered `-32000 "Failed to run build, see test output for
+  details"`, and the output it means is only in the stream.** The error's `data` is the
+  `InvalidOperationException` thrown at `RunTestsHandler.cs` line 159; the message is a literal there,
+  not a resource. The build's lines all stream first: on the unmodified fixture, 12 messages in 1.4 s,
+  CS0029 among them twice in MSBuild's canonical form,
+  `<path>\Program.cs(22,17): error CS0029: Cannot implicitly convert type 'string' to 'int' [<path>\Hello.App.csproj]`
+  — once as the compiler reported it, once in the summary after `Build FAILED.`.
+- **C89** **A `$/cancelRequest` answers `-32800` at once and stops none of the work.** Cancelled
+  mid-build, the request was answered as the cancel arrived, 0.9 s after it was sent, and nothing more
+  streamed, while the `dotnet build` child ran on to its end: the build's last target wrote its marker
+  about five seconds after the cancel
+  (`BuildAsync` awaits `WaitForExitAsync(cancellationToken)` and never kills the process). Cancelled
+  the instant the run stage began, the request answered at once and the run did not stop: the other
+  three results streamed under the token 1.8 s later and the sleeping test's 8.9 s later, with the
+  summary, after the request had been answered.
+- **C90** **Two runs at once are two builds of one project at once.** `RunTestsHandler` declares
+  `MutatesSolutionState => false`, so Roslyn handles two requests side by side, and nothing in it
+  serialises the builds: on the copy with the six-second step, a class and one of its methods asked
+  0.2 s apart built from 10.5 s and 10.6 s to 18.2 s and 18.4 s, both inside the step together, both
+  compiling `Hello.Core` and `Hello.App` into the same `bin` and `obj`. Both then discovered and ran,
+  and answered 4 and 1 passed.
+- **C91** **At the pin a test is found by its attribute's name and run through VSTest only, and a range
+  without one still pays the build.** `CSharpTestMethodFinder` matches the syntactic name against
+  `Fact`, `Theory` (xUnit), `Test`, `Theory`, `TestCase`, `TestCaseSource` (NUnit) and `TestMethod`
+  (MSTest), each with or without `Attribute`, so a derived attribute under another name is not
+  found; discovery is `VsTestConsoleWrapper.DiscoverTests` on the project's output, so a project on
+  Microsoft.Testing.Platform without its VSTest bridge is not discovered either. Discovery by
+  attribute type (dotnet/roslyn#85255) and Microsoft.Testing.Platform (#85271) came after the pin. A
+  range with no test method — the `using` lines of `ShapeTests.cs`, all of `Calculator.cs` — built the
+  project first, then answered `No test methods found in requested range` as discovery's second
+  message and `[]`, in 0.6-0.7 s on a warm build.

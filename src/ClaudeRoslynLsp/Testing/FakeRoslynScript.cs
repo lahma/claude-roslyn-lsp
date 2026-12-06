@@ -363,7 +363,82 @@ internal sealed class FakeRoslynScript
             ["callHierarchy/incomingCalls"] = List("""
                 [{"from":{"name":"Caller.CallOnce()","kind":6,"detail":"Fixture.Core.Caller","uri":"file:///w/Fixture/Fixture.Core/Caller.cs","range":{"start":{"line":4,"character":4},"end":{"line":8,"character":5}},"selectionRange":{"start":{"line":4,"character":15},"end":{"line":4,"character":23}},"data":{"SymbolKeyData":"7 \"C#\" (M \"CallOnce\" (D (N \"Core\" 0 (N \"Fixture\" 0 (N \"\" 1 (U (S \"Fixture.Core\" 6) 5) 4) 3) 2) \"Caller\" 0 ! ! 0 0 0 (% 0) 1) 0 0 (% 0) ! (% 0) 0)","ProjectGuid":"049edba0-02c1-43f8-b7fa-c21f164029a7","TextDocument":{"uri":"file:///w/Fixture/Fixture.Core/Caller.cs"}}},"fromRanges":[{"start":{"line":7,"character":26},"end":{"line":7,"character":33}}]}]
                 """u8.ToArray()),
+
+            // Not gated: a run is not a navigation answer, and the tool passes the gate before it asks.
+            ["textDocument/runTests"] = RunTests(OnePassingTest),
         };
+    }
+
+    /// <summary>
+    /// A passing run of one test, as the pinned server streamed it on 2026-12-06 (C87), with its paths moved
+    /// into the scripted workspace: build lines, then discovery, then the run with its counts, each one
+    /// <c>$/progress</c> with positional parameters.
+    /// </summary>
+    /// <remarks>
+    /// The default script's answer, which <c>mcp --smoke</c> serves, so that <c>SmokeTest</c> can prove on a
+    /// published binary that a run's stream reaches the client as MCP progress (D132).
+    /// </remarks>
+    internal static IReadOnlyList<string> OnePassingTest { get; } =
+    [
+        """{"stage":"Building project...","message":"  Determining projects to restore..."}""",
+        """{"stage":"Building project...","message":"  Fixture.Tests -> /w/Fixture/Fixture.Tests/bin/Debug/net10.0/Fixture.Tests.dll"}""",
+        """{"stage":"Building project...","message":"Build succeeded."}""",
+        """{"stage":"Discovering tests...","message":"\r\nStarting test discovery"}""",
+        """{"stage":"Discovering tests...","message":"Found 1 tests in 827ms"}""",
+        """{"stage":"Running tests...","message":"\r\nStarting test run","progress":{"testsPassed":0,"testsFailed":0,"testsSkipped":0,"totalTests":1}}""",
+        """{"stage":"Running tests...","message":"[Passed] Fixture.Tests.ShapeTests.SquareHasAnArea\r\n","progress":{"testsPassed":1,"testsFailed":0,"testsSkipped":0,"totalTests":1}}""",
+        """{"stage":"Running tests...","message":"==== Summary ====\r\nPassed!  - Failed:    0, Passed:    1, Skipped:    0, Total:    1, Duration: 436ms\r\n","progress":{"testsPassed":1,"testsFailed":0,"testsSkipped":0,"totalTests":1}}""",
+    ];
+
+    /// <summary>
+    /// Answers <c>textDocument/runTests</c> as the pinned server does (C87): every message streamed under
+    /// the request's partial result token and an empty array as the answer, or, without a token, every
+    /// message in the answer.
+    /// </summary>
+    /// <param name="partials">The <c>RunTestsPartialResult</c> objects to send, as JSON.</param>
+    internal static FakeRoslynResponder RunTests(IReadOnlyList<string> partials)
+    {
+        ArgumentNullException.ThrowIfNull(partials);
+
+        return (server, body) =>
+        {
+            if (!PartialResults.TryReadRequestToken(body, out var token))
+            {
+                return System.Text.Encoding.UTF8.GetBytes("[" + string.Join(",", partials) + "]");
+            }
+
+            foreach (var partial in partials)
+            {
+                server.Send(TestRunProgress(token, partial));
+            }
+
+            return "[]"u8.ToArray();
+        };
+    }
+
+    /// <summary>One streamed test-run message in the pinned server's positional form (C76, C87).</summary>
+    /// <param name="token">The request's partial result token.</param>
+    /// <param name="partial">The <c>RunTestsPartialResult</c>, as JSON.</param>
+    internal static byte[] TestRunProgress(string token, string partial)
+    {
+        ArgumentNullException.ThrowIfNull(token);
+        ArgumentNullException.ThrowIfNull(partial);
+
+        var buffer = new ArrayBufferWriter<byte>(partial.Length + token.Length + 64);
+
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartObject();
+            writer.WriteString("jsonrpc"u8, "2.0");
+            writer.WriteString("method"u8, "$/progress");
+            writer.WriteStartArray("params"u8);
+            writer.WriteStringValue(token);
+            writer.WriteRawValue(partial, skipInputValidation: false);
+            writer.WriteEndArray();
+            writer.WriteEndObject();
+        }
+
+        return buffer.WrittenSpan.ToArray();
     }
 
     /// <summary>Wraps a step so the trigger and delay read in one line at the call site.</summary>

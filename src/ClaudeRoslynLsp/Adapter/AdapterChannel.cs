@@ -24,6 +24,7 @@ internal sealed class RoslynRequestException : Exception
     {
         Method = method;
         Code = code;
+        RoslynMessage = message;
     }
 
     /// <summary>The method that was refused.</summary>
@@ -31,6 +32,9 @@ internal sealed class RoslynRequestException : Exception
 
     /// <summary>The JSON-RPC error code Roslyn answered with.</summary>
     internal int Code { get; }
+
+    /// <summary>Roslyn's own message, without the method and code this exception's message adds.</summary>
+    internal string RoslynMessage { get; }
 
     /// <summary>Whether the failure means "the world moved; ask again", rather than "no".</summary>
     internal bool IsRetryable =>

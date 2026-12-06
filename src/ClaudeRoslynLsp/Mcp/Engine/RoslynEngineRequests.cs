@@ -214,6 +214,45 @@ internal sealed record WorkspaceDiagnosticRequest
     public string? PartialResultToken { get; init; }
 }
 
+/// <summary>
+/// <c>textDocument/runTests</c>, Roslyn's own method: build the document's project, discover its tests
+/// through VSTest, and run the ones inside the range (D132).
+/// </summary>
+/// <remarks>
+/// <c>RunTestsParams</c> in <c>src/LanguageServer/Protocol/Handler/Testing/RunTestsParams.cs</c> of
+/// dotnet/roslyn at the pin's commit 3aeb96c9, written as the probe of 2026-12-06 sent it (C87).
+/// </remarks>
+internal sealed record RunTestsRequest
+{
+    /// <summary>The document whose tests run; its project is what is built.</summary>
+    [JsonPropertyName("textDocument")]
+    public TextDocumentRef TextDocument { get; init; } = new();
+
+    /// <summary>
+    /// The test methods that intersect it run, or, when none does, every test method whose class does
+    /// (<c>AbstractTestMethodFinder.GetPotentialTestMethodsAsync</c>).
+    /// </summary>
+    [JsonPropertyName("range")]
+    public LspRange Range { get; init; } = new();
+
+    /// <summary>Always false: there is no debugger on the other end of an MCP call.</summary>
+    [JsonPropertyName("attachDebugger")]
+    public bool AttachDebugger { get; init; }
+
+    /// <summary>Always null, and written so: the shape that was probed, and Roslyn's own default.</summary>
+    [JsonPropertyName("runSettingsPath")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
+    public string? RunSettingsPath { get; init; }
+
+    /// <summary>
+    /// The token every stage message, build line and test result is streamed under (C87). Without one
+    /// Roslyn buffers them all into the response, and a failed build's response is an error that
+    /// carries none of them.
+    /// </summary>
+    [JsonPropertyName("partialResultToken")]
+    public string? PartialResultToken { get; init; }
+}
+
 /// <summary><c>textDocument/didClose</c>.</summary>
 internal sealed record DidCloseRequest
 {

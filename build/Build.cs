@@ -80,6 +80,7 @@ partial class Build : FalloutBuild,
         "getWorkspaceStatus",
         "renameSymbol",
         "resolveSymbol",
+        "runTests",
     ];
 
     /// <summary>
@@ -339,6 +340,10 @@ partial class Build : FalloutBuild,
         // below into a test of nothing.
         var smokeSolution = server.WorkingDirectory / "SmokeTest.slnx";
         File.WriteAllText(smokeSolution, "<Solution />");
+
+        // The file the mcp --smoke leg runs the tests of (D132). The scripted backend answers any range
+        // with one passing test; the file only has to be there, inside the workspace, for the tool to ask.
+        File.WriteAllText(server.WorkingDirectory / SmokeTestFile, "public class SmokeTests { }\n");
 
         // Leg 1: the LSP verb against the scripted backend running INSIDE the server process.
         // This is the leg that proves the mediation itself survived Native AOT compilation on
@@ -1087,8 +1092,14 @@ partial class Build : FalloutBuild,
         string arguments,
         bool backendStarts)
     {
-        var exchange = RunExchange(server, arguments, environment, HandshakeRequests,
-            [InitializeId, ToolsListId, ArgumentCheckId]);
+        // With a backend, the leg also runs a test (D132): the only call here that reaches the backend, and
+        // the one whose progress parameter the SDK binds to the request's progress token, which is what a
+        // Native AOT publish could lose without a single other leg noticing.
+        var exchange = backendStarts
+            ? RunExchange(server, arguments, environment, [.. HandshakeRequests, RunTestsRequest],
+                [InitializeId, ToolsListId, ArgumentCheckId, RunTestsId])
+            : RunExchange(server, arguments, environment, HandshakeRequests,
+                [InitializeId, ToolsListId, ArgumentCheckId]);
         var responses = exchange.Responses;
 
         var serverName = Result(responses, InitializeId, "initialize")
@@ -1107,6 +1118,7 @@ partial class Build : FalloutBuild,
         if (backendStarts)
         {
             AssertBackendStarted(exchange, HandshakeRevision);
+            AssertTestRunProgress(exchange);
         }
 
         Log.Information("MCP handshake OK ({Revision}): {Server} exposed {Count} tool(s){Mode}",
@@ -1259,6 +1271,47 @@ partial class Build : FalloutBuild,
             $"when the client arrived (D76).{FormatDiagnostics([.. exchange.Stderr])}");
     }
 
+    /// <summary>
+    /// Asserts that the smoke leg's <c>runTests</c> answered the scripted run's one passing test, and that
+    /// its stream reached the client as <c>notifications/progress</c> under the request's token (D132).
+    /// </summary>
+    /// <remarks>
+    /// The tool's <c>IProgress&lt;ProgressNotificationValue&gt;</c> parameter is bound by the SDK when the tool
+    /// is created, by reflection over the method; this is the check that the binding, and the notification it
+    /// sends, survived trimming on this binary.
+    /// </remarks>
+    static void AssertTestRunProgress(Exchange exchange)
+    {
+        var call = Result(exchange.Responses, RunTestsId, "tools/call runTests");
+        var structured = call.TryGetProperty("structuredContent", out var content) ? content : default;
+
+        Assert.True(
+            structured.ValueKind == JsonValueKind.Object
+            && structured.GetProperty("outcome").GetString() == "passed"
+            && structured.GetProperty("passed").GetInt32() == 1,
+            $"runTests on the scripted backend answered {call.GetRawText()}, expected outcome 'passed' with 1 passed (D132)");
+
+        var progress = exchange.Notifications
+            .Where(x => x.GetProperty("method").GetString() == "notifications/progress")
+            .Select(x => x.GetProperty("params"))
+            .Where(x => x.TryGetProperty("progressToken", out var token) && token.GetString() == RunTestsProgressToken)
+            .ToArray();
+
+        Assert.True(progress.Length > 0,
+            $"runTests sent no notifications/progress under its token '{RunTestsProgressToken}': the SDK did not bind the " +
+            $"tool's progress parameter on this binary (D132).{FormatDiagnostics([.. exchange.Stderr])}");
+
+        Log.Information("MCP runTests OK: {Count} progress notification(s), the last '{Message}'",
+            progress.Length,
+            progress[^1].TryGetProperty("message", out var message) ? message.GetString() : null);
+    }
+
+    /// <summary>The file the <c>mcp --smoke</c> leg runs the tests of, in the server's working directory.</summary>
+    const string SmokeTestFile = "SmokeTests.cs";
+
+    /// <summary>The progress token the smoke leg's <c>runTests</c> call carries.</summary>
+    const string RunTestsProgressToken = "fallout-smoketest-run";
+
     /// <summary>The words <c>OwnedRoslynEngine</c> logs a start with (event 5100).</summary>
     const string BackendStartLine = "Starting the owned Roslyn backend";
 
@@ -1325,6 +1378,7 @@ partial class Build : FalloutBuild,
     const int InitializeId = 1;
     const int ToolsListId = 2;
     const int ArgumentCheckId = 3;
+    const int RunTestsId = 4;
     const int DiscoverId = 11;
     const int PerRequestToolsListId = 12;
     const int SkillsListId = 13;
@@ -1344,6 +1398,13 @@ partial class Build : FalloutBuild,
     ];
 
     /// <summary>
+    /// The smoke leg's test run (D132), sent after <see cref="HandshakeRequests"/> when a backend is wired,
+    /// with a progress token so the stream comes back as <c>notifications/progress</c>.
+    /// </summary>
+    static readonly string RunTestsRequest =
+        """{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"_meta":{"progressToken":"fallout-smoketest-run"},"name":"runTests","arguments":{"path":"SmokeTests.cs"}}}""";
+
+    /// <summary>
     /// The 2026-07-28 exchange: server/discover, tools/list, skills/list and one refused tools/call.
     /// </summary>
     /// <remarks>
@@ -1361,8 +1422,14 @@ partial class Build : FalloutBuild,
         """{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"fallout-smoketest","version":"1.0.0"}},"name":"renameSymbol","arguments":{"symbol":"Program","newName":"Renamed","Preview":true}}}""",
     ];
 
-    /// <summary>What one MCP exchange produced: the responses by id, and everything the server wrote to stderr.</summary>
-    sealed record Exchange(IReadOnlyDictionary<int, JsonElement> Responses, IReadOnlyList<string> Stderr);
+    /// <summary>
+    /// What one MCP exchange produced: the responses by id, the notifications the server sent, and everything
+    /// it wrote to stderr.
+    /// </summary>
+    sealed record Exchange(
+        IReadOnlyDictionary<int, JsonElement> Responses,
+        IReadOnlyList<string> Stderr,
+        IReadOnlyList<JsonElement> Notifications);
 
     /// <summary>
     /// Spawns the server, writes <paramref name="requests"/> as newline-delimited JSON-RPC and returns
@@ -1397,6 +1464,7 @@ partial class Build : FalloutBuild,
         IReadOnlyList<int> ids)
     {
         var responses = new Dictionary<int, JsonElement>();
+        var notifications = new List<JsonElement>();
         var diagnostics = new List<string>();
         Exception readerFailure = null;
 
@@ -1431,6 +1499,13 @@ partial class Build : FalloutBuild,
                         lock (responses)
                         {
                             responses[value] = document.RootElement.Clone();
+                        }
+                    }
+                    else if (document.RootElement.TryGetProperty("method", out _))
+                    {
+                        lock (responses)
+                        {
+                            notifications.Add(document.RootElement.Clone());
                         }
                     }
                 }
@@ -1511,7 +1586,7 @@ partial class Build : FalloutBuild,
         lock (responses)
         lock (diagnostics)
         {
-            return new Exchange(new Dictionary<int, JsonElement>(responses), [.. diagnostics]);
+            return new Exchange(new Dictionary<int, JsonElement>(responses), [.. diagnostics], [.. notifications]);
         }
     }
 

@@ -124,8 +124,9 @@ after a load pulled within 250 ms, and on the fixture to half of ten back-to-bac
   caller pulled straight after `sed -i` was clean 12 times of 12 where it had been stale every time.
   Two costs stay. Roslyn's own watch reloads some projects, the fixture's single-target ones, on any
   change to their sources, whatever the bridge says (C85). And an MCP edit is handed over twice, by
-  D128 and then by the watcher, which made the next Quartz.NET pull about 0.1 s slower. Linux reports such a move as a creation alone, which the bridge
-  cannot tell from a new file, so there it keeps the nudge.
+  D128 and then by the watcher, which made the first Quartz.NET pull after a rename 437-1,109 ms
+  against 328-750 ms. Linux reports such a move as a creation alone, which the bridge cannot tell from
+  a new file, so there it keeps the nudge.
 - **Sixty-four.** An agent edits one file per call, and a scripted edit a few dozen; Quartz.NET's widest
   rename is 38 files. On Quartz.NET 64 files cost 12-13 ms in the bridge, and Roslyn's compiling them
   made the next pull 0.6-0.7 s slower than a settled one, a price a correct answer pays anyway (C84). A

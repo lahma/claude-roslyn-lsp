@@ -247,6 +247,7 @@ public class SharedEngineLiveTests
             + $"{engine.StreamedWorkspaceReports} report(s) streamed through the host");
 
         await StaleClientTextIsRefusedAsync(context, host);
+        await OutsideEditReachesTheAttachedEngineAsync(context, host);
 
         var peak = WorkingSetOf(roslynProcessId);
 
@@ -439,6 +440,51 @@ public class SharedEngineLiveTests
 
         await host.NotifyAsync("textDocument/didClose", "{\"textDocument\":{\"uri\":\"" + uri + "\"}}");
         _output.WriteLine("mcp formatCode on stale client text   refused through the host, file untouched");
+    }
+
+    /// <summary>
+    /// D129 over the pipe: an attached engine has no watcher of its own (D88), so the event an outside
+    /// edit raises is pending in the <em>host's</em> batch. The attached engine asks the host to flush it
+    /// before its tool asks anything, and the caller it pulls at once is compiled against the edit.
+    /// </summary>
+    private async Task OutsideEditReachesTheAttachedEngineAsync(RoslynToolContext context, LspHost host)
+    {
+        const string Caller = "Hello.Core/Caller.cs";
+
+        string[] files =
+        [
+            Path.Combine(WorkspaceRoot, "Hello.Core", "Calculator.cs"),
+            Path.Combine(WorkspaceRoot, "Hello.Core", "Caller.cs"),
+        ];
+
+        using var edit = new OutsideEdit(host.Session.Watching!);
+
+        var name = "Compute";
+
+        foreach (var next in new[] { "Evaluate", "Compute" })
+        {
+            var delivered = await edit.RenameAsync(files, name + "()", next + "()", Cancellation);
+            var pulling = Stopwatch.StartNew();
+
+            var pull = await DiagnosticTools.GetDiagnosticsAsync(
+                context,
+                scope: "file",
+                path: Caller,
+                minSeverity: "error",
+                cancellationToken: Cancellation);
+
+            _output.WriteLine(
+                $"mcp file pull after an outside {name} -> {next}   {pulling.Elapsed.TotalMilliseconds:F0} ms, "
+                + $"the host's watcher had the events {delivered.TotalMilliseconds:F1} ms after the write");
+
+            Assert.That(pull.Status, Is.EqualTo(ToolStatus.Ok));
+            Assert.That(
+                (pull.Diagnostics ?? []).Select(entry => $"{entry.Id} {entry.Message}"),
+                Is.Empty,
+                $"{Caller} was compiled through the host against the declaration from before the outside edit to {next}");
+
+            name = next;
+        }
     }
 
     /// <summary>

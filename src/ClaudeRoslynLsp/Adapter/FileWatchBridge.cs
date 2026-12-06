@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Text.Json;
 
+using ClaudeRoslynLsp.Edits;
 using ClaudeRoslynLsp.Protocol;
 
 using Microsoft.Extensions.Logging;
@@ -41,6 +42,14 @@ namespace ClaudeRoslynLsp.Adapter;
 /// <b>Open documents are excluded.</b> The client is already telling Roslyn about those through
 /// <c>didChange</c>, at a version number; a watched-file event for the same path would make Roslyn
 /// re-read the copy on disk and quietly discard the unsaved buffer it was given.
+/// </para>
+/// <para>
+/// <b>A changed document is also handed over as text (D129).</b> Roslyn reloads a closed file
+/// 200 ms after the notification, outside its request queue (C80), so the batch is followed by a
+/// <c>didOpen</c> carrying each changed document's text and a <c>didClose</c> at once, which Roslyn
+/// orders ahead of the next request (C81) — at most <see cref="MaxHandOver"/> of them, only in a
+/// loaded workspace, and never in a batch that adds or removes a document (C82). <see cref="Flush"/>
+/// sends a pending batch now, for a caller about to ask Roslyn something.
 /// </para>
 /// </remarks>
 internal sealed partial class FileWatchBridge : IDisposable
@@ -99,6 +108,23 @@ internal sealed partial class FileWatchBridge : IDisposable
     /// </remarks>
     internal const int MaxWatchers = 64;
 
+    /// <summary>The most changed documents one batch hands to Roslyn as text (D129).</summary>
+    /// <remarks>
+    /// <para>
+    /// An agent's edit is one file per tool call, a scripted one a few dozen: Quartz.NET's widest
+    /// rename touches 38 files (C80), and handing those over cost 23-30 ms here and nothing measurable
+    /// at Roslyn (C81). A branch switch or a formatter run reports hundreds, and nobody asks for
+    /// diagnostics in the middle of one; a batch over the cap is a bulk operation, and the watcher's
+    /// notification alone carries it, as it did before D129.
+    /// </para>
+    /// <para>
+    /// Sixty-four leaves that 38-file rename room, and bounds the cost of a batch that is not a bulk
+    /// operation at a few tens of milliseconds of reading files here and twice as many notifications
+    /// ahead of the next request at Roslyn (C84).
+    /// </para>
+    /// </remarks>
+    internal const int MaxHandOver = 64;
+
     /// <summary>LSP <c>FileChangeType.Created</c>.</summary>
     internal const int Created = 1;
 
@@ -126,8 +152,17 @@ internal sealed partial class FileWatchBridge : IDisposable
     private static readonly string[] ResyncPatterns =
         ["*.csproj", "*.vbproj", "*.fsproj", "*.props", "*.targets", RestoreResultFile];
 
+    /// <summary>The files Roslyn holds as documents: C#, and the C# in Razor files (C79).</summary>
+    private static readonly string[] DocumentExtensions = [".cs", ".razor", ".cshtml"];
+
     private readonly Lock _lock = new();
     private readonly Lock _rootLock = new();
+
+    /// <summary>
+    /// Held for the whole of a flush, so a caller that flushes before a request waits for one the
+    /// timer started to finish posting, rather than finding nothing pending and asking too early.
+    /// </summary>
+    private readonly Lock _flushLock = new();
     private readonly List<FileSystemWatcher> _watchers = [];
     private readonly List<FileChange> _pending = [];
     private readonly HashSet<string> _pendingKeys = new(StringComparer.OrdinalIgnoreCase);
@@ -200,6 +235,13 @@ internal sealed partial class FileWatchBridge : IDisposable
 
     /// <summary>Raised when a project, props or targets file changed, so diagnostics can be re-pulled.</summary>
     internal event Action? ProjectFilesChanged;
+
+    /// <summary>
+    /// Raised with the URI of every change put in the batch other than a C33 nudge, for the live
+    /// tests: for a filesystem event it is the moment the operating system has delivered it, which no
+    /// request can observe.
+    /// </summary>
+    internal event Action<string>? ChangeObserved;
 
     /// <summary>How many filesystem watchers are live.</summary>
     internal int WatcherCount
@@ -353,6 +395,15 @@ internal sealed partial class FileWatchBridge : IDisposable
         var separator = path.AsSpan().LastIndexOfAny('/', '\\');
 
         return separator < 0 ? path : path[(separator + 1)..];
+    }
+
+    /// <summary>Whether a path names a file Roslyn holds as a document, which is what a hand-over opens (D128, D129).</summary>
+    /// <param name="path">The path.</param>
+    internal static bool IsSourceDocument(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+
+        return Array.Exists(DocumentExtensions, extension => path.EndsWith(extension, StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>Whether a change to this file needs the C33 synthetic project-file event.</summary>
@@ -737,7 +788,7 @@ internal sealed partial class FileWatchBridge : IDisposable
 
             if (_pendingKeys.Add(uri + "\0" + changeType))
             {
-                _pending.Add(new FileChange(uri, changeType, isProjectFile));
+                _pending.Add(new FileChange(uri, fullPath, changeType, isProjectFile));
             }
 
             _batchTimer ??= _time.CreateTimer(
@@ -747,6 +798,11 @@ internal sealed partial class FileWatchBridge : IDisposable
                 Timeout.InfiniteTimeSpan);
 
             _batchTimer.Change(BatchWindow, Timeout.InfiniteTimeSpan);
+        }
+
+        if (syntheticFor is null)
+        {
+            ChangeObserved?.Invoke(uri);
         }
 
         if (syntheticFor is null && NeedsProjectNudge(fullPath, changeType))
@@ -770,37 +826,152 @@ internal sealed partial class FileWatchBridge : IDisposable
         }
     }
 
-    /// <summary>Sends the batch as one <c>workspace/didChangeWatchedFiles</c>.</summary>
-    private void Flush()
+    /// <summary>
+    /// Sends the pending batch as one <c>workspace/didChangeWatchedFiles</c>, followed by the hand-over
+    /// of its changed documents, now rather than when the batch window ends.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The timer calls it when the window ends, and the MCP engine at the start of every tool call
+    /// (D129): an event the operating system has delivered is then in Roslyn's workspace before the
+    /// tool asks anything, instead of 200 ms here and another 200 ms at Roslyn later (C80). Whatever
+    /// this posts is posted before it returns, so a request the caller sends afterwards is ordered
+    /// behind it.
+    /// </para>
+    /// <para>
+    /// Cheap when nothing is pending — two uncontended locks and a count — and serialised, so a caller
+    /// that finds the batch already taken by the timer waits until the timer's flush has posted it.
+    /// </para>
+    /// </remarks>
+    internal void Flush()
     {
-        FileChange[] batch;
+        bool projectFilesChanged;
 
-        lock (_lock)
+        lock (_flushLock)
         {
-            if (_pending.Count == 0)
+            FileChange[] batch;
+
+            lock (_lock)
             {
+                if (_pending.Count == 0)
+                {
+                    return;
+                }
+
+                batch = [.. _pending];
+                _pending.Clear();
+                _pendingKeys.Clear();
+            }
+
+            if (!_channel.BackendConnected)
+            {
+                // Nothing to tell. A relaunched Roslyn re-registers its watchers and reloads the
+                // solution from disk anyway (D57), so the events are not lost, only redundant.
                 return;
             }
 
-            batch = [.. _pending];
-            _pending.Clear();
-            _pendingKeys.Clear();
+            _channel.NotifyServer(BuildNotification(batch));
+            Log.Sent(_logger, batch.Length);
+
+            HandOver(batch);
+
+            projectFilesChanged = Array.Exists(batch, x => x.IsProjectFile);
         }
 
-        if (!_channel.BackendConnected)
-        {
-            // Nothing to tell. A relaunched Roslyn re-registers its watchers and reloads the
-            // solution from disk anyway (D57), so the events are not lost, only redundant.
-            return;
-        }
-
-        _channel.NotifyServer(BuildNotification(batch));
-        Log.Sent(_logger, batch.Length);
-
-        if (Array.Exists(batch, x => x.IsProjectFile))
+        if (projectFilesChanged)
         {
             ProjectFilesChanged?.Invoke();
         }
+    }
+
+    /// <summary>
+    /// Opens each changed document of a batch with the text now on disk and closes it again at once
+    /// (D129), so that Roslyn's workspace holds it before the next request rather than after its own
+    /// 200 ms batch and the reload (C80, C81).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The same hand-over D128 makes for a tool's own writes, for the writes nobody told Roslyn about:
+    /// an agent's own <c>Edit</c> tool, a shell, another editor. Both notifications mutate Roslyn's
+    /// solution, so its queue runs them ahead of any request sent after them, and the close gives the
+    /// document a loader over the file rather than reverting it. The text is read back from the disk
+    /// for that reason, and a file that cannot be read is left to the notification already sent.
+    /// </para>
+    /// <para>
+    /// Three cases hand nothing over. A workspace that has not loaded, because it is reading the disk
+    /// anyway and a document opened ahead of its project is a misc file (C28). A batch that adds or
+    /// removes a document, because the rewritten file a type was moved out of would then lose the type
+    /// before the project evaluation C33's nudge starts adds the file it moved into, where through the
+    /// notification alone Roslyn applies the rewrite behind that evaluation (C82); a created or deleted
+    /// file is the nudge's in any case. And a batch of more than <see cref="MaxHandOver"/> changed
+    /// documents, which is a checkout or a formatter rather than an edit somebody is about to ask
+    /// about.
+    /// </para>
+    /// <para>
+    /// A document a client has open is excluded from the batch already; the check is made again with
+    /// the mirror held, while the two notifications are posted, so a client opening the file at that
+    /// moment cannot have its open closed under it (<see cref="DocumentMirror.PostWhileClosed"/>).
+    /// Nothing here counts as activity (D95): the watcher reports whoever wrote the file.
+    /// </para>
+    /// </remarks>
+    /// <param name="batch">The batch just sent.</param>
+    private void HandOver(FileChange[] batch)
+    {
+        if (_channel.Readiness != ReadinessState.ProjectsLoaded)
+        {
+            return;
+        }
+
+        if (Array.Exists(batch, change => change.Type != Changed && IsSourceDocument(change.Path)))
+        {
+            Log.HandOverSkippedForMembership(_logger);
+            return;
+        }
+
+        var documents = Array.FindAll(batch, change => change.Type == Changed && IsSourceDocument(change.Path));
+
+        if (documents.Length == 0)
+        {
+            return;
+        }
+
+        if (documents.Length > MaxHandOver)
+        {
+            Log.HandOverSkippedForSize(_logger, documents.Length, MaxHandOver);
+            return;
+        }
+
+        var handed = 0;
+
+        foreach (var change in documents)
+        {
+            string text;
+
+            try
+            {
+                (text, _) = TextFileCodec.Read(change.Path);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                // Gone, or still being written: the notification already sent is all there is to say,
+                // and the write that finishes it raises another event.
+                continue;
+            }
+
+            var open = DocumentMirror.BuildDidOpen(new MirroredDocument(change.Uri, "csharp", 1, text));
+            var close = DocumentMirror.BuildDidClose(change.Uri);
+
+            if (_mirror.PostWhileClosed(change.Uri, () =>
+                {
+                    _channel.NotifyServer(open);
+                    _channel.NotifyServer(close);
+                }))
+            {
+                handed++;
+            }
+        }
+
+        Log.HandedOver(_logger, handed);
     }
 
     /// <summary>Renders the batch.</summary>
@@ -960,7 +1131,11 @@ internal sealed partial class FileWatchBridge : IDisposable
     private sealed record WatchTarget(string Directory, IReadOnlyList<string> Patterns, bool Recursive);
 
     /// <summary>One change waiting to go out.</summary>
-    private sealed record FileChange(string Uri, int Type, bool IsProjectFile);
+    /// <param name="Uri">The file's URI, as the notification names it.</param>
+    /// <param name="Path">The file's full path, which a hand-over reads it from.</param>
+    /// <param name="Type">The LSP change type.</param>
+    /// <param name="IsProjectFile">Whether it is a build file whose change re-evaluates a project.</param>
+    private sealed record FileChange(string Uri, string Path, int Type, bool IsProjectFile);
 
     /// <summary>Source-generated log methods (CA1873).</summary>
     private static partial class Log
@@ -1042,5 +1217,25 @@ internal sealed partial class FileWatchBridge : IDisposable
                       "this adapter opens individually; watching the workspace root recursively " +
                       "instead, which covers all of them for one handle.")]
         internal static partial void CollapsingToRoot(ILogger logger, int requested, int limit);
+
+        [LoggerMessage(
+            EventId = 1411,
+            Level = LogLevel.Debug,
+            Message = "Handed {Count} changed document(s) to Roslyn as text, ahead of the next request (D129).")]
+        internal static partial void HandedOver(ILogger logger, int count);
+
+        [LoggerMessage(
+            EventId = 1412,
+            Level = LogLevel.Debug,
+            Message = "{Count} changed documents in one batch, more than the {Limit} handed to Roslyn as " +
+                      "text; the watched-file notification alone carries them (D129).")]
+        internal static partial void HandOverSkippedForSize(ILogger logger, int count, int limit);
+
+        [LoggerMessage(
+            EventId = 1413,
+            Level = LogLevel.Debug,
+            Message = "A document appeared or vanished in this batch, so its changed documents reach Roslyn " +
+                      "through the watched-file notification alone, behind the project's reload (D129, C82).")]
+        internal static partial void HandOverSkippedForMembership(ILogger logger);
     }
 }

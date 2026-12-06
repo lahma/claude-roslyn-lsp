@@ -12,7 +12,9 @@ namespace ClaudeRoslynLsp.Adapter.Sharing;
 /// their glue does different jobs. This interface is the seam that WP5b's note said was the one
 /// worth cutting: it is six members wide, every one of them something both classes already do for
 /// themselves, and neither class had to be restructured to expose them. WP10 added one more, the
-/// owner's <see cref="BackendRecycler"/>, for the idle policy (D95).
+/// owner's <see cref="BackendRecycler"/>, for the idle policy (D95), and D129 another,
+/// <see cref="FlushFileChanges"/>, because the watcher an attached engine's question depends on is the
+/// owner's.
 /// </para>
 /// <para>
 /// The members deliberately do <em>not</em> include anything about serving a peer. The multiplexer
@@ -101,6 +103,19 @@ internal interface ISharedEngineHost
     /// to recycle is a question about the process that owns the child.
     /// </remarks>
     BackendRecycler Recycler { get; }
+
+    /// <summary>
+    /// Sends the owner's pending watched-file batch to Roslyn now, with the hand-over of its changed
+    /// documents, before an attached MCP engine's tool asks anything (D129).
+    /// </summary>
+    /// <remarks>
+    /// An attached engine has no watcher of its own (D88): Roslyn registers its watchers with the host,
+    /// so the event a tool's question depends on is pending in the host's batch. Everything this posts
+    /// is posted before it returns, and the host handles one client's messages in order, so the
+    /// request that follows the attached engine's flush is ordered behind it. A host whose watcher is
+    /// off (an <c>lsp</c> session with <c>CLAUDE_ROSLYN_LSP_FILE_WATCHER=off</c>) has nothing to send.
+    /// </remarks>
+    void FlushFileChanges();
 
     /// <summary>
     /// Raised for every message Roslyn sends that is not a response — the stream the host filters its

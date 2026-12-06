@@ -96,6 +96,7 @@ public class McpToolsLiveTests : IDisposable
         await DiagnosticsPhaseAsync();
         await CodeActionPhaseAsync();
         await RenamePhaseAsync();
+        await OutsideEditPhaseAsync();
         await FixAllPhaseAsync();
         await MoveTypePhaseAsync();
         await FormatPhaseAsync();
@@ -834,6 +835,56 @@ public class McpToolsLiveTests : IDisposable
 
         Assert.That(diagnostics.Status, Is.EqualTo(ToolStatus.Ok));
         Assert.That((diagnostics.Diagnostics ?? []).Select(entry => entry.Id), Has.All.EqualTo("CS0029"));
+    }
+
+    /// <summary>
+    /// D129: a rename written behind the server's back — an agent's own <c>Edit</c> tool, a shell — is
+    /// in Roslyn's workspace before the next tool asks anything.
+    /// </summary>
+    /// <remarks>
+    /// The declaration and one caller are rewritten in place, and the caller is pulled at file scope
+    /// the moment the watcher has the operating system's events: no settle and no retry. Through the
+    /// watcher alone that pull compiled the caller against the declaration from before the edit —
+    /// CS1061, "'Calculator' does not contain a definition for 'Evaluate'" — because the event sat in
+    /// the bridge's 200 ms batch and then 200 ms in Roslyn's (C80). Four rounds, ending where they
+    /// started, so the phases after this one see the fixture the rename left.
+    /// </remarks>
+    private async Task OutsideEditPhaseAsync()
+    {
+        const string Caller = McpToolsLiveFixture.CrlfBomFile;
+
+        string[] files = [_fixture.Path_("Hello.Core/Calculator.cs"), _fixture.Path_(Caller)];
+
+        using var edit = new OutsideEdit(_fixture.Engine.Watching);
+
+        var name = "Calculate";
+
+        foreach (var next in new[] { "Evaluate", "Calculate", "Evaluate", "Calculate" })
+        {
+            var delivered = await edit.RenameAsync(files, name + "()", next + "()", Cancellation);
+
+            var pull = await TimedAsync(
+                $"getDiagnostics(file) after an outside {name} -> {next}",
+                () => DiagnosticTools.GetDiagnosticsAsync(
+                    Context,
+                    scope: "file",
+                    path: Caller,
+                    minSeverity: "error",
+                    cancellationToken: Cancellation));
+
+            _output.WriteLine($"  the watcher had both events   {delivered.TotalMilliseconds:F1} ms after the last write");
+
+            Assert.That(pull.Status, Is.EqualTo(ToolStatus.Ok));
+            Assert.That(
+                (pull.Diagnostics ?? []).Select(entry => $"{entry.Id} {entry.Message}"),
+                Is.Empty,
+                $"{Caller} was compiled against the declaration from before the outside edit to {next}");
+
+            name = next;
+        }
+
+        // Handed over and closed again: the watcher left nothing open (C15, D100).
+        Assert.That(Context.Engine.IsDocumentOpen(Uri("Hello.Core/Calculator.cs")), Is.False);
     }
 
     /// <summary>Roslyn's own fix-all across the solution (D65, C20).</summary>

@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text.Json;
 
 using ClaudeRoslynLsp.Protocol;
@@ -188,25 +189,49 @@ internal sealed partial class DocumentMirror
     {
         ArgumentNullException.ThrowIfNull(uri);
 
-        if (Find(uri) is { } exact)
+        lock (_lock)
         {
-            return exact;
+            return FindFileLocked(uri);
         }
+    }
 
-        if (LocalPathOf(uri) is not { } wanted)
-        {
-            return null;
-        }
+    /// <summary>
+    /// Runs <paramref name="post"/> only when no client has the file a URI names open, and with the
+    /// mirror held while it runs.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// For a hand-over that opens a closed document and closes it again at once (D129, C81). Every
+    /// client's <c>didOpen</c> and <c>didClose</c> is recorded here <em>before</em> it is posted to
+    /// Roslyn — the session's, and an attached client's through the shared host's ledger — so a client
+    /// opening the same file at that moment either was recorded first, and the hand-over is skipped,
+    /// or waits for the lock and posts its open after the hand-over's close. Without the lock a client's
+    /// open could land between the two, and the hand-over's close would then close the client's
+    /// document under it.
+    /// </para>
+    /// <para>
+    /// The file is matched as <see cref="FindFile"/> matches it, because a client may spell the URI
+    /// differently from the watcher, and Roslyn would take the two spellings for one document.
+    /// </para>
+    /// </remarks>
+    /// <param name="uri">The document URI.</param>
+    /// <param name="post">Posts the notifications; it must not block, and must not wait on another lock that waits on this one.</param>
+    /// <returns>Whether it ran.</returns>
+    internal bool PostWhileClosed(string uri, Action post)
+    {
+        ArgumentNullException.ThrowIfNull(uri);
+        ArgumentNullException.ThrowIfNull(post);
 
-        foreach (var document in Snapshot())
+        lock (_lock)
         {
-            if (LocalPathOf(document.Uri) is { } path && string.Equals(path, wanted, PathComparison))
+            if (FindFileLocked(uri) is not null)
             {
-                return document;
+                return false;
             }
-        }
 
-        return null;
+            post();
+            return true;
+        }
     }
 
     /// <summary>The open documents, in the order they were opened.</summary>
@@ -256,6 +281,26 @@ internal sealed partial class DocumentMirror
                 },
             },
             LspJsonContext.Default.DidOpenNotification);
+    }
+
+    /// <summary>Renders a <c>textDocument/didClose</c> notification for one document.</summary>
+    /// <param name="uri">The document URI.</param>
+    internal static byte[] BuildDidClose(string uri)
+    {
+        ArgumentNullException.ThrowIfNull(uri);
+
+        var buffer = new ArrayBufferWriter<byte>(uri.Length + 48);
+
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartObject();
+            writer.WriteStartObject("textDocument"u8);
+            writer.WriteString("uri"u8, uri);
+            writer.WriteEndObject();
+            writer.WriteEndObject();
+        }
+
+        return JsonRpcErrors.Notification("textDocument/didClose", buffer.WrittenSpan);
     }
 
     /// <summary>
@@ -323,6 +368,31 @@ internal sealed partial class DocumentMirror
     /// <summary>How the file system compares paths: NTFS and APFS fold case, ext4 does not.</summary>
     private static StringComparison PathComparison =>
         OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
+    /// <summary><see cref="FindFile"/>'s match, with the lock already held.</summary>
+    /// <param name="uri">The document URI.</param>
+    private MirroredDocument? FindFileLocked(string uri)
+    {
+        if (_documents.GetValueOrDefault(uri) is { } exact)
+        {
+            return exact;
+        }
+
+        if (_documents.Count == 0 || LocalPathOf(uri) is not { } wanted)
+        {
+            return null;
+        }
+
+        foreach (var document in _documents.Values)
+        {
+            if (LocalPathOf(document.Uri) is { } path && string.Equals(path, wanted, PathComparison))
+            {
+                return document;
+            }
+        }
+
+        return null;
+    }
 
     /// <summary>The full local path a <c>file:</c> URI names, or null for anything else.</summary>
     private static string? LocalPathOf(string uri)

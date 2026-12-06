@@ -2002,6 +2002,9 @@ internal sealed partial class AdapterSession : IAdapterChannel, ISharedEngineHos
     }
 
     /// <inheritdoc />
+    void ISharedEngineHost.FlushFileChanges() => _watching?.Flush();
+
+    /// <inheritdoc />
     Task ISharedEngineHost.SetOptionAsync(string section, byte[] rawValue, CancellationToken cancellationToken) =>
         ConfigurationRoundTrip.ApplyAsync(
             _configuration,

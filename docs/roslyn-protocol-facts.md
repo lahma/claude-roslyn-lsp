@@ -906,3 +906,40 @@ alongside dotnet/roslyn at that commit: `LspDidChangeWatchedFilesHandler.cs`,
     in between.
   - **`documentSymbol` is a one-framework signal.** It was answered whenever one framework held the
     file, and refused twice for a deleted file that one framework still held.
+
+## Seeing an outside edit at once (2026-12-06)
+
+Observed against the same pin, on Windows, with the published 1.2.1 binary and with the D129 branch
+published the same way, both driven over stdio — `mcp` by a probe that wrote renames into files in
+place behind the server's back and then called `getDiagnostics scope: "file"` on a caller, `lsp` by a
+client holding the caller open — and through `McpToolsLiveTests` and `SharedEngineLiveTests`. On a copy
+of Quartz.NET (`SystemTime.UtcNow` renamed in `src/Quartz/SystemTime.cs` and in its caller
+`src/Quartz/Core/JobRunShell.cs`, six frameworks) and on copies of `HelloSolution`. D129 is built on it.
+
+- **C84** **An edit written behind the server's back reaches Roslyn only through the watcher, and the
+  hand-over D128 makes for a tool's writes closes that window for it too.**
+  - **Before, `mcp`.** On Quartz.NET the first outside edit after a load was stale in 8 of 8 loads —
+    five CS0117, "'SystemTime' does not contain a definition for 'CurrentUtc'" — when the pull started
+    0-250 ms after the write, and clean in 3 of 3 from 500 ms. The later edits of a session were clean
+    in 42 of 42 pulls 0-500 ms after the write, although a trace showed the bridge's batch reaching
+    Roslyn 203-219 ms after the write, while the pull was already computing; why was not established,
+    and no pull can count on it. On the fixture, ten renames written back to back, each pulled as soon
+    as the watcher had its events: 5 of 10 stale, every pull whose caller disagreed with the text
+    Roslyn had last loaded.
+  - **After, `mcp`.** Flushed and handed over before the tool's first request: 0 of 10 stale on the
+    fixture, 0 of 24 on Quartz.NET 0-500 ms after edits 10 s apart, and 4 of 4 first edits after a load
+    clean, that first pull taking 390-875 ms where a settled one takes 125-265 ms, because it compiles
+    the new text. An attached engine flushing through an `lsp` host: 2 of 2 clean, in 117-201 ms.
+  - **The operating system's part.** The watcher had both events 0.2-0.6 ms after the writes began,
+    sometimes before the call that wrote the file had returned; that is the window left.
+  - **`lsp`.** The client holding the caller open with the rename already applied, a shell renaming the
+    closed declaration, the caller polled every 20 ms: clean 438-484 ms after the write before, 234-281
+    ms after (8 of 8 each), which is the bridge's 200 ms batch with no flush before a request. The
+    client's open document was never handed over or closed.
+  - **Cost.** Reading back and posting 64 Quartz.NET files — 721 KiB in 129 messages — took 12-13 ms in
+    the bridge. Roslyn then compiles them: the next pull took 719-890 ms against 141-187 ms once settled,
+    422-641 ms for 38 files, 250-344 ms for 16, and no more than a settled pull for one.
+  - **A file replaced by rename arrives as created.** This product's own applier writes a temporary
+    file and moves it over the target; on Windows the watcher reports each such file as deleted and
+    created, so every MCP edit also sends C33's nudge for each project it touched, and Roslyn reloads
+    them (1.5-2.6 s, "Completed (re)load of all projects"). `sed -i` replaces files the same way.

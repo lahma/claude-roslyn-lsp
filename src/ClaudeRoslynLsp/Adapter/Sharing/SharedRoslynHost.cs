@@ -113,6 +113,18 @@ internal sealed partial class SharedRoslynHost : IAsyncDisposable
     /// </summary>
     internal const string DocumentTextMethod = "claude-roslyn-lsp/documentText";
 
+    /// <summary>
+    /// The custom notification an attached MCP engine sends before a tool asks anything (D129): the
+    /// host sends its pending watched-file batch, with the hand-over of its changed documents, at once.
+    /// </summary>
+    /// <remarks>
+    /// A notification, not a request, and handled before the next message from the same client is
+    /// read: everything the flush posts to Roslyn is posted before this returns, so the tool's request
+    /// that follows on the same pipe is ordered behind it without a round trip. Never forwarded —
+    /// Roslyn has no such method.
+    /// </remarks>
+    internal const string FlushFileChangesMethod = "claude-roslyn-lsp/flushFileChanges";
+
     /// <summary>Notifications every attached client is given verbatim.</summary>
     /// <remarks>
     /// Four from Roslyn, and one this host originates itself (D105): the readiness and diagnostics
@@ -467,6 +479,11 @@ internal sealed partial class SharedRoslynHost : IAsyncDisposable
 
             case ActivityMethod:
                 // Counted above, and nothing else: Roslyn has no use for it.
+                return;
+
+            case FlushFileChangesMethod:
+                // Synchronously, so the request this client sends next is posted behind the flush.
+                _owner.FlushFileChanges();
                 return;
 
             case DocumentTextMethod:
@@ -953,25 +970,9 @@ internal sealed partial class SharedRoslynHost : IAsyncDisposable
 
         foreach (var uri in open)
         {
-            CloseDocument(client, BuildDidClose(uri), uri);
+            // A didClose for a client that went away without sending one.
+            CloseDocument(client, DocumentMirror.BuildDidClose(uri), uri);
         }
-    }
-
-    /// <summary>Renders a <c>didClose</c> for a client that went away without sending one.</summary>
-    private static byte[] BuildDidClose(string uri)
-    {
-        var buffer = new ArrayBufferWriter<byte>(uri.Length + 48);
-
-        using (var writer = new Utf8JsonWriter(buffer))
-        {
-            writer.WriteStartObject();
-            writer.WriteStartObject("textDocument"u8);
-            writer.WriteString("uri"u8, uri);
-            writer.WriteEndObject();
-            writer.WriteEndObject();
-        }
-
-        return JsonRpcErrors.Notification("textDocument/didClose", buffer.WrittenSpan);
     }
 
     /// <summary>Reads a document notification's URI, treating anything unreadable as absent.</summary>

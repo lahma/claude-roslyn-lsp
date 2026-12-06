@@ -364,6 +364,32 @@ public class SharedRoslynHostTests
             "Roslyn has no such method; the host answers it itself");
     }
 
+    /// <summary>
+    /// D129: an attached MCP engine has no watcher of its own (D88), so before a tool asks anything it
+    /// asks the host to flush the host's. The host handles that itself — Roslyn has no such method —
+    /// and the request the engine sends next on the same pipe is answered as before.
+    /// </summary>
+    [Test]
+    public async Task AFlushFromAnAttachedEngineIsTheHostsAndNeverReachesRoslyn()
+    {
+        await using var harness = await HostHarness.StartAsync();
+        await using var engine = harness.Attach();
+
+        await engine.HandshakeAsync(1);
+        harness.Backend.CompleteProjectInitialization();
+
+        await engine.SendAsync(Notification(SharedRoslynHost.FlushFileChangesMethod, null));
+        await engine.SendAsync(Request(80, "textDocument/definition", Position()));
+
+        var answered = await engine.AwaitResponseAsync(80);
+
+        Assert.That(answered.GetProperty("result").EnumerateArray(), Is.Not.Empty);
+        Assert.That(
+            harness.Backend.ReceivedMethods,
+            Has.None.Matches<string>(method => method == SharedRoslynHost.FlushFileChangesMethod),
+            "Roslyn has no such method; the host flushes its own watcher");
+    }
+
     [Test]
     public async Task ASetOptionWithoutASectionIsRefusedRatherThanApplied()
     {

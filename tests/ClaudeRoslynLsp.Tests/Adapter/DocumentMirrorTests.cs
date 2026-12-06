@@ -142,6 +142,92 @@ public class DocumentMirrorTests
         Assert.That(mirror.FindFile("not a uri"), Is.Null);
     }
 
+    /// <summary>
+    /// D129: the watcher's hand-over opens and closes a document only when no client has it open, and
+    /// matches the file as <see cref="DocumentMirror.FindFile"/> does, so a client's spelling of the
+    /// URI cannot hide its open document from the check.
+    /// </summary>
+    [Test]
+    public void PostWhileClosedRunsOnlyForADocumentNoClientHasOpen()
+    {
+        var mirror = new DocumentMirror(NullLogger.Instance);
+        mirror.Open(DidOpen("file:///w/Fixture/Fixture.Core/../Fixture.Core/Calculator.cs", "csharp", 1, "class C { }"));
+
+        var ran = 0;
+
+        Assert.That(mirror.PostWhileClosed(Uri, () => ran++), Is.False);
+        Assert.That(ran, Is.EqualTo(0));
+
+        Assert.That(mirror.PostWhileClosed("file:///w/Fixture/Fixture.Core/Other.cs", () => ran++), Is.True);
+        Assert.That(ran, Is.EqualTo(1));
+    }
+
+    /// <summary>
+    /// The mirror is held while the hand-over posts, so a client's open of the same file — recorded
+    /// here before it is posted — waits until both of the hand-over's notifications are out.
+    /// </summary>
+    [Test]
+    public async Task AClientOpenWaitsForAHandOverInProgress()
+    {
+        var mirror = new DocumentMirror(NullLogger.Instance);
+        var order = new List<string>();
+        using var posting = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+
+        var handOver = Task.Run(() => mirror.PostWhileClosed(Uri, () =>
+        {
+            lock (order)
+            {
+                order.Add("hand-over open");
+            }
+
+            posting.Set();
+            release.Wait(TestContext.CurrentContext.CancellationToken);
+
+            lock (order)
+            {
+                order.Add("hand-over close");
+            }
+        }));
+
+        posting.Wait(TestContext.CurrentContext.CancellationToken);
+
+        var client = Task.Run(() =>
+        {
+            mirror.Open(DidOpen(Uri, "csharp", 1, "class C { }"));
+
+            lock (order)
+            {
+                order.Add("client open");
+            }
+        });
+
+        // The client's open cannot be recorded while the hand-over holds the mirror.
+        var first = await Task.WhenAny(client, Task.Delay(200, TestContext.CurrentContext.CancellationToken));
+        Assert.That(first, Is.Not.SameAs(client));
+
+        release.Set();
+        await Task.WhenAll(handOver, client);
+
+        string[] expected = ["hand-over open", "hand-over close", "client open"];
+
+        Assert.That(order, Is.EqualTo(expected));
+        Assert.That(mirror.Find(Uri), Is.Not.Null);
+    }
+
+    /// <summary>The close the hand-over and a departing attached client send is the shape Roslyn reads.</summary>
+    [Test]
+    public void ADidCloseNamesOnlyTheDocument()
+    {
+        using var document = JsonDocument.Parse(DocumentMirror.BuildDidClose(Uri));
+
+        Assert.That(document.RootElement.GetProperty("method").GetString(), Is.EqualTo("textDocument/didClose"));
+        Assert.That(
+            document.RootElement.GetProperty("params").GetProperty("textDocument").GetProperty("uri").GetString(),
+            Is.EqualTo(Uri));
+        Assert.That(new DocumentMirror(NullLogger.Instance).Close(DocumentMirror.BuildDidClose(Uri)), Is.EqualTo(Uri));
+    }
+
     // ------------------------------------------------------------------ the byte order mark (C67, D111)
 
     /// <summary>

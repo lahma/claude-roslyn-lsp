@@ -51,9 +51,6 @@ internal static class EditHandOver
     /// <summary>How often a created or deleted file is asked about while its project is evaluated again.</summary>
     internal static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(100);
 
-    /// <summary>The files Roslyn holds as documents and the tools write: C#, and the C# in Razor files (C79).</summary>
-    private static readonly string[] DocumentExtensions = [".cs", ".razor", ".cshtml"];
-
     /// <summary>
     /// Opens each document the edit rewrote with the text now on disk, and closes it again at once.
     /// </summary>
@@ -192,12 +189,7 @@ internal static class EditHandOver
     private static bool IsRewrittenDocument(PlannedFile file) =>
         file is { Created: false, Deleted: false, MovedToPath: null, MovedFromRelativePath: null, NewText: not null }
         && file.ContentChanged
-        && IsDocument(file.Path);
-
-    /// <summary>Whether a path names a file Roslyn holds as a document.</summary>
-    /// <param name="path">The path.</param>
-    private static bool IsDocument(string path) =>
-        DocumentExtensions.Any(extension => path.EndsWith(extension, StringComparison.OrdinalIgnoreCase));
+        && FileWatchBridge.IsSourceDocument(file.Path);
 
     /// <summary>The created files a project has to gain and the deleted ones it has to lose.</summary>
     /// <param name="files">The files the plan changed.</param>

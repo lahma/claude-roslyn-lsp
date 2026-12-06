@@ -142,6 +142,10 @@ internal sealed partial class OwnedRoslynEngine
     private static readonly byte[] ActivityNotification =
         JsonRpcErrors.Notification(SharedRoslynHost.ActivityMethod, default);
 
+    /// <summary>What an attached engine asks its host for before a tool asks Roslyn anything (D129).</summary>
+    private static readonly byte[] FlushFileChangesNotification =
+        JsonRpcErrors.Notification(SharedRoslynHost.FlushFileChangesMethod, default);
+
     private readonly Lock _stateLock = new();
     private readonly IRoslynConnectionFactory _factory;
     private readonly ClaudeRoslynLspOptions _options;
@@ -313,6 +317,9 @@ internal sealed partial class OwnedRoslynEngine
     /// <summary>The idle policy, exposed for the tests.</summary>
     internal BackendRecycler Recycler => _recycler;
 
+    /// <summary>The file-watch bridge, exposed for the live tests (D129).</summary>
+    internal FileWatchBridge Watching => _watching;
+
     /// <inheritdoc />
     public int ChangeCount => Volatile.Read(ref _changeEpoch);
 
@@ -449,7 +456,45 @@ internal sealed partial class OwnedRoslynEngine
             }
         }
 
+        FlushFileChanges();
+
         return Snapshot();
+    }
+
+    /// <summary>
+    /// Sends the watcher's pending batch, with the hand-over of its changed documents, before the tool
+    /// that called <see cref="EnsureReadyAsync"/> asks Roslyn anything (D129).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// An edit nobody told Roslyn about — an agent's own <c>Edit</c> tool, a shell — is pending here for
+    /// up to the bridge's 200 ms batch, and then reaches the workspace 200 ms or more after that (C80).
+    /// Every tool calls <see cref="EnsureReadyAsync"/> first, the mutating ones too, whose edit Roslyn
+    /// computes against the text it holds; so an event the operating system has delivered is in the
+    /// workspace before any tool's first request, ordered by Roslyn's queue (C81). Nothing pending costs
+    /// two uncontended locks.
+    /// </para>
+    /// <para>
+    /// An attached engine has no watcher of its own (D88): it asks the host to flush the batch Roslyn's
+    /// registrations gave the host, and its next request follows on the same pipe, behind it.
+    /// </para>
+    /// </remarks>
+    private void FlushFileChanges()
+    {
+        ServerEndpoint? host;
+
+        lock (_stateLock)
+        {
+            host = _attached ? _server : null;
+        }
+
+        if (host is not null)
+        {
+            host.Post(FlushFileChangesNotification);
+            return;
+        }
+
+        _watching.Flush();
     }
 
     /// <inheritdoc />
@@ -1650,6 +1695,9 @@ internal sealed partial class OwnedRoslynEngine
 
     /// <inheritdoc />
     void ISharedEngineHost.NotifyBackend(ReadOnlyMemory<byte> body) => Notify(body);
+
+    /// <inheritdoc />
+    void ISharedEngineHost.FlushFileChanges() => _watching.Flush();
 
     /// <inheritdoc />
     Task ISharedEngineHost.SetOptionAsync(string section, byte[] rawValue, CancellationToken cancellationToken) =>

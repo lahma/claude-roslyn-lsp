@@ -48,6 +48,22 @@ D119 (`findImplementations`), D124 (`getSymbolSource`) and D125 (`getCallHierarc
 read tool makes of Roslyn's answer — are in [`Tools/AGENTS.md`](Tools/AGENTS.md), with D123, what a
 position names.
 
+**D131 — In a session with C# to open, `resolveSymbol` and `findReferences` ask Claude Code to load
+them upfront.** Claude Code defers every MCP tool behind its tool search unless the tool's `_meta`
+says `"anthropic/alwaysLoad": true` (code.claude.com/docs/en/mcp, *Mark a tool to load upfront or
+stay deferred*): a model sees the name and nothing more until it thinks to search, by which time it
+has usually grepped. These two are the questions a C# task opens with, and the ones the skill puts
+before the grep (D70), so their schemas are in context from the start — 2,075 and 2,079 characters,
+about a thousand tokens — in every session that has a solution or a project to open, which
+`IRoslynEngine.OpensWorkspace` reads from discovery's choice without starting a load, and in no
+other. The rest stay deferred: the skill names them, and these two lead to them. `Mcp/UpfrontTools`,
+a `tools/list` filter registered with the tools, marks copies of the two and never the SDK's own
+instances, whose `_meta` the 2025-06-18 copies share; other clients ignore the key. Not the
+server-wide `alwaysLoad` a plugin entry can set: that would load every schema, 28,549 characters
+(`ToolSchemaTests`), into every session with the plugin, C# or not. Whether the mark changes what a model
+reaches for is not measured; what it costs is, and `UpfrontToolsTests` holds it to these two tools
+and to sessions with C#.
+
 ## Adding a tool
 
 **Adding a tool means editing seven places**, and the tests fail if any of them is missed:

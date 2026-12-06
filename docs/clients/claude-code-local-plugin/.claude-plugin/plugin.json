@@ -20,6 +20,7 @@
         ".cshtml": "aspnetcorerazor"
       },
       "startupTimeout": 120000,
+      "requestTimeout": 150000,
       "shutdownTimeout": 10000,
       "restartOnCrash": true,
       "maxRestarts": 3,

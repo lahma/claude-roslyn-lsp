@@ -42,6 +42,9 @@ public class PluginManifestTests
 
     private const string MarketplacePath = ".claude-plugin/marketplace.json";
     private const string PluginPath = ".claude-plugin/plugin.json";
+
+    /// <summary>The local plugin directory the README offers instead of the marketplace.</summary>
+    private const string LocalPluginPath = "docs/clients/claude-code-local-plugin/.claude-plugin/plugin.json";
     private const string ServerManifestPath = ".mcp/server.json";
     private const string ChangelogPath = "CHANGELOG.md";
 
@@ -399,26 +402,35 @@ public class PluginManifestTests
     }
 
     /// <summary>
-    /// The launch envelope: how long the client waits for a server that is loading a solution, and
-    /// how many times it restarts one that crashed.
+    /// The launch envelope: how long the client waits for the server to start and for an answer, and
+    /// how many times it restarts one that crashed — the same in the marketplace plugin and in the
+    /// local plugin directory.
     /// </summary>
     /// <remarks>
     /// These are not defaults worth re-deriving later. <c>startupTimeout</c> unset means "wait
-    /// forever", which turns a broken install into a session that hangs; 120 s is the same budget the
-    /// adapter's own readiness gate uses, so the client and the server give up at the same moment.
+    /// forever", which turns a broken install into a session that hangs. <c>requestTimeout</c> is
+    /// Claude Code's 60 s by default, under the readiness gate's budget, which would fail exactly the
+    /// requests the gate holds while a solution loads; so it sits above that budget (D130).
     /// <c>maxRestarts</c> is a budget the adapter is designed to protect by absorbing Roslyn crashes
     /// itself rather than spending.
     /// </remarks>
-    [Test]
-    public void TheLspServerDeclaresItsLaunchEnvelope()
+    /// <param name="path">The manifest, relative to the repository root.</param>
+    [TestCase(PluginPath)]
+    [TestCase(LocalPluginPath)]
+    public void TheLspServerDeclaresItsLaunchEnvelope(string path)
     {
         var root = FindRepositoryRoot();
 
-        using var plugin = Read(root, PluginPath);
+        using var plugin = Read(root, path);
 
         var entry = Server(plugin, "lspServers");
 
         Assert.That(entry.GetProperty("startupTimeout").GetInt32(), Is.EqualTo(120_000));
+        Assert.That(entry.GetProperty("requestTimeout").GetInt32(), Is.EqualTo(150_000));
+        Assert.That(
+            entry.GetProperty("requestTimeout").GetInt32(),
+            Is.GreaterThan(ClaudeRoslynLspOptions.DefaultReadyTimeoutSeconds * 1000),
+            "a held request must be answered before Claude Code gives up on it (D130)");
         Assert.That(entry.GetProperty("shutdownTimeout").GetInt32(), Is.EqualTo(10_000));
         Assert.That(entry.GetProperty("restartOnCrash").GetBoolean(), Is.True);
         Assert.That(entry.GetProperty("maxRestarts").GetInt32(), Is.EqualTo(3));

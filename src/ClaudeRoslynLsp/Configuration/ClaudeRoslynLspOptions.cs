@@ -36,8 +36,8 @@ internal sealed record ClaudeRoslynLspOptions
 
     /// <summary>
     /// Default number of seconds a request may be held while the Roslyn workspace loads, before it
-    /// is passed through unheld. 120 s matches the plugin manifest's <c>startupTimeout</c>, so a
-    /// client that gives up and a server that stops waiting do so at the same moment.
+    /// is passed through unheld. The plugin sets Claude Code's LSP <c>requestTimeout</c> 30 s above
+    /// it, so a held request is answered before the client gives up on it (D130).
     /// </summary>
     internal const int DefaultReadyTimeoutSeconds = 120;
 

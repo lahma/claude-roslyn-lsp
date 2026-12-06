@@ -116,7 +116,7 @@ takes the next free number, goes in the file of its area as a paragraph that ope
 | Decisions | Recorded in |
 |---|---|
 | D1–D4 | [this file](#the-shape-of-the-product) |
-| D6–D8, D10–D12, D43, D49, D94, D107 | [`src/ClaudeRoslynLsp/AGENTS.md`](src/ClaudeRoslynLsp/AGENTS.md) |
+| D6–D8, D10–D12, D43, D49, D94, D107, D130 | [`src/ClaudeRoslynLsp/AGENTS.md`](src/ClaudeRoslynLsp/AGENTS.md) |
 | D13, D14, D16–D19, D44–D48, D52–D58, D74, D95–D100, D106, D111, D120 | [`src/ClaudeRoslynLsp/Adapter/AGENTS.md`](src/ClaudeRoslynLsp/Adapter/AGENTS.md) |
 | D23, D85–D93, D102, D103, D105, D121 | [`src/ClaudeRoslynLsp/Adapter/Sharing/AGENTS.md`](src/ClaudeRoslynLsp/Adapter/Sharing/AGENTS.md) |
 | D15, D24–D42, D50, D51, D79, D101, D104, D122, D127 | [`src/ClaudeRoslynLsp/Roslyn/AGENTS.md`](src/ClaudeRoslynLsp/Roslyn/AGENTS.md) |

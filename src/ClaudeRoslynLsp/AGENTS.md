@@ -163,10 +163,28 @@ The plan names three things twice. Resolved once, here, so nobody re-resolves th
   variable that silently does nothing is the one configuration bug a user cannot diagnose.
 - **`CLAUDE_ROSLYN_LSP_READY_TIMEOUT_SECONDS` is the only readiness timeout.** The plan also calls it
   `CLAUDE_ROSLYN_LSP_LOAD_TIMEOUT` where it discusses MCP mode; it is the same budget — how long a
-  request waits for the workspace — and one name is enough. 120 s by default, matching the plugin
-  manifest's `startupTimeout`, so the client and the server give up at the same moment.
+  request waits for the workspace — and one name is enough. 120 s by default, with every client's
+  request timeout set above it (D130).
 - **`CLAUDE_ROSLYN_SOLUTION`**, in the skill sketch, is a typo for `CLAUDE_ROSLYN_LSP_SOLUTION`. Every
   variable this product reads begins `CLAUDE_ROSLYN_LSP_`.
+
+### The client's request timeout
+
+**D130 — Every client's request timeout sits above the readiness budget, and the plugin sets Claude
+Code's.** The gate holds a request until the workspace loads, for up to
+`CLAUDE_ROSLYN_LSP_READY_TIMEOUT_SECONDS` (D46), so a client that gives up sooner fails exactly the
+requests the gate exists to answer. Claude Code has failed an LSP request after 60 s since 2.1.288,
+the release that added both that timeout and the per-server `requestTimeout` (its changelog and
+plugins reference; before it a request waited for ever), so a solution loading for 60-120 s lost its
+first calls. The plugin's LSP entry therefore sets `requestTimeout: 150000`: the budget plus 30 s for
+the request itself once the gate opens, as Copilot CLI's pack sets `requestTimeoutMs: 180000` against
+its 90 s default. An `lspServers` entry is a strict object, so Claude Code before 2.1.288 refuses
+the whole plugin, and `engines` cannot soften that: it is read only from 2.1.323 and stripped before.
+Those versions never had the timeout, and 2.1.288 (2026-10-02) is seven weeks older than the
+plugin's 1.0.0. Answering a held request at 55 s instead was rejected: that is the bounce D46
+rejected, a failure the agent sees while the solution loads, traded for clients that predate the
+plugin. `startupTimeout` is another budget, how long Claude Code waits for `initialize`, which the
+adapter answers at once (D45).
 
 ## The console and the framing
 

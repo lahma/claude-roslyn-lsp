@@ -87,6 +87,7 @@ public class AdapterLiveTests
         _output.WriteLine($"roslyn pid                      {session.RoslynProcessId?.ToString(CultureInfo.InvariantCulture) ?? "(unknown)"}");
 
         await NavigationPhaseAsync(session);
+        await NullParamsPhaseAsync(session);
         await GeneratedCodePhaseAsync(session);
         await DiagnosticsPhaseAsync(session);
         await WatcherPhaseAsync(session);
@@ -175,6 +176,26 @@ public class AdapterLiveTests
 
         Assert.That(hover.ValueKind, Is.EqualTo(JsonValueKind.Object));
         Assert.That(hover.TryGetProperty("contents", out _), Is.True, "hover carried no contents");
+    }
+
+    /// <summary>
+    /// C86 against the real server: a request whose <c>params</c> is <c>null</c> is answered, and the
+    /// Roslyn that answered it is the one that loaded the workspace. Before the adapter cut the member
+    /// out, it ended Roslyn's process, and D74's replay ended every relaunch the same way.
+    /// </summary>
+    private async Task NullParamsPhaseAsync(LiveAdapterSession session)
+    {
+        var restarts = session.Session.Supervisor.RestartsInWindow;
+        var roslyn = session.RoslynProcessId;
+
+        var projects = await session.RequestAsync(
+            "workspace/_roslyn_restorableProjects", "null", AnswerBudget, Cancellation);
+
+        _output.WriteLine($"restorableProjects, params null {projects.GetArrayLength()}");
+
+        Assert.That(projects.ValueKind, Is.EqualTo(JsonValueKind.Array));
+        Assert.That(session.Session.Supervisor.RestartsInWindow, Is.EqualTo(restarts));
+        Assert.That(session.RoslynProcessId, Is.EqualTo(roslyn));
     }
 
     /// <summary>

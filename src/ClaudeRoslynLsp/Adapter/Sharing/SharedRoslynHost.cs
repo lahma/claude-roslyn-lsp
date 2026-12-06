@@ -414,6 +414,16 @@ internal sealed partial class SharedRoslynHost : IAsyncDisposable
             return;
         }
 
+        // C86: a "params": null ends Roslyn's process. An attached session of this binary has already
+        // cut it where its own client's bytes entered (AdapterSession), and a request is rebuilt from
+        // its params on the way to Roslyn anyway (SharedForwarding); this is for a notification from
+        // anything else that reaches the pipe, which is forwarded as it arrived.
+        if (info.HasNullParams)
+        {
+            body = LspMessageScanner.WithoutParams(body, info);
+            info = LspMessageScanner.Scan(body);
+        }
+
         var method = info.Method!;
         var isRequest = info.Kind == LspMessageKind.Request;
         var idToken = info.IdToken(body).ToArray();

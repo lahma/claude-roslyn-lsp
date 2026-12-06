@@ -988,3 +988,40 @@ dotnet/runtime's `FileSystemWatcher.Linux.cs` on `release/10.0`.
     So the fixture's single-target `Hello.App` and `Hello.Tests` were still reloaded after every
     rename, in 1.4-1.6 s, with only `Changed` entries sent. The multi-targeted `Hello.Core`
     and Quartz.NET's core project never were; why their globs did not match was not established.
+
+## A null `params` (2026-12-06)
+
+Observed on Windows with the published 1.2.1 binary's `lsp` verb (`CLAUDE_ROSLYN_LSP_SHARE=off`) on a
+copy of `HelloSolution`, by a probe whose client sent `"params": null` for a method that takes none,
+and again with the change. Then read in StreamJsonRpc 2.26.10 (`43bc3903c6`, the copy the pin ships),
+`src/StreamJsonRpc/SystemTextJsonFormatter.cs`, and in dotnet/roslyn at the pin's commit (`3aeb96c9`),
+`src/LanguageServer/Microsoft.CodeAnalysis.LanguageServer/LanguageServer/`. D74's bound and the cut
+amended into D47 are built on it.
+
+- **C86** **A message whose `params` is present and is neither an object nor an array ends Roslyn's
+  process unanswered, and `null` is such a value.**
+  - **On the wire.** `{"jsonrpc":"2.0","id":16,"method":"workspace/_roslyn_restorableProjects",
+    "params":null}` ended the server. Its stderr's last words were `Unhandled exception.
+    System.InvalidOperationException: Unexpected value kind: Null`, at
+    `SystemTextJsonFormatter.JsonRpcRequest.CountArguments`, escaping `JsonRpc.ReadAndHandleRequestsAsync`
+    and `LanguageServerConnectionManager.cs:line 203`. The same request with `params` left out was
+    answered with the three project paths.
+  - **Why.** `SystemTextJsonFormatter.Deserialize` sets `JsonArguments` from any `params` member that is
+    present (line 112), and the setter calls `CountArguments`, which counts an array's items or an
+    object's members and throws for every other kind, `Null`, `String`, `Number`, `True` and `False`
+    alike (lines 586-604). That is while the message is still being read, before its id or method is
+    used, so a notification does it too and nothing is answered.
+  - **Why it is the process.** `LanguageServerConnectionManager.SuperviseAsync` awaits the server's
+    `WaitForExitAsync` and catches a fault only `when (isolateFaults)` (lines 197-205), which is true for
+    `NamedPipeDaemonConnectionSource` alone; `SingleLanguageServerConnectionSource`, the stdio or pipe
+    server this adapter launches, says false, so the exception leaves `RunAsync` and the process.
+  - **What it cost before.** D74 re-held the request and replayed it into every relaunch, each died
+    the same way, and after D57's third death in ten minutes every request was refused. JSON-RPC 2.0
+    (section 4) allows `params` to be a structured value or omitted, and LSP 3.17's `RequestMessage`
+    and `NotificationMessage` say `params?: array | object`, so a client sending `null` is out of
+    contract, and Python's `json.dumps` sends it as soon as a caller passes `None`.
+  - **After.** The adapter cuts a `null` out where a client's message enters (D47), and the probe's
+    requests and a notification, all with `"params": null`, were answered by the Roslyn that loaded. A
+    string, number or boolean is still forwarded: `"params": 5` ended Roslyn twice with `Unexpected
+    value kind: Number`, D74's bound answered it with its error after the second death, and the third
+    Roslyn answered every request after it.

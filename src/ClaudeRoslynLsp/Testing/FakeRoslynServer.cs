@@ -201,7 +201,7 @@ internal sealed partial class FakeRoslynServer
         }
     }
 
-    /// <summary>Handles one message; returns true when it was <c>exit</c>.</summary>
+    /// <summary>Handles one message; returns true when it was <c>exit</c>, or one that ends the process.</summary>
     private bool Handle(byte[] body)
     {
         var info = LspMessageScanner.Scan(body);
@@ -216,6 +216,17 @@ internal sealed partial class FakeRoslynServer
             // A response to something this server asked. Nothing here is waiting on one; the fake's
             // requests exist to be answered, not to be acted on.
             return false;
+        }
+
+        // C86, reproduced: the real server reads any params member that is present while it is still
+        // deserialising the message, and one that is neither an object nor an array ends its process
+        // before the method is looked at or anything is answered. A fake that survived it would let the
+        // adapter forward one with every test still passing. Kept in ReceivedMessages, not in
+        // ReceivedMethods: it arrived, and it was never handled.
+        if (info.HasUnstructuredParams)
+        {
+            Log.UnstructuredParams(_logger, method);
+            return true;
         }
 
         lock (_lock)
@@ -357,5 +368,11 @@ internal sealed partial class FakeRoslynServer
             Level = LogLevel.Debug,
             Message = "Fake Roslyn exiting (shutdown was requested first: {Orderly}).")]
         internal static partial void Exiting(ILogger logger, bool orderly);
+
+        [LoggerMessage(
+            EventId = 1103,
+            Level = LogLevel.Error,
+            Message = "Fake Roslyn exiting: '{Method}' carried params that are neither an object nor an array (C86).")]
+        internal static partial void UnstructuredParams(ILogger logger, string method);
     }
 }

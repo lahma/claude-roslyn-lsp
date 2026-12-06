@@ -53,6 +53,15 @@ internal sealed partial class AdapterSession : IAdapterChannel, ISharedEngineHos
     /// <summary>How long <c>exit</c> waits for the backend process to actually go.</summary>
     internal static readonly TimeSpan ExitWait = TimeSpan.FromSeconds(3);
 
+    /// <summary>How many times one client request is re-held for a relaunched backend (D74).</summary>
+    /// <remarks>
+    /// Once. A request in flight when Roslyn dies is most likely a bystander, and replaying it is how
+    /// the model never sees the crash. One still in flight at the <em>next</em> death, after its
+    /// replay, is most likely the cause — C86's message killed every relaunch it was replayed into —
+    /// and a third go would spend the crash budget (D57) on it and leave every later request refused.
+    /// </remarks>
+    internal const int MaxReplays = 1;
+
     private readonly Lock _stateLock = new();
     private readonly ClientEndpoint _client;
     private readonly IRoslynConnectionFactory _factory;
@@ -387,6 +396,17 @@ internal sealed partial class AdapterSession : IAdapterChannel, ISharedEngineHos
             return null;
         }
 
+        // C86: a "params": null ends Roslyn's process, and the D74 replay would end every relaunch
+        // the same way. Cut here, where the client's bytes enter and before anything routes, mirrors,
+        // holds or forwards them, so every path below — a shared host's pipe included, whose attached
+        // sessions run this same code — only ever sees the message without it.
+        if (info.HasNullParams)
+        {
+            body = LspMessageScanner.WithoutParams(body, info);
+            info = LspMessageScanner.Scan(body);
+            Log.NullParamsRemoved(_logger, info.Method ?? string.Empty);
+        }
+
         var method = info.Method!;
 
         // D95: the activity stamp, and the place a dormant backend is woken from. After the two
@@ -490,14 +510,17 @@ internal sealed partial class AdapterSession : IAdapterChannel, ISharedEngineHos
     }
 
     /// <summary>Queues a request behind the readiness gate, or forwards it at once.</summary>
-    private void HoldOrForward(byte[] body, LspMessageInfo info)
+    /// <param name="body">The client's message.</param>
+    /// <param name="info">Its scan.</param>
+    /// <param name="replays">How many times it has already been re-held for a relaunch (D74).</param>
+    private void HoldOrForward(byte[] body, LspMessageInfo info, int replays = 0)
     {
         _gate.TryHold(info.Id, info.Method!, outcome =>
         {
             switch (outcome)
             {
                 case GateOutcome.Pass:
-                    ForwardRequestToServer(body, info);
+                    ForwardRequestToServer(body, info, replays);
                     break;
 
                 case GateOutcome.Cancelled:
@@ -519,7 +542,7 @@ internal sealed partial class AdapterSession : IAdapterChannel, ISharedEngineHos
     }
 
     /// <summary>Forwards one request under a fresh id, or refuses it when there is no backend.</summary>
-    private void ForwardRequestToServer(byte[] body, LspMessageInfo info)
+    private void ForwardRequestToServer(byte[] body, LspMessageInfo info, int replays)
     {
         if (Server is not { } server)
         {
@@ -535,7 +558,7 @@ internal sealed partial class AdapterSession : IAdapterChannel, ISharedEngineHos
 
         // The body is kept with the pending entry: a backend that dies while this is in flight is
         // relaunched, and the request is then sent again under a fresh id rather than refused (D74).
-        var outboundId = _serverBound.Forward(info.Id, info.IdToken(body), info.Method!, body);
+        var outboundId = _serverBound.Forward(info.Id, info.IdToken(body), info.Method!, body, replays);
 
         // D120: a request about a materialised file names the generated document Roslyn knows. Mapped
         // here, after the gate, rather than before it, so a replay maps the client's bytes afresh against
@@ -1123,6 +1146,13 @@ internal sealed partial class AdapterSession : IAdapterChannel, ISharedEngineHos
     /// working backend again, and every request it forwards is a read.
     /// </para>
     /// <para>
+    /// <b>Once (D74, amended 2026-12-06).</b> A request already re-held once, and in flight again at
+    /// this death, is answered <see cref="ExitedTwiceMessage"/> instead: C86's message killed every
+    /// relaunch it was replayed into until the supervisor gave up and the session refused everything.
+    /// A bystander replayed beside it and still unanswered at the second death is answered the same
+    /// way, because nothing here can tell the two apart.
+    /// </para>
+    /// <para>
     /// Adapter-originated requests still fail. Each of them — a diagnostic pull, a handshake — is
     /// re-issued on the adapter's own schedule once the workspace is back, and a pull replayed
     /// against a reloaded server would be answered from a result id that died with the old one.
@@ -1232,7 +1262,19 @@ internal sealed partial class AdapterSession : IAdapterChannel, ISharedEngineHos
 
             if (decision == RestartDecision.Restart && request.Body is { } body)
             {
-                HoldOrForward(body, LspMessageScanner.Scan(body));
+                if (request.Replays >= MaxReplays)
+                {
+                    // In flight at this death and at the one before it: likely the cause (C86), and
+                    // a third go would cost the session. The one crash the model is told about.
+                    Log.ReplayRefused(_logger, request.Method, request.Replays + 1);
+                    _client.Post(JsonRpcErrors.Error(
+                        token,
+                        JsonRpcErrors.InternalError,
+                        ExitedTwiceMessage(request.Method)));
+                    continue;
+                }
+
+                HoldOrForward(body, LspMessageScanner.Scan(body), request.Replays + 1);
                 replayed++;
                 continue;
             }
@@ -1272,6 +1314,19 @@ internal sealed partial class AdapterSession : IAdapterChannel, ISharedEngineHos
         }
     }
 
+    /// <summary>The answer to a request in flight at two deaths of the backend in a row (D74).</summary>
+    /// <remarks>
+    /// The one place a crash reaches the model, so it says what happened, why the request was not
+    /// sent again, that the session carries on, and where the reason is: Roslyn writes its own last
+    /// words to stderr (C86's are an unhandled exception), which the adapter relays to its log.
+    /// </remarks>
+    /// <param name="method">The request's method.</param>
+    internal static string ExitedTwiceMessage(string method) =>
+        $"The Roslyn backend exited twice while answering '{method}', so {ServerVersion.Name} did not send "
+        + "it a third time: the request itself is the likely cause. Other requests are answered by the "
+        + $"relaunched backend. Run `{ServerVersion.Name} doctor`, and read the server's stderr log, for why "
+        + "Roslyn exited.";
+
     /// <summary>
     /// The backend an idle recycle was stopping has gone: leave everything dormant (D96, D99).
     /// </summary>
@@ -1304,7 +1359,9 @@ internal sealed partial class AdapterSession : IAdapterChannel, ISharedEngineHos
 
             if (request.OriginalIdToken is not null && request.Body is { } body)
             {
-                HoldOrForward(body, LspMessageScanner.Scan(body));
+                // A recycle is a stop this session asked for, not a death the request may have caused,
+                // so it neither spends nor resets the request's replay (D74).
+                HoldOrForward(body, LspMessageScanner.Scan(body), request.Replays);
                 rehold++;
             }
         }
@@ -2064,6 +2121,19 @@ internal sealed partial class AdapterSession : IAdapterChannel, ISharedEngineHos
             Message = "The Roslyn backend went away with {Count} request(s) in flight; {Replayed} of them " +
                       "were re-held for the relaunch (D74) and the rest were answered with an error.")]
         internal static partial void BackendGone(ILogger logger, int count, int replayed);
+
+        [LoggerMessage(
+            EventId = 137,
+            Level = LogLevel.Warning,
+            Message = "'{Method}' was in flight at {Deaths} deaths of the Roslyn backend in a row; answered " +
+                      "with an error rather than replayed again (D74).")]
+        internal static partial void ReplayRefused(ILogger logger, string method, int deaths);
+
+        [LoggerMessage(
+            EventId = 138,
+            Level = LogLevel.Debug,
+            Message = "Removed a null 'params' from the client's {Method}; Roslyn exits on one (C86).")]
+        internal static partial void NullParamsRemoved(ILogger logger, string method);
 
         [LoggerMessage(EventId = 108, Level = LogLevel.Debug, Message = "Reading from Roslyn stopped.")]
         internal static partial void BackendStreamFailed(ILogger logger, Exception exception);

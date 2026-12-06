@@ -1,3 +1,5 @@
+using ClaudeRoslynLsp.Protocol;
+
 namespace ClaudeRoslynLsp.Adapter;
 
 /// <summary>What the adapter does with one message from its client.</summary>
@@ -126,4 +128,23 @@ internal static class RequestRouter
                 return isRequest ? ClientRoute.Gated : ClientRoute.Forward;
         }
     }
+
+    /// <summary>
+    /// Whether a client message is refused where it enters because its <c>params</c> is a string, a
+    /// number or a boolean (C86).
+    /// </summary>
+    /// <remarks>
+    /// Every such value ends Roslyn's process, and unlike <c>null</c>, which is cut out instead, none of
+    /// them can be removed without changing what the client asked; so a request is answered
+    /// <c>-32600</c> and a notification is dropped. The four messages the adapter answers itself are
+    /// exempt: they never carry the client's bytes to Roslyn, they already read past params they cannot
+    /// use, and refusing <c>initialize</c> or dropping <c>exit</c> would cost a handshake or a clean
+    /// exit for nothing.
+    /// </remarks>
+    /// <param name="info">The message's scan.</param>
+    internal static bool RefusesParams(in LspMessageInfo info) =>
+        info.HasUnstructuredParams
+        && !info.HasNullParams
+        && info.Method is { } method
+        && Route(method, info.Kind == LspMessageKind.Request) != ClientRoute.AnswerLocally;
 }

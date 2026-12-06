@@ -1,4 +1,7 @@
+using System.Text;
+
 using ClaudeRoslynLsp.Adapter;
+using ClaudeRoslynLsp.Protocol;
 
 using NUnit.Framework;
 
@@ -94,5 +97,27 @@ public class RequestRouterTests
     public void WorkspaceNotificationsCrossAsSoonAsRoslynCanTakeThem(string method)
     {
         Assert.That(RequestRouter.Route(method, isRequest: false), Is.EqualTo(ClientRoute.Forward));
+    }
+
+    /// <summary>
+    /// A string, number or boolean <c>params</c> refuses every message that would carry it to Roslyn,
+    /// which exits on one (C86); <c>null</c> is cut out instead, an object or an array is what JSON-RPC
+    /// asks for, and the four messages the adapter answers itself never reach Roslyn at all.
+    /// </summary>
+    /// <param name="message">The client's message.</param>
+    /// <param name="refused">Whether it is refused where it enters.</param>
+    [TestCase("""{"jsonrpc":"2.0","id":1,"method":"textDocument/definition","params":"x"}""", true)]
+    [TestCase("""{"jsonrpc":"2.0","id":1,"method":"workspace/_roslyn_restorableProjects","params":5}""", true)]
+    [TestCase("""{"jsonrpc":"2.0","method":"textDocument/didOpen","params":true}""", true)]
+    [TestCase("""{"jsonrpc":"2.0","method":"$/somethingNew","params":false}""", true)]
+    [TestCase("""{"jsonrpc":"2.0","id":1,"method":"textDocument/definition","params":null}""", false)]
+    [TestCase("""{"jsonrpc":"2.0","id":1,"method":"textDocument/definition","params":{}}""", false)]
+    [TestCase("""{"jsonrpc":"2.0","id":1,"method":"textDocument/definition","params":[]}""", false)]
+    [TestCase("""{"jsonrpc":"2.0","id":1,"method":"textDocument/definition"}""", false)]
+    [TestCase("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":5}""", false)]
+    [TestCase("""{"jsonrpc":"2.0","method":"exit","params":"now"}""", false)]
+    public void OnlyParamsThatAreNotAnObjectOrAnArrayOrNullAreRefused(string message, bool refused)
+    {
+        Assert.That(RequestRouter.RefusesParams(LspMessageScanner.Scan(Encoding.UTF8.GetBytes(message))), Is.EqualTo(refused));
     }
 }

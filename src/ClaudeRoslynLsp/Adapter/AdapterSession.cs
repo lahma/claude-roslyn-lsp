@@ -407,6 +407,26 @@ internal sealed partial class AdapterSession : IAdapterChannel, ISharedEngineHos
             Log.NullParamsRemoved(_logger, info.Method ?? string.Empty);
         }
 
+        // C86's other values — a string, a number, a boolean — end Roslyn the same way and cannot be
+        // cut without changing the question, so the message stops here rather than costing two
+        // restarts and the crash budget (D74, D57).
+        if (RequestRouter.RefusesParams(info))
+        {
+            var refused = info.Kind == LspMessageKind.Request;
+
+            Log.ParamsRefused(_logger, info.Method!, info.ParamsKind, refused ? "answered -32600" : "dropped");
+
+            if (refused)
+            {
+                _client.Post(JsonRpcErrors.Error(
+                    info.IdToken(body),
+                    JsonRpcErrors.InvalidRequest,
+                    RefusedParamsMessage(info.Method!)));
+            }
+
+            return null;
+        }
+
         var method = info.Method!;
 
         // D95: the activity stamp, and the place a dormant backend is woken from. After the two
@@ -1328,6 +1348,15 @@ internal sealed partial class AdapterSession : IAdapterChannel, ISharedEngineHos
         + "Roslyn exited.";
 
     /// <summary>
+    /// The answer to a request whose <c>params</c> is a string, a number or a boolean (C86).
+    /// </summary>
+    /// <param name="method">The request's method.</param>
+    internal static string RefusedParamsMessage(string method) =>
+        $"'{method}' was not sent to Roslyn: its 'params' is neither an object nor an array, which "
+        + "JSON-RPC 2.0 (section 4) and LSP 3.17 require when the member is present, and Roslyn exits on "
+        + "any other value. Send an object or an array, or leave 'params' out.";
+
+    /// <summary>
     /// The backend an idle recycle was stopping has gone: leave everything dormant (D96, D99).
     /// </summary>
     /// <remarks>
@@ -2134,6 +2163,12 @@ internal sealed partial class AdapterSession : IAdapterChannel, ISharedEngineHos
             Level = LogLevel.Debug,
             Message = "Removed a null 'params' from the client's {Method}; Roslyn exits on one (C86).")]
         internal static partial void NullParamsRemoved(ILogger logger, string method);
+
+        [LoggerMessage(
+            EventId = 139,
+            Level = LogLevel.Warning,
+            Message = "The client's {Method} carried a {Kind} 'params', which Roslyn exits on (C86); {Outcome}.")]
+        internal static partial void ParamsRefused(ILogger logger, string method, JsonTokenType kind, string outcome);
 
         [LoggerMessage(EventId = 108, Level = LogLevel.Debug, Message = "Reading from Roslyn stopped.")]
         internal static partial void BackendStreamFailed(ILogger logger, Exception exception);

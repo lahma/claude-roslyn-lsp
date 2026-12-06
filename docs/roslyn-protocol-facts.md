@@ -1020,8 +1020,10 @@ amended into D47 are built on it.
     (section 4) allows `params` to be a structured value or omitted, and LSP 3.17's `RequestMessage`
     and `NotificationMessage` say `params?: array | object`, so a client sending `null` is out of
     contract, and Python's `json.dumps` sends it as soon as a caller passes `None`.
-  - **After.** The adapter cuts a `null` out where a client's message enters (D47), and the probe's
-    requests and a notification, all with `"params": null`, were answered by the Roslyn that loaded. A
-    string, number or boolean is still forwarded: `"params": 5` ended Roslyn twice with `Unexpected
-    value kind: Number`, D74's bound answered it with its error after the second death, and the third
-    Roslyn answered every request after it.
+  - **After.** Where a client's message enters, directly or at a shared host, the adapter cuts a
+    `null` out (D47) and refuses any other value but an object or an array: a request is answered
+    `-32600` and a notification dropped, the four messages it answers itself excepted. The probe's
+    requests and notification with `"params": null` were answered by the Roslyn that loaded. With the
+    cut alone, `"params": 5` ended Roslyn twice with `Unexpected value kind: Number`, D74's bound
+    answered it with its error after the second death, and the third Roslyn answered every request
+    after it; refused, it was answered `-32600` at once and Roslyn was untouched.

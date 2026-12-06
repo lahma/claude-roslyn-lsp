@@ -147,6 +147,42 @@ public class SharedRoslynHostTests
     }
 
     /// <summary>
+    /// A string, number or boolean <c>params</c> from an attached client is refused at the host as it
+    /// is where a direct client's bytes enter (C86): a request answered <c>-32600</c>, a notification
+    /// dropped, and the backend — which dies on one — reached by neither.
+    /// </summary>
+    [Test]
+    public async Task AnAttachedClientsUnstructuredParamsAreRefusedAtTheHost()
+    {
+        await using var harness = await HostHarness.StartAsync();
+        await using var client = harness.Attach();
+
+        await client.HandshakeAsync(1);
+
+        harness.Backend.CompleteProjectInitialization();
+        await WaitUntilAsync(() => harness.Session.Gate.IsOpen);
+
+        await client.SendAsync("""{"jsonrpc":"2.0","method":"custom/notice","params":"x"}""");
+        await client.SendAsync("""{"jsonrpc":"2.0","id":2,"method":"workspace/_roslyn_restorableProjects","params":5}""");
+
+        var refused = await client.AwaitResponseAsync(2);
+
+        Assert.That(refused.GetProperty("error").GetProperty("code").GetInt32(), Is.EqualTo(JsonRpcErrors.InvalidRequest));
+        Assert.That(
+            refused.GetProperty("error").GetProperty("message").GetString(),
+            Is.EqualTo(AdapterSession.RefusedParamsMessage("workspace/_roslyn_restorableProjects")));
+
+        var answered = await client.RequestAsync(3, "textDocument/definition", Position());
+
+        Assert.That(answered.GetProperty("result").EnumerateArray(), Is.Not.Empty);
+        Assert.That(
+            harness.Backend.ReceivedMessages,
+            Has.None.Matches<string>(x => x!.Contains("_roslyn_restorableProjects", StringComparison.Ordinal)
+                                          || x.Contains("custom/notice", StringComparison.Ordinal)));
+        Assert.That(harness.Factory.ConnectCount, Is.EqualTo(1));
+    }
+
+    /// <summary>
     /// The host asks again once when its backend died holding an attached client's request, and only
     /// once (D74, shared): a request that kills the relaunch too is answered with an error, and the next
     /// one is answered by the third backend.
@@ -180,8 +216,11 @@ public class SharedRoslynHostTests
             await WaitUntilAsync(() => harness.Factory.ConnectCount == 3);
 
             var refused = await client.AwaitResponseAsync(5);
+            var error = refused.GetProperty("error");
 
-            Assert.That(refused.GetProperty("error").GetProperty("code").GetInt32(), Is.EqualTo(JsonRpcErrors.InternalError));
+            // The text a direct session gives, which in the plugin is the text Claude Code's model reads.
+            Assert.That(error.GetProperty("code").GetInt32(), Is.EqualTo(JsonRpcErrors.InternalError));
+            Assert.That(error.GetProperty("message").GetString(), Is.EqualTo(AdapterSession.ExitedTwiceMessage("test/poison")));
 
             var servers = harness.Factory.Servers;
 

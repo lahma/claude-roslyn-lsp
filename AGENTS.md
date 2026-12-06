@@ -123,7 +123,7 @@ takes the next free number, goes in the file of its area as a paragraph that ope
 | D5, D20, D63–D72, D80, D109, D112, D115–D117 | [`src/ClaudeRoslynLsp/Mcp/AGENTS.md`](src/ClaudeRoslynLsp/Mcp/AGENTS.md) |
 | D119, D123–D125 | [`src/ClaudeRoslynLsp/Mcp/Tools/AGENTS.md`](src/ClaudeRoslynLsp/Mcp/Tools/AGENTS.md) |
 | D60, D75–D78, D82–D84, D126 | [`src/ClaudeRoslynLsp/Mcp/Engine/AGENTS.md`](src/ClaudeRoslynLsp/Mcp/Engine/AGENTS.md) |
-| D21, D61, D62, D113, D128 | [`src/ClaudeRoslynLsp/Edits/AGENTS.md`](src/ClaudeRoslynLsp/Edits/AGENTS.md) |
+| D21, D61, D62, D113, D128, D129 | [`src/ClaudeRoslynLsp/Edits/AGENTS.md`](src/ClaudeRoslynLsp/Edits/AGENTS.md) |
 | D9, D59, D81 | [`tests/ClaudeRoslynLsp.Tests/AGENTS.md`](tests/ClaudeRoslynLsp.Tests/AGENTS.md) |
 | D22, D108, D110, D114, D118 | [`build/AGENTS.md`](build/AGENTS.md) |
 | D73 | [`docs/AGENTS.md`](docs/AGENTS.md) |

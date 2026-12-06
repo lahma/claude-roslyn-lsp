@@ -29,7 +29,9 @@ C80-C82 were observed on 2026-12-05 by a probe that applied renames, moves and d
 the MCP half's engine and pulled callers at once, against the fixture, the Razor fixture and
 Quartz.NET, and are what D128 is built on; C83, the same day, by a probe that polled a created file's
 project contexts back to back after a CI failure on Linux showed C82's signal was one framework's.
-They are cited from code
+C84 was observed on 2026-12-06 by probes that wrote renames behind the `mcp` and `lsp` verbs' backs,
+with the published 1.2.1 binary and with the change, on the fixture and Quartz.NET, and is what D129
+is built on. They are cited from code
 comments and tests by number. Add to that file, never restate a fact in an instruction file; a
 finding that changes on a pin bump gets re-verified there with the new date.
 

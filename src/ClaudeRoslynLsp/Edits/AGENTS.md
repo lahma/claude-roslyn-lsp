@@ -3,7 +3,7 @@
 > **Read this when:** you change how a source file is read, edited or written back — the codec, the
 > offsets, the path guard, the planner and the applier, the diff, the preview cache, the
 > `.editorconfig` rules `formatCode` applies, or how Roslyn is handed what was written
-> (`Mcp/Tools/EditHandOver`).
+> (`Mcp/Tools/EditHandOver`, and the watcher's hand-over in `Adapter/FileWatchBridge`).
 >
 > One of the co-located instruction files indexed from the repository-root
 > [`AGENTS.md`](../../../AGENTS.md); read that first. Two guards against writing the wrong text sit
@@ -93,7 +93,47 @@ So the wait asks `textDocument/_vs_getProjectContexts`, which lists every projec
 the new file by then; Quartz.NET's six took 3.3-27.3 s (C83), so the note is a real outcome there.
 
 An edit made outside these tools — an agent's own `Edit`, a shell — still reaches Roslyn through the
-watcher, with C80's window.
+watcher, with C80's window. *Amended 2026-12-06 by D129:* the watcher hands it over too, and every tool
+flushes the watcher before it asks anything.
+
+**D129 — An edit made outside the tools is handed over the D128 way: the file-watch bridge follows each
+batch with an open and a close of every changed document, and every MCP tool flushes the bridge before
+it asks Roslyn anything.** Decided 2026-12-06. Through the watcher alone, an edit sat for up to 200 ms
+in the bridge's batch and then 200 ms or more at Roslyn (C80). An MCP-only agent — Codex, Gemini CLI,
+Cursor, writing with its own `Edit` tool or a shell — that pulled a caller straight after could be told
+that a symbol it had just added was missing. On Quartz.NET that happened to every first outside edit
+after a load pulled within 250 ms, and on the fixture to half of ten back-to-back renames (C84).
+- **The hand-over.** `Adapter/FileWatchBridge.Flush` sends `workspace/didChangeWatchedFiles` as before.
+  It then sends, for each changed `.cs`, `.razor` and `.cshtml` file, a `didOpen` with the text read back
+  from disk and a `didClose` at once (C81). The pair is posted with the document mirror held
+  (`DocumentMirror.PostWhileClosed`), so a client that opens the file then is either seen and the file
+  skipped, or posts its open after the close. Nothing in it counts as activity (D95).
+- **What it skips.** A workspace that has not loaded, which reads the disk anyway and would put a
+  document opened early in misc files (C28). A batch that adds or removes a document: handing over the
+  file a type left would lose the type before C33's nudge adds the file it moved into, where the
+  notification alone lets Roslyn apply the rewrite behind that evaluation (C82). A file replaced by
+  rename counts as created, because the bridge reports a rename as a deletion and a creation, so
+  `sed -i` keeps C80's window, and so do this product's own writes, which D128 has handed over already
+  (C84). And a batch of more than `FileWatchBridge.MaxHandOver` changed documents.
+- **Sixty-four.** An agent edits one file per call, and a scripted edit a few dozen; Quartz.NET's widest
+  rename is 38 files. On Quartz.NET 64 files cost 12-13 ms in the bridge, and Roslyn's compiling them
+  made the next pull 0.6-0.7 s slower than a settled one, a price a correct answer pays anyway (C84). A
+  checkout or a formatter reports hundreds of files, and nobody asks for diagnostics in the middle of
+  one; that batch goes through the notification alone.
+- **The flush.** `OwnedRoslynEngine.EnsureReadyAsync`, which every tool calls first, ends with
+  `Flush`. That includes the mutating tools, whose edit Roslyn computes against the text it holds, a
+  closed file D112 cannot check. With nothing pending it costs two uncontended locks. A flush taken by
+  the timer finishes posting before a tool's flush returns. An event the operating system has not
+  delivered when a tool starts, 0.2-0.6 ms after a write here, goes out with the timer 200 ms later.
+- **An attached engine.** It has no watcher of its own (D88), so it sends
+  `claude-roslyn-lsp/flushFileChanges` to the host. The host flushes its own bridge before it reads
+  that client's next message (`ISharedEngineHost.FlushFileChanges`), so the tool's request on the same
+  pipe is behind the hand-over. The host's mirror holds every client's documents (D91), so none of
+  theirs is handed over. An `lsp` host with `CLAUDE_ROSLYN_LSP_FILE_WATCHER=off` has nothing to flush.
+- **The `lsp` half** shares the bridge, so its batches hand over too. Its window went from 438-484 ms to
+  234-281 ms, the client's open documents untouched (C84). That is right there: the client sends
+  `didChange` for what it has open, and the rest is somebody else's write. It has no flush before a
+  request, so the 200 ms batch remains.
 
 ## Layout rules
 

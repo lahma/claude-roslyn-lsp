@@ -112,15 +112,15 @@ internal sealed partial class FileWatchBridge : IDisposable
     /// <remarks>
     /// <para>
     /// An agent's edit is one file per tool call, a scripted one a few dozen: Quartz.NET's widest
-    /// rename touches 38 files (C80), and handing those over cost 23-30 ms here and nothing measurable
-    /// at Roslyn (C81). A branch switch or a formatter run reports hundreds, and nobody asks for
-    /// diagnostics in the middle of one; a batch over the cap is a bulk operation, and the watcher's
-    /// notification alone carries it, as it did before D129.
+    /// rename touches 38 files (C80). A branch switch or a formatter run reports hundreds, and nobody
+    /// asks for diagnostics in the middle of one; a batch over the cap is a bulk operation, and the
+    /// watcher's notification alone carries it, as it did before D129.
     /// </para>
     /// <para>
-    /// Sixty-four leaves that 38-file rename room, and bounds the cost of a batch that is not a bulk
-    /// operation at a few tens of milliseconds of reading files here and twice as many notifications
-    /// ahead of the next request at Roslyn (C84).
+    /// Sixty-four leaves that 38-file rename room. On Quartz.NET, 64 files cost 12-13 ms here, and
+    /// Roslyn's compiling them made the next request 0.6-0.7 s slower than a settled one (C84) — a price
+    /// a correct answer pays anyway, but one that grows with every file past the point where anybody is
+    /// waiting on the answer.
     /// </para>
     /// </remarks>
     internal const int MaxHandOver = 64;

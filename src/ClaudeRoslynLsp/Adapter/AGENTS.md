@@ -195,7 +195,9 @@ because the client already owns their text and re-reading the saved copy would d
 buffer. A watcher error or overflow reports every project file under the root as changed, since once
 events are lost there is no knowing which. Past 64 kept directories the per-directory scheme is
 abandoned for one recursive watcher on the workspace root with every pattern re-based, because
-Quartz.NET's 91 directories under a cap of 64 meant 27 of them silently unwatched.
+Quartz.NET's 91 directories under a cap of 64 meant 27 of them silently unwatched. *Amended
+2026-12-06 by D129 ([`../Edits/AGENTS.md`](../Edits/AGENTS.md)):* a batch's changed documents are
+handed over as text too.
 
 **D57 — A dead Roslyn gets two goes in ten minutes, and the client never learns it happened.**
 Claude Code's own restart budget is three and spending it restarts *this* process, throwing away the

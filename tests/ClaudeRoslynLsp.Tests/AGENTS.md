@@ -122,8 +122,9 @@ which is C38 re-measured.
 copy of the fixture and its own adapter home: an `lsp` session hosts and an `mcp` engine attaches, both
 answer, a solution-wide `getDiagnostics` from the attached side works (which is D90's option routing
 proving itself, because it answers emptily and successfully if the override never reaches the host)
-with every report streamed back to it through the host under its own token (D126),
-Roslyn is killed and both halves answer again without the attached one having launched anything, the
+with every report streamed back to it through the host under its own token (D126), a rename written
+behind both halves' backs seen by the attached engine's file pull at once through the host's watcher
+(D129), Roslyn is killed and both halves answer again without the attached one having launched anything, the
 host is stopped and the attached engine takes ownership, and then the whole thing runs again the other
 way round — which is the order the plugin actually produces. The assertion that carries it is the
 negative one: the attaching half's own launcher has no process id. Counting
@@ -143,12 +144,16 @@ through `$/progress`, a warm `scope: "project"` call complete without waiting ou
 a file pull that opens and closes it — C13, C14, C76, C77, D126), a `getCodeActions` list carrying the
 folded fix-all scopes, a `renameSymbol` previewed and then applied across four files with a CRLF+BOM
 file coming back CRLF+BOM and the three callers' file pulls straight after it free of the CS1061 the
-watcher's window produced (D128, C80), a repeated solution pull that comes back complete rather than
-being held for ever (C58),
+watcher's window produced (D128, C80), four renames written into the declaration and a caller behind
+the server's back with the caller's file pull clean each time the watcher has the operating system's
+events (D129, C84), a repeated solution pull that comes back complete rather than being held for ever
+(C58),
 `fixDiagnostics IDE0005 scope: "solution"` touching exactly one file, an
 `applyCodeAction "Move type to Rectangle.cs"` whose new file becomes resolvable and whose user in
 another project stays clean in every pull for two seconds after the answer (C82, C83), and a `formatCode`
-that is idempotent on a file written badly on purpose. The rename's pulls fail on 1.2.0; the move's
+that is idempotent on a file written badly on purpose. The outside renames' pulls fail on 1.2.1, 5 of
+10 when counted rather than asserted (`Live/OutsideEdit` waits for the operating system's events, never
+for Roslyn, so the phase cannot pass by waiting out the window). The rename's pulls fail on 1.2.0; the move's
 user does not, and fails only on a hand-over that does not wait for every framework's project to have
 the new file (D128) — which CI on Linux caught when the wait trusted the first one (C83).
 
@@ -201,7 +206,8 @@ finds the broken component in 2.6 s. On 2026-12-05 a
 position on a usage resolved in 22 ms, `getSymbolSource` answered in 12-50 ms and
 `getCallHierarchy` in 26-32 ms. With D128 the applied rename's three caller pulls answered clean in
 105-288 ms, and "Move type" takes 1.6-1.9 s, most of it Roslyn adding the new file to both of
-`Hello.Core`'s framework projects.
+`Hello.Core`'s framework projects. With D129 a caller pulled after an outside rename answered clean in
+50-75 ms, the watcher having had the events 0.2-0.6 ms after the writes began.
 
 The shared session, on the same fixture: the host loads in 4.2 s and the second half is **ready in
 0.0-0.1 s**, because attaching costs a pipe connect and a handshake the host answers out of its own.

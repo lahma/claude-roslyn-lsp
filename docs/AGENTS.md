@@ -37,7 +37,12 @@ when a probe's `"params": null` ended the published 1.2.1 binary's Roslyn and, t
 its `lsp` session, and was then read in StreamJsonRpc's and dotnet/roslyn's sources at the pin.
 C87-C91 were observed the same day by probes driving `textDocument/runTests` against the pin on
 copies of the fixture — a passing, a failing, a failed-build, a slowed and a cancelled run, and two
-at once — and are what D132 is built on. They are cited from code comments and tests by number. Add
+at once — and are what D132 is built on. C92 was observed on 2026-12-07 in WSL2 (kernel 6.18), by
+C85's probes run there with Release builds of `main` and of the change, and is what D129's second
+amendment is built on. C93 was read in dotnet/roslyn's sources at the pin and the SDK's targets the
+same day, and measured with C85's probe on the fixture and this repository, and is why D128 and D129
+leave a handed-over document out of the watched-file notification. They are cited from code comments
+and tests by number. Add
 to that file, never restate a fact in an instruction file; a finding that changes on a pin bump gets
 re-verified there with the new date.
 

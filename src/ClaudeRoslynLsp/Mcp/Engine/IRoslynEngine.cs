@@ -417,7 +417,8 @@ internal interface IRoslynEngine
     /// C33 is the rule that makes this non-obvious: a <c>Created</c> event for a new <c>.cs</c> file
     /// does nothing at all, and only a <c>Changed</c> event for the owning <c>.csproj</c> makes the
     /// new file join its project. An implementation therefore sends the synthetic project change
-    /// alongside a creation or a deletion; the tool layer just reports what it wrote.
+    /// alongside a creation or a deletion; the tool layer just reports what it wrote. A change marked
+    /// <see cref="FileChange.HandedOver"/> counts like any other but is not named to Roslyn (C93).
     /// </remarks>
     /// <param name="changes">What changed on disk.</param>
     /// <param name="cancellationToken">The client's cancellation.</param>

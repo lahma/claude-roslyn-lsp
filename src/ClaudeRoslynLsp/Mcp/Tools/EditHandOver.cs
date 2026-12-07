@@ -62,10 +62,13 @@ internal static class EditHandOver
     /// </remarks>
     /// <param name="engine">The Roslyn session.</param>
     /// <param name="files">The files the plan changed, after they were written.</param>
-    internal static async Task HandOverAsync(IRoslynEngine engine, IReadOnlyList<PlannedFile> files)
+    /// <returns>The URIs of the documents handed over, which the watched-file notification leaves out (C93).</returns>
+    internal static async Task<IReadOnlySet<string>> HandOverAsync(IRoslynEngine engine, IReadOnlyList<PlannedFile> files)
     {
         ArgumentNullException.ThrowIfNull(engine);
         ArgumentNullException.ThrowIfNull(files);
+
+        var handed = new HashSet<string>(StringComparer.Ordinal);
 
         foreach (var file in files)
         {
@@ -89,13 +92,16 @@ internal static class EditHandOver
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
-                // Gone or locked since the write: the watcher event already sent is all there is to say.
+                // Gone or locked since the write: the watched-file notification's entry is all there is to say.
                 continue;
             }
 
             await engine.OpenDocumentAsync(uri, text, CancellationToken.None).ConfigureAwait(false);
             await engine.CloseDocumentAsync(uri, CancellationToken.None).ConfigureAwait(false);
+            handed.Add(uri);
         }
+
+        return handed;
     }
 
     /// <summary>

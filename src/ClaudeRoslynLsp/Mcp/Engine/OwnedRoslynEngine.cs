@@ -490,7 +490,7 @@ internal sealed partial class OwnedRoslynEngine
             }
         }
 
-        FlushFileChanges();
+        await FlushFileChangesAsync(cancellationToken).ConfigureAwait(false);
 
         return Snapshot();
     }
@@ -506,14 +506,18 @@ internal sealed partial class OwnedRoslynEngine
     /// Every tool calls <see cref="EnsureReadyAsync"/> first, the mutating ones too, whose edit Roslyn
     /// computes against the text it holds; so an event the operating system has delivered is in the
     /// workspace before any tool's first request, ordered by Roslyn's queue (C81). Nothing pending costs
-    /// two uncontended locks.
+    /// two uncontended locks. A document moved into place the moment before is waited for, up to
+    /// <see cref="FileWatchBridge.MembershipBudget"/>, until Roslyn has said whether a project holds it,
+    /// so that a replaced file is handed over rather than reported as new (C92).
     /// </para>
     /// <para>
     /// An attached engine has no watcher of its own (D88): it asks the host to flush the batch Roslyn's
-    /// registrations gave the host, and its next request follows on the same pipe, behind it.
+    /// registrations gave the host, and its next request follows on the same pipe, behind it. The host's
+    /// flush does not wait for an open question; its answer is normally in by then.
     /// </para>
     /// </remarks>
-    private void FlushFileChanges()
+    /// <param name="cancellationToken">The tool call's cancellation.</param>
+    private Task FlushFileChangesAsync(CancellationToken cancellationToken)
     {
         ServerEndpoint? host;
 
@@ -525,10 +529,10 @@ internal sealed partial class OwnedRoslynEngine
         if (host is not null)
         {
             host.Post(FlushFileChangesNotification);
-            return;
+            return Task.CompletedTask;
         }
 
-        _watching.Flush();
+        return _watching.FlushAsync(cancellationToken);
     }
 
     /// <inheritdoc />
@@ -1568,6 +1572,13 @@ internal sealed partial class OwnedRoslynEngine
 
         foreach (var change in changes)
         {
+            if (change.HandedOver)
+            {
+                // Roslyn holds its text already (D128), and at the pin an entry for it would only reload
+                // a single-target project (C93).
+                continue;
+            }
+
             events.Add(new FileEventShape { Uri = change.Uri, Type = (int) change.Type });
 
             // C33: a Created event for a new .cs file does nothing at all. What makes Roslyn
@@ -1589,6 +1600,8 @@ internal sealed partial class OwnedRoslynEngine
             });
         }
 
+        // Sent even with nothing left in it: through a shared host this notification is how the write is
+        // counted (D133), and Roslyn does nothing with an empty list.
         Notify(JsonRpcErrors.Notification(
             "workspace/didChangeWatchedFiles",
             JsonSerializer.SerializeToUtf8Bytes(

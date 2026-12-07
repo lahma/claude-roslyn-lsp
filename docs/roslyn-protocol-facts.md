@@ -966,7 +966,7 @@ dotnet/runtime's `FileSystemWatcher.Linux.cs` on `release/10.0`.
   - **Linux.** The same move is `IN_MOVED_FROM` for the temporary name and `IN_MOVED_TO` for the
     target, one cookie, and no `IN_DELETE`; GNU `sed -i` likewise, through a `sedXXXXXX` file. .NET
     pairs the two into `Renamed`, which the bridge reports as a creation alone, indistinguishable from
-    a new file without knowing the target was there.
+    a new file without knowing the target was there. C92 is how the bridge knows.
   - **Roslyn.** `FileChangeContext.WatchedFilesHandler_OnNotificationRaised` raises `FileChanged` with
     each entry's path and never reads its `type`. A deletion and a creation of a document Roslyn holds
     therefore do what one `Changed` does; the difference is C33's nudge, which the pair draws from the
@@ -987,7 +987,7 @@ dotnet/runtime's `FileSystemWatcher.Linux.cs` on `release/10.0`.
     project's file globs, whatever the change ("TODO: we only should listen for add/removals here").
     So the fixture's single-target `Hello.App` and `Hello.Tests` were still reloaded after every
     rename, in 1.4-1.6 s, with only `Changed` entries sent. The multi-targeted `Hello.Core`
-    and Quartz.NET's core project never were; why their globs did not match was not established.
+    and Quartz.NET's core project never were; C93 has why.
 
 ## A null `params` (2026-12-06)
 
@@ -1096,3 +1096,72 @@ commit 3aeb96c9: `src/LanguageServer/Microsoft.CodeAnalysis.LanguageServer/Testi
   range with no test method — the `using` lines of `ShapeTests.cs`, all of `Calculator.cs` — built the
   project first, then answered `No test methods found in requested range` as discovery's second
   message and `[]`, in 0.6-0.7 s on a warm build.
+
+## A replacement on Linux (2026-12-07)
+
+Observed against the pin in WSL2 (Ubuntu, kernel 6.18, ext4), with the .NET 10.0.404 SDK and
+`DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1`, the distribution having no ICU. Release builds of `main`
+(`6da4f01`) and of the change, driving `mcp` over stdio with C85's probe on copies of `HelloSolution`
+and Quartz.NET, GNU `sed -i` the outside writer; and `FileWatchBridgeTests` run there. D129's second
+amendment is built on it.
+
+- **C92** **On Linux a file replaced in place is told from a new one by asking Roslyn, before the
+  watcher's notification goes out, whether a project holds its path.**
+  - **The question.** `textDocument/_vs_getProjectContexts` (C83), asked when the watcher reports a
+    document moved into place and no deletion of it. Roslyn has not been told of the move, so it answers
+    from the workspace before it: one context that is not the misc-files project means the path was a
+    document of the solution, and the move replaced it; `null` means a new file.
+  - **Before, on `main`.** GNU `sed -i` on a declaration and a caller reached the bridge as two
+    creations: C33's nudge, no hand-over, the project reloaded each time in 0.6-1.1 s, and the caller
+    pulled at once stale 6 times of 6 on each solution, CS1061 on the fixture and five CS0117 on
+    Quartz.NET. The watcher's batch after a `renameSymbol` was seven entries on the fixture and 17 on
+    Quartz.NET, the documents' creations and a nudge per project, and Quartz.NET's core project
+    reloaded after each, in 1.0 s.
+  - **After.** Every moved document was asked about and answered before its batch went out, none
+    unanswered in 24 batches: the 4 and 16 files of a rename and the 2 of a `sed -i`, each reported as
+    changed and handed over, with no nudge and no reload of Quartz.NET's core project. The caller
+    pulled at once after `sed -i` was clean 12 times of 12. The fixture's single-target `Hello.App` and
+    `Hello.Tests` still reloaded after a rename, in 1.1-1.3 s, as on Windows (C85).
+  - **The tests there.** `FileWatchBridgeTests` on `main` skip the move-over case (41 passed, 1
+    skipped). With the change, 55 of 55 pass, and with the question disabled the move-over case fails,
+    with the two that ask.
+
+## A reload for nothing (2026-12-07)
+
+Read in dotnet/roslyn at the pin's commit — `HostWorkspace/LoadedProject.cs`, and the BuildHost's
+`MSBuild/ProjectFile/ProjectFile.cs` and `ProjectInstanceReader.cs` — and in the .NET 10.0.404 SDK's
+`Sdks/Microsoft.NET.Sdk/Sdk/Sdk.targets`; then measured on Windows with Release builds of the change
+before and after, driving `mcp` over stdio on copies of `HelloSolution` and of this repository, whose
+projects have one target framework each. Upstream's later code was read on dotnet/roslyn's `main`.
+
+- **C93** **At the pin Roslyn reloads a project with one target framework for any watched-file entry
+  that matches its sources, whatever its type, and a multi-targeted project for none.**
+  - **One target framework.** `LoadedProject` watches its project's directory for `.cs`, `.cshtml` and
+    `.razor`, and `SourceFileCreatedOrDeletedChangeContext_FileChanged` raises `NeedsReload` for a path
+    that matches one of the project's `FileGlobs` ("TODO: we only should listen for add/removals
+    here"). The SDK's default `Compile Include="**/*.cs"` matches every source.
+  - **Several.** The BuildHost reads `FileGlobs` off the evaluation it was handed
+    (`ProjectInstanceReader.CreateProjectFileInfo`, `Project.GetAllGlobs()`), and
+    `ProjectFile.GetProjectFileInfosAsync` hands every target framework's reader the project's outer
+    evaluation. With `TargetFrameworks` set and `TargetFramework` not, that is the SDK's cross-targeting
+    build, which imports `Microsoft.NET.Sdk.BeforeCommonCrossTargeting.targets` instead of
+    `BeforeCommon.targets`, so never `Microsoft.NET.Sdk.DefaultItems.props`, where the `Compile` glob is.
+    No path matches, nothing reloads, and a new file waits for C33's nudge: C33 was observed on the
+    multi-targeted `Hello.Core`.
+  - **Nothing a request sees.** `LoadedProject.UpdateWithNewProjectInfoAsync` diffs documents,
+    references and the command line against what it last loaded and applies the differences in one
+    batch scope, so a reload that finds the same project changes nothing; it costs the design-time build.
+  - **Upstream** no longer reloads for a change: `aa3dce045` (2026-08-24, "Consider the type of file
+    change when we process file changes") returns early on `FileChangeKind.Changed`. It is newer than
+    the pin, so leaving a handed-over document out of the notification stops being needed once the pin
+    passes it, and does no harm after.
+  - **Measured, before and after leaving a handed-over document out.** A `renameSymbol` reloaded every
+    project with one target framework that it touched, 6 renames of 6: the fixture's `Hello.App` and
+    `Hello.Tests`, in 1.35-1.44 s, and this repository's `ClaudeRoslynLsp.csproj`, in 1.18-1.25 s. Left
+    out, none was. An outside write in place to a declaration and its caller in this repository
+    reloaded the project 6 times of 6, and then only on the first write. That write's events reached
+    the bridge after the tool had flushed, in both builds, a JIT build's first event; the timer's batch
+    carried them while the tool's file pull held the caller open, so its entry stayed (D129) and the
+    caller pulled at once was stale both times. The first pull after an edit took as long either way,
+    250-890 ms on this repository: a reload runs beside requests, not ahead of them, and what leaving
+    the entry out saves is the design-time build.

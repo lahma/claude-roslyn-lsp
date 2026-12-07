@@ -64,10 +64,13 @@ later on the fixture and up to 1.5 s later on Quartz.NET (C80), and the skill se
   are mutating notifications, ordered ahead of any later request (C81). 29 of 29 immediate pulls were
   clean, on the fixture, a Razor component and Quartz.NET.
 
-`Mcp/Tools/EditHandOver` does it in `RoslynToolContext.ApplyEditAsync`, after D21's notification, for
+`Mcp/Tools/EditHandOver` does it in `RoslynToolContext.ApplyEditAsync`, before D21's notification, for
 every `.cs`, `.razor` and `.cshtml` file rewritten in place, with the text read back from disk. A
 document already open is somebody's (D91, D112) and is left alone; an attached engine's opens go
-through the host's ledger like any other.
+through the host's ledger like any other. *Amended 2026-12-07 (C93):* the notification still counts
+each document handed over (`FileChange.HandedOver`) but does not name it to Roslyn, which at the pin
+would only reload a single-target project for it. It goes out even with nothing left in it, because
+through a shared host it is how the write is counted (D133), and Roslyn does nothing with an empty list.
 
 A created or deleted `.cs` file is another case. It joins or leaves its project only on the evaluation
 C33's nudge starts (C82), and an open would only make it a misc file (C28). Handing the old file over
@@ -103,11 +106,16 @@ in the bridge's batch and then 200 ms or more at Roslyn (C80). An MCP-only agent
 Cursor, writing with its own `Edit` tool or a shell — that pulled a caller straight after could be told
 that a symbol it had just added was missing. On Quartz.NET that happened to every first outside edit
 after a load pulled within 250 ms, and on the fixture to half of ten back-to-back renames (C84).
-- **The hand-over.** `Adapter/FileWatchBridge.Flush` sends `workspace/didChangeWatchedFiles` as before.
-  It then sends, for each changed `.cs`, `.razor` and `.cshtml` file, a `didOpen` with the text read back
-  from disk and a `didClose` at once (C81). The pair is posted with the document mirror held
-  (`DocumentMirror.PostWhileClosed`), so a client that opens the file then is either seen and the file
-  skipped, or posts its open after the close. Nothing in it counts as activity (D95).
+- **The hand-over.** `Adapter/FileWatchBridge.Flush` sends, for each changed `.cs`, `.razor` and
+  `.cshtml` file, a `didOpen` with the text read back from disk and a `didClose` at once (C81), then
+  `workspace/didChangeWatchedFiles` for the rest of the batch. The pair is posted with the document mirror
+  held (`DocumentMirror.PostWhileClosed`), so a client that opens the file then is either seen and the
+  file skipped, or posts its open after the close. Nothing in it counts as activity (D95). *Amended
+  2026-12-07 (C93):* a document handed over is left out of the notification, since Roslyn holds its text
+  and at the pin an entry would only reload its project if it has one target framework; one that was not
+  handed over, unreadable or opened meanwhile, keeps its entry, and a notification left empty is not
+  sent. An MCP rename and an outside write then stopped reloading the single-target projects they
+  touched, 1.2-1.4 s of design-time build each, with no first pull slower or staler (C93).
 - **What it skips.** A workspace that has not loaded, which reads the disk anyway and would put a
   document opened early in misc files (C28). A batch that adds or removes a document: handing over the
   file a type left would lose the type before C33's nudge adds the file it moved into, where the
@@ -122,10 +130,10 @@ after a load pulled within 250 ms, and on the fixture to half of ten back-to-bac
   nothing. A path created first or gone at the end keeps its events. Measured: an MCP rename no longer
   draws a reload of the projects it touched (Quartz.NET's core project, 1.9-2.2 s a rename), and a
   caller pulled straight after `sed -i` was clean 12 times of 12 where it had been stale every time.
-  Two costs stay. Roslyn's own watch reloads some projects, the fixture's single-target ones, on any
-  change to their sources, whatever the bridge says (C85). And an MCP edit is handed over twice, by
-  D128 and then by the watcher, which made the first Quartz.NET pull after a rename 437-1,109 ms
-  against 328-750 ms.
+  Roslyn's own watch still reloaded the fixture's single-target projects for any entry (C85), until a
+  handed-over document was left out of the notification (C93). One cost stays: an MCP edit is handed
+  over twice, by D128 and then by the watcher, which made the first Quartz.NET pull after a rename
+  437-1,109 ms against 328-750 ms.
 - **On Linux** (amended 2026-12-07, C92) the same move reaches the watcher as the target created and
   nothing deleted (C85), which alone cannot be told from a new file. So when a document is moved into
   place with no deletion of it in the batch, the bridge asks Roslyn at once whether a project holds it

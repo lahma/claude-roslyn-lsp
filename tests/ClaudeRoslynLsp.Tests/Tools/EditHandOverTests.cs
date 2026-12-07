@@ -49,17 +49,26 @@ public class EditHandOverTests
         Assert.That(result.Applied, Is.True);
         Assert.That(result.Note, Is.EqualTo(EditResult.AppliedNote));
 
-        // Told first, then each document opened and closed at once, in Roslyn's queue (C81).
+        // Each document opened and closed at once, in Roslyn's queue (C81), then the notification, which
+        // counts both writes and names neither to Roslyn (C93).
         Assert.That(
             engine.Calls.Where(call => call is nameof(FakeRoslynEngine.NotifyFilesChangedAsync)
                 or nameof(FakeRoslynEngine.OpenDocumentAsync) or nameof(FakeRoslynEngine.CloseDocumentAsync)),
             Is.EqualTo(new[]
             {
+                nameof(FakeRoslynEngine.OpenDocumentAsync),
+                nameof(FakeRoslynEngine.CloseDocumentAsync),
+                nameof(FakeRoslynEngine.OpenDocumentAsync),
+                nameof(FakeRoslynEngine.CloseDocumentAsync),
                 nameof(FakeRoslynEngine.NotifyFilesChangedAsync),
-                nameof(FakeRoslynEngine.OpenDocumentAsync),
-                nameof(FakeRoslynEngine.CloseDocumentAsync),
-                nameof(FakeRoslynEngine.OpenDocumentAsync),
-                nameof(FakeRoslynEngine.CloseDocumentAsync),
+            }));
+
+        Assert.That(
+            engine.NotifiedChanges,
+            Is.EquivalentTo(new[]
+            {
+                new FileChange(WorkspacePathGuard.ToUri(declaration), FileChangeType.Changed, HandedOver: true),
+                new FileChange(WorkspacePathGuard.ToUri(component), FileChangeType.Changed, HandedOver: true),
             }));
 
         Assert.That(
@@ -115,6 +124,15 @@ public class EditHandOverTests
         // D91, D112: its text is the client's, and closing it would revert the client's buffer.
         Assert.That(engine.OpenedTexts.Select(opened => opened.Uri), Is.EqualTo(new[] { WorkspacePathGuard.ToUri(other) }));
         Assert.That(engine.OpenDocuments, Is.EqualTo(new[] { WorkspacePathGuard.ToUri(held) }));
+
+        // What was not handed over is still named to Roslyn (C93).
+        Assert.That(
+            engine.NotifiedChanges,
+            Is.EquivalentTo(new[]
+            {
+                new FileChange(WorkspacePathGuard.ToUri(held), FileChangeType.Changed),
+                new FileChange(WorkspacePathGuard.ToUri(other), FileChangeType.Changed, HandedOver: true),
+            }));
     }
 
     [Test]
@@ -149,9 +167,11 @@ public class EditHandOverTests
             preview: false,
             Cancellation);
 
-        // Opened as "csharp", it would become a misc-files document of its own (C28).
+        // Opened as "csharp", it would become a misc-files document of its own (C28); so it is named to
+        // Roslyn as before (C93).
         Assert.That(result.Applied, Is.True);
         Assert.That(engine.OpenedTexts, Is.Empty);
+        Assert.That(engine.NotifiedChanges, Is.EqualTo(new[] { new FileChange(WorkspacePathGuard.ToUri(notes), FileChangeType.Changed) }));
     }
 
     [Test]

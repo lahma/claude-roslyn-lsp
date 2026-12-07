@@ -1572,6 +1572,13 @@ internal sealed partial class OwnedRoslynEngine
 
         foreach (var change in changes)
         {
+            if (change.HandedOver)
+            {
+                // Roslyn holds its text already (D128), and at the pin an entry for it would only reload
+                // a single-target project (C93).
+                continue;
+            }
+
             events.Add(new FileEventShape { Uri = change.Uri, Type = (int) change.Type });
 
             // C33: a Created event for a new .cs file does nothing at all. What makes Roslyn
@@ -1593,6 +1600,8 @@ internal sealed partial class OwnedRoslynEngine
             });
         }
 
+        // Sent even with nothing left in it: through a shared host this notification is how the write is
+        // counted (D133), and Roslyn does nothing with an empty list.
         Notify(JsonRpcErrors.Notification(
             "workspace/didChangeWatchedFiles",
             JsonSerializer.SerializeToUtf8Bytes(

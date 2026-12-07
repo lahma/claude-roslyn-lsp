@@ -54,9 +54,12 @@ public class OwnedRoslynEngineChangeCountTests
             await File.WriteAllTextAsync(calculator, "class Calculator { int saved; }\n", Cancellation);
 
             await SessionHarness.WaitAsync(() => engine.ChangeCount > before, Cancellation);
+
+            // The batch told Roslyn by handing the document over (D129), which leaves it out of the
+            // watched-file notification (C93).
             Assert.That(
                 factory.Latest!.ReceivedMethods,
-                Has.Some.EqualTo("workspace/didChangeWatchedFiles"),
+                Has.Some.EqualTo("textDocument/didOpen"),
                 "the count moved for the batch that told Roslyn");
             Assert.That(engine.BuildInputCount, Is.GreaterThan(builds), "the build count did not move with the change count");
         }

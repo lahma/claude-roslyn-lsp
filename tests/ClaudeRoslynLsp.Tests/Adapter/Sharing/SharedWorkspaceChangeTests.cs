@@ -161,6 +161,42 @@ public class SharedWorkspaceChangeTests
     }
 
     /// <summary>
+    /// <c>mcp</c> hosts: an attached engine's write whose every document it handed over (D128) still moves the
+    /// hosting engine's count. The engine names no document to Roslyn (C93), and the host counts the write by the
+    /// notification, which goes out with nothing in it (D133).
+    /// </summary>
+    [Test]
+    public async Task AnAttachedEnginesWriteItHandedOverStillMovesTheHostsCount()
+    {
+        using var home = TempWorkspace.Create("change-handed-mcp");
+        var shared = Shared.In(home);
+
+        await using var host = await HostEngineAsync(shared, home);
+        await using var attached = await AttachEngineAsync(shared, home);
+
+        var before = host.Engine.ChangeCount;
+
+        await attached.NotifyFilesChangedAsync(
+            [new FileChange(shared.CalculatorUri, FileChangeType.Changed, HandedOver: true)],
+            Cancellation);
+
+        await SessionHarness.WaitAsync(() => host.Engine.ChangeCount > before, Cancellation);
+
+        var notifications = host.Backend.Latest!.ReceivedMessages
+            .Where(message => message.Contains("workspace/didChangeWatchedFiles", StringComparison.Ordinal))
+            .ToArray();
+
+        Assert.That(
+            notifications,
+            Has.Some.Matches<string>(message => message != null && message.Contains("\"changes\":[]", StringComparison.Ordinal)),
+            "the write's notification did not reach Roslyn, empty");
+        Assert.That(
+            notifications,
+            Has.None.Matches<string>(message => message != null && message.Contains(shared.CalculatorUri, StringComparison.Ordinal)),
+            "the handed-over document was named to Roslyn, which reloads a single-target project for it");
+    }
+
+    /// <summary>
     /// <c>lsp</c> hosts: its own client's edit goes straight to Roslyn, and reaches the attached engine as the
     /// host's announcement — the only word of it the engine gets — so the engine's finished run is built again.
     /// </summary>

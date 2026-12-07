@@ -204,13 +204,14 @@ internal sealed class RoslynToolContext
         // Everything the cache remembered was computed against files this write has just changed.
         Cache.Clear();
 
-        await Engine.NotifyFilesChangedAsync(FileChangesOf(changed), cancellationToken).ConfigureAwait(false);
+        // D128: a watched-file event reaches Roslyn's workspace a few hundred milliseconds later (C80),
+        // and the next tool call is usually sooner. So the rewritten documents are handed over now, in
+        // Roslyn's queue (C81); the notification then leaves them out, because at the pin an entry for
+        // one only reloads its project (C93), and the answer waits for created and deleted files to be
+        // in or out of every framework's project (C82, C83).
+        var handedOver = await EditHandOver.HandOverAsync(Engine, changed).ConfigureAwait(false);
 
-        // D128: the watcher event above reaches Roslyn's workspace a few hundred milliseconds later
-        // (C80), and the next tool call is usually sooner. So the rewritten documents are handed over
-        // now, in Roslyn's queue (C81), and the answer waits for created and deleted files to be in
-        // or out of every framework's project (C82, C83).
-        await EditHandOver.HandOverAsync(Engine, changed).ConfigureAwait(false);
+        await Engine.NotifyFilesChangedAsync(FileChangesOf(changed, handedOver), cancellationToken).ConfigureAwait(false);
 
         var lagging = await EditHandOver
             .AwaitProjectsAsync(Engine, changed, Guard, ProjectCatchUpBudget, cancellationToken)
@@ -301,7 +302,7 @@ internal sealed class RoslynToolContext
         }
     }
 
-    private static List<FileChange> FileChangesOf(IReadOnlyList<PlannedFile> files)
+    private static List<FileChange> FileChangesOf(IReadOnlyList<PlannedFile> files, IReadOnlySet<string> handedOver)
     {
         var changes = new List<FileChange>(files.Count + 1);
 
@@ -321,7 +322,9 @@ internal sealed class RoslynToolContext
                 _ => FileChangeType.Changed,
             };
 
-            changes.Add(new FileChange(WorkspacePathGuard.ToUri(file.Path), type));
+            var uri = WorkspacePathGuard.ToUri(file.Path);
+
+            changes.Add(new FileChange(uri, type, HandedOver: type == FileChangeType.Changed && handedOver.Contains(uri)));
         }
 
         return changes;

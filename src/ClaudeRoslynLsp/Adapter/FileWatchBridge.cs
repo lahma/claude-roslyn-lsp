@@ -23,11 +23,12 @@ namespace ClaudeRoslynLsp.Adapter;
 /// </para>
 /// <para>
 /// <b>The C33 rule is the whole reason this is more than a loop over FileSystemWatcher.</b> A
-/// <c>Created</c> event for a new <c>.cs</c> file does <em>nothing</em> — Roslyn takes it and
-/// carries on, and the new type stays invisible. What makes it re-evaluate is a <c>Changed</c> event
-/// for the owning <c>.csproj</c>, even with the project file untouched on disk; the symbol then
-/// appears 1.6-2.1 s later. So every appearance or disappearance of a <c>.cs</c> file is
-/// accompanied by a synthetic <c>Changed</c> for the nearest project file above it. That single
+/// <c>Created</c> event for a new <c>.cs</c> file in a multi-targeted project does <em>nothing</em> —
+/// Roslyn takes it and carries on, and the new type stays invisible (C93 has why). What makes it
+/// re-evaluate is a <c>Changed</c> event for the owning <c>.csproj</c>, even with the project file
+/// untouched on disk; the symbol then appears 1.6-2.1 s later. So every appearance or disappearance
+/// of a <c>.cs</c> file is accompanied by a synthetic <c>Changed</c> for the nearest project file
+/// above it, which a project with one target framework does not need and does no harm to. That single
 /// mapping is the difference between "a file created by Bash is found" and "restart your editor".
 /// </para>
 /// <para>
@@ -57,12 +58,13 @@ namespace ClaudeRoslynLsp.Adapter;
 /// owner moves its build count on it, and not the count of changes to the text Roslyn answers from (D133).
 /// </para>
 /// <para>
-/// <b>A changed document is also handed over as text (D129).</b> Roslyn reloads a closed file
-/// 200 ms after the notification, outside its request queue (C80), so the batch is followed by a
-/// <c>didOpen</c> carrying each changed document's text and a <c>didClose</c> at once, which Roslyn
-/// orders ahead of the next request (C81) — at most <see cref="MaxHandOver"/> of them, only in a
-/// loaded workspace, and never in a batch that adds or removes a document (C82). <see cref="Flush"/>
-/// sends a pending batch now, for a caller about to ask Roslyn something.
+/// <b>A changed document is handed over as text (D129).</b> Roslyn reloads a closed file 200 ms
+/// after the notification, outside its request queue (C80), so each changed document's text goes to it
+/// as a <c>didOpen</c> and a <c>didClose</c> at once, which Roslyn orders ahead of the next request
+/// (C81) — at most <see cref="MaxHandOver"/> of them, only in a loaded workspace, and never in a batch
+/// that adds or removes a document (C82) — and the batch's notification leaves those documents out,
+/// since an entry would only reload their project (C93). <see cref="Flush"/> sends a pending batch
+/// now, for a caller about to ask Roslyn something.
 /// </para>
 /// </remarks>
 internal sealed partial class FileWatchBridge : IDisposable
@@ -973,8 +975,8 @@ internal sealed partial class FileWatchBridge : IDisposable
     }
 
     /// <summary>
-    /// Sends the pending batch as one <c>workspace/didChangeWatchedFiles</c>, followed by the hand-over
-    /// of its changed documents, now rather than when the batch window ends.
+    /// Sends the pending batch — the hand-over of its changed documents, then one
+    /// <c>workspace/didChangeWatchedFiles</c> for the rest — now rather than when the batch window ends.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -1025,10 +1027,19 @@ internal sealed partial class FileWatchBridge : IDisposable
 
             var batch = WithProjectNudges(ReportReplacedAsChanged(pending, membership));
 
-            _channel.NotifyServer(BuildNotification(batch));
-            Log.Sent(_logger, batch.Count);
+            // The hand-over first, and the notification without what it handed over (C93): Roslyn holds
+            // those documents' text now, and an entry for one would only reload its project.
+            var handedOver = HandOver(batch);
+            var notified = handedOver.Count == 0
+                ? batch
+                : batch.FindAll(change => !(change.Type == Changed && handedOver.Contains(change.Uri)));
 
-            HandOver(batch);
+            if (notified.Count > 0)
+            {
+                _channel.NotifyServer(BuildNotification(notified));
+            }
+
+            Log.Sent(_logger, notified.Count);
 
             projectFilesChanged = batch.Exists(x => x.IsProjectFile);
         }
@@ -1272,7 +1283,7 @@ internal sealed partial class FileWatchBridge : IDisposable
     /// an agent's own <c>Edit</c> tool, a shell, another editor. Both notifications mutate Roslyn's
     /// solution, so its queue runs them ahead of any request sent after them, and the close gives the
     /// document a loader over the file rather than reverting it. The text is read back from the disk
-    /// for that reason, and a file that cannot be read is left to the notification already sent.
+    /// for that reason, and a file that cannot be read is left to the notification's entry.
     /// </para>
     /// <para>
     /// Three cases hand nothing over. A workspace that has not loaded, because it is reading the disk
@@ -1290,35 +1301,42 @@ internal sealed partial class FileWatchBridge : IDisposable
     /// moment cannot have its open closed under it (<see cref="DocumentMirror.PostWhileClosed"/>).
     /// Nothing here counts as activity (D95): the watcher reports whoever wrote the file.
     /// </para>
+    /// <para>
+    /// It runs before the batch's notification, which then leaves out each document handed over (C93):
+    /// at the pin, Roslyn reloads a single-target project for any entry that matches its sources,
+    /// whatever its type, and the entry has nothing else to tell a workspace that holds the text. What
+    /// was not handed over — unreadable, or opened by a client in the meantime — keeps its entry.
+    /// </para>
     /// </remarks>
-    /// <param name="batch">The batch just sent.</param>
-    private void HandOver(List<FileChange> batch)
+    /// <param name="batch">The batch about to be sent.</param>
+    /// <returns>The URIs of the documents handed over; empty when none was.</returns>
+    private HashSet<string> HandOver(List<FileChange> batch)
     {
+        var handed = new HashSet<string>(StringComparer.Ordinal);
+
         if (_channel.Readiness != ReadinessState.ProjectsLoaded)
         {
-            return;
+            return handed;
         }
 
         if (batch.Exists(change => change.Type != Changed && IsSourceDocument(change.Path)))
         {
             Log.HandOverSkippedForMembership(_logger);
-            return;
+            return handed;
         }
 
         var documents = batch.FindAll(change => change.Type == Changed && IsSourceDocument(change.Path));
 
         if (documents.Count == 0)
         {
-            return;
+            return handed;
         }
 
         if (documents.Count > MaxHandOver)
         {
             Log.HandOverSkippedForSize(_logger, documents.Count, MaxHandOver);
-            return;
+            return handed;
         }
-
-        var handed = 0;
 
         foreach (var change in documents)
         {
@@ -1330,8 +1348,8 @@ internal sealed partial class FileWatchBridge : IDisposable
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
-                // Gone, or still being written: the notification already sent is all there is to say,
-                // and the write that finishes it raises another event.
+                // Gone, or still being written: the notification's entry is all there is to say, and the
+                // write that finishes it raises another event.
                 continue;
             }
 
@@ -1344,11 +1362,12 @@ internal sealed partial class FileWatchBridge : IDisposable
                     _channel.NotifyServer(close);
                 }))
             {
-                handed++;
+                handed.Add(change.Uri);
             }
         }
 
-        Log.HandedOver(_logger, handed);
+        Log.HandedOver(_logger, handed.Count);
+        return handed;
     }
 
     /// <summary>Renders the batch.</summary>

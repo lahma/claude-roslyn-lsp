@@ -515,7 +515,11 @@ internal enum FileChangeType
 /// <summary>One watched-file change.</summary>
 /// <param name="Uri">The file's <c>file:</c> URI.</param>
 /// <param name="Type">What happened to it.</param>
-internal readonly record struct FileChange(string Uri, FileChangeType Type);
+/// <param name="HandedOver">
+/// Whether the document was already handed to Roslyn as text (D128), so that the notification leaves
+/// it out (C93); the change still counts.
+/// </param>
+internal readonly record struct FileChange(string Uri, FileChangeType Type, bool HandedOver = false);
 
 /// <summary>
 /// Which documents Roslyn computes diagnostics for.

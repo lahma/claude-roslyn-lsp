@@ -966,7 +966,7 @@ dotnet/runtime's `FileSystemWatcher.Linux.cs` on `release/10.0`.
   - **Linux.** The same move is `IN_MOVED_FROM` for the temporary name and `IN_MOVED_TO` for the
     target, one cookie, and no `IN_DELETE`; GNU `sed -i` likewise, through a `sedXXXXXX` file. .NET
     pairs the two into `Renamed`, which the bridge reports as a creation alone, indistinguishable from
-    a new file without knowing the target was there.
+    a new file without knowing the target was there. C92 is how the bridge knows.
   - **Roslyn.** `FileChangeContext.WatchedFilesHandler_OnNotificationRaised` raises `FileChanged` with
     each entry's path and never reads its `type`. A deletion and a creation of a document Roslyn holds
     therefore do what one `Changed` does; the difference is C33's nudge, which the pair draws from the
@@ -1096,3 +1096,32 @@ commit 3aeb96c9: `src/LanguageServer/Microsoft.CodeAnalysis.LanguageServer/Testi
   range with no test method — the `using` lines of `ShapeTests.cs`, all of `Calculator.cs` — built the
   project first, then answered `No test methods found in requested range` as discovery's second
   message and `[]`, in 0.6-0.7 s on a warm build.
+
+## A replacement on Linux (2026-12-07)
+
+Observed against the pin in WSL2 (Ubuntu, kernel 6.18, ext4), with the .NET 10.0.404 SDK and
+`DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1`, the distribution having no ICU. Release builds of `main`
+(`6da4f01`) and of the change, driving `mcp` over stdio with C85's probe on copies of `HelloSolution`
+and Quartz.NET, GNU `sed -i` the outside writer; and `FileWatchBridgeTests` run there. D129's second
+amendment is built on it.
+
+- **C92** **On Linux a file replaced in place is told from a new one by asking Roslyn, before the
+  watcher's notification goes out, whether a project holds its path.**
+  - **The question.** `textDocument/_vs_getProjectContexts` (C83), asked when the watcher reports a
+    document moved into place and no deletion of it. Roslyn has not been told of the move, so it answers
+    from the workspace before it: one context that is not the misc-files project means the path was a
+    document of the solution, and the move replaced it; `null` means a new file.
+  - **Before, on `main`.** GNU `sed -i` on a declaration and a caller reached the bridge as two
+    creations: C33's nudge, no hand-over, the project reloaded each time in 0.6-1.1 s, and the caller
+    pulled at once stale 6 times of 6 on each solution, CS1061 on the fixture and five CS0117 on
+    Quartz.NET. The watcher's batch after a `renameSymbol` was seven entries on the fixture and 17 on
+    Quartz.NET, the documents' creations and a nudge per project, and Quartz.NET's core project
+    reloaded after each, in 1.0 s.
+  - **After.** Every moved document was asked about and answered before its batch went out, none
+    unanswered in 24 batches: the 4 and 16 files of a rename and the 2 of a `sed -i`, each reported as
+    changed and handed over, with no nudge and no reload of Quartz.NET's core project. The caller
+    pulled at once after `sed -i` was clean 12 times of 12. The fixture's single-target `Hello.App` and
+    `Hello.Tests` still reloaded after a rename, in 1.1-1.3 s, as on Windows (C85).
+  - **The tests there.** `FileWatchBridgeTests` on `main` skip the move-over case (41 passed, 1
+    skipped). With the change, 55 of 55 pass, and with the question disabled the move-over case fails,
+    with the two that ask.

@@ -19,7 +19,7 @@ internal sealed class StubAdapterChannel : IAdapterChannel
     private readonly List<JsonElement> _toClient = [];
     private readonly List<JsonElement> _toServer = [];
     private readonly List<(string Method, JsonElement Params)> _asked = [];
-    private readonly Queue<Func<string, JsonElement>> _answers = new();
+    private readonly Queue<Func<string, Task<JsonElement>>> _answers = new();
 
     /// <inheritdoc />
     public bool BackendConnected { get; set; } = true;
@@ -74,7 +74,7 @@ internal sealed class StubAdapterChannel : IAdapterChannel
 
         lock (_gate)
         {
-            _answers.Enqueue(_ => element);
+            _answers.Enqueue(_ => Task.FromResult(element));
         }
     }
 
@@ -84,8 +84,23 @@ internal sealed class StubAdapterChannel : IAdapterChannel
     {
         lock (_gate)
         {
-            _answers.Enqueue(method => throw new RoslynRequestException(method, code, "scripted refusal"));
+            _answers.Enqueue(method =>
+                Task.FromException<JsonElement>(new RoslynRequestException(method, code, "scripted refusal")));
         }
+    }
+
+    /// <summary>Queues one answer that arrives only when the test completes it, for a question still open.</summary>
+    /// <returns>What the next request waits on.</returns>
+    public TaskCompletionSource<JsonElement> HoldNextAnswer()
+    {
+        var answer = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        lock (_gate)
+        {
+            _answers.Enqueue(_ => answer.Task);
+        }
+
+        return answer;
     }
 
     /// <inheritdoc />
@@ -102,7 +117,7 @@ internal sealed class StubAdapterChannel : IAdapterChannel
     /// <inheritdoc />
     public Task<JsonElement> AskAsync(string method, ReadOnlyMemory<byte> rawParams, CancellationToken cancellationToken)
     {
-        Func<string, JsonElement>? answer;
+        Func<string, Task<JsonElement>>? answer;
 
         lock (_gate)
         {
@@ -110,19 +125,9 @@ internal sealed class StubAdapterChannel : IAdapterChannel
             answer = _answers.Count > 0 ? _answers.Dequeue() : null;
         }
 
-        if (answer is null)
-        {
-            return Task.FromResult(JsonDocument.Parse("""{"kind":"full","items":[]}""").RootElement.Clone());
-        }
-
-        try
-        {
-            return Task.FromResult(answer(method));
-        }
-        catch (RoslynRequestException exception)
-        {
-            return Task.FromException<JsonElement>(exception);
-        }
+        return answer is null
+            ? Task.FromResult(JsonDocument.Parse("""{"kind":"full","items":[]}""").RootElement.Clone())
+            : answer(method);
     }
 
     /// <summary>Waits until at least <paramref name="count"/> notifications have reached the client.</summary>

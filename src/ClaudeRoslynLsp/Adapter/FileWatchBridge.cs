@@ -36,7 +36,10 @@ namespace ClaudeRoslynLsp.Adapter;
 /// a Windows watcher as a deletion and a creation of the same path. Reported as that, it would cost a
 /// project reload for a file set that did not change, and keep the batch from being handed over; so a
 /// path a batch deleted and created again, which was there before and is there when the batch goes
-/// out, is reported once, as changed (<see cref="ReportReplacedAsChanged"/>).
+/// out, is reported once, as changed (<see cref="ReportReplacedAsChanged"/>). A Linux watcher reports
+/// the same move as the move alone, the target created and nothing deleted (C85), so a document moved
+/// into place with no deletion before it is asked about: Roslyn says whether a project already holds
+/// it (C92), and one that does was replaced too.
 /// </para>
 /// <para>
 /// <b>113 of Roslyn's watchers are one per reference assembly under the NuGet cache</b> (C32), and
@@ -135,6 +138,21 @@ internal sealed partial class FileWatchBridge : IDisposable
     /// </remarks>
     internal const int MaxHandOver = 64;
 
+    /// <summary>
+    /// How long <see cref="FlushAsync"/> waits for Roslyn to say whether a project holds a document moved
+    /// into place (C92).
+    /// </summary>
+    /// <remarks>
+    /// The question is asked as the event arrives, and Roslyn answers it in a few milliseconds, so a tool
+    /// that flushes finds it answered unless it asked the moment the file moved or Roslyn is busy. What
+    /// is not answered in time keeps its creation and the project nudge: a project reload, never a new
+    /// file left out of its project.
+    /// </remarks>
+    internal static readonly TimeSpan MembershipBudget = TimeSpan.FromSeconds(1);
+
+    /// <summary>Roslyn's request for the projects, one per target framework, that hold a document (C83).</summary>
+    private const string ProjectContextsMethod = "textDocument/_vs_getProjectContexts";
+
     /// <summary>LSP <c>FileChangeType.Created</c>.</summary>
     internal const int Created = 1;
 
@@ -176,6 +194,12 @@ internal sealed partial class FileWatchBridge : IDisposable
     private readonly List<FileSystemWatcher> _watchers = [];
     private readonly List<FileChange> _pending = [];
     private readonly HashSet<string> _pendingKeys = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// For each document of the pending batch moved into place with no deletion before it, whether a
+    /// project held it when the move was reported (C92); a question that fails answers false.
+    /// </summary>
+    private readonly Dictionary<string, Task<bool>> _membership = new(StringComparer.Ordinal);
 
     private readonly Func<string?> _rootSource;
     private readonly DocumentMirror _mirror;
@@ -732,9 +756,10 @@ internal sealed partial class FileWatchBridge : IDisposable
             watcher.Renamed += (_, e) =>
             {
                 // A rename is a disappearance and an appearance, and Roslyn has no other way to
-                // learn that the old name is gone.
+                // learn that the old name is gone. The new name may have replaced a file, which only
+                // Windows reports (C85).
                 OnEvent(e.OldFullPath, Deleted, patterns, target.Directory);
-                OnEvent(e.FullPath, Created, patterns, target.Directory);
+                OnEvent(e.FullPath, Created, patterns, target.Directory, movedIntoPlace: true);
             };
 
             watcher.Error += (_, e) =>
@@ -758,7 +783,12 @@ internal sealed partial class FileWatchBridge : IDisposable
     }
 
     /// <summary>Filters one filesystem event and queues what survives.</summary>
-    private void OnEvent(string fullPath, int changeType, IReadOnlyList<string> patterns, string baseDirectory)
+    private void OnEvent(
+        string fullPath,
+        int changeType,
+        IReadOnlyList<string> patterns,
+        string baseDirectory,
+        bool movedIntoPlace = false)
     {
         if (IsExcluded(fullPath))
         {
@@ -772,13 +802,17 @@ internal sealed partial class FileWatchBridge : IDisposable
             return;
         }
 
-        Enqueue(fullPath, changeType);
+        Enqueue(fullPath, changeType, movedIntoPlace);
     }
 
     /// <summary>Adds a change to the batch; the C33 project nudge is added when the batch goes out.</summary>
     /// <param name="fullPath">The file.</param>
     /// <param name="changeType">The LSP change type.</param>
-    private void Enqueue(string fullPath, int changeType)
+    /// <param name="movedIntoPlace">
+    /// Set for the new name of a rename, which may have replaced a file without a deletion being reported
+    /// (C85): a document gets its membership question (<see cref="AskWhetherHeldAsync"/>).
+    /// </param>
+    private void Enqueue(string fullPath, int changeType, bool movedIntoPlace = false)
     {
         if (UriOf(fullPath) is not { } uri)
         {
@@ -797,11 +831,30 @@ internal sealed partial class FileWatchBridge : IDisposable
 
         var isProjectFile = IsProjectFile(fullPath);
 
+        // Only a loaded workspace can say which documents its projects hold; before that the creation
+        // and its nudge stand, as they always did.
+        var askable = movedIntoPlace
+                      && IsSourceDocument(fullPath)
+                      && _channel.BackendConnected
+                      && _channel.Readiness == ReadinessState.ProjectsLoaded;
+
+        TaskCompletionSource<bool>? question = null;
+
         lock (_lock)
         {
             if (_disposed)
             {
                 return;
+            }
+
+            // A deletion of the same path already in the batch is the Windows report of a replacement,
+            // which ReportReplacedAsChanged reads without asking anybody.
+            if (askable
+                && !_membership.ContainsKey(uri)
+                && !_pending.Exists(change => change.Type == Deleted && string.Equals(change.Uri, uri, StringComparison.Ordinal)))
+            {
+                question = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                _membership[uri] = question.Task;
             }
 
             if (_pendingKeys.Add(uri + "\0" + changeType))
@@ -818,7 +871,105 @@ internal sealed partial class FileWatchBridge : IDisposable
             _batchTimer.Change(BatchWindow, Timeout.InfiniteTimeSpan);
         }
 
+        if (question is not null)
+        {
+            // Asked outside the lock, because the question goes through the owner's request plumbing.
+            _ = AnswerAsync(uri, question);
+        }
+
         ChangeObserved?.Invoke(uri, changeType);
+    }
+
+    /// <summary>Asks Roslyn about a document moved into place and records the answer; never throws.</summary>
+    /// <param name="uri">The document.</param>
+    /// <param name="question">Completed with the answer: true when a project holds the document.</param>
+    private async Task AnswerAsync(string uri, TaskCompletionSource<bool> question)
+    {
+        var held = false;
+
+        try
+        {
+            held = await AskWhetherHeldAsync(uri).ConfigureAwait(false);
+        }
+        finally
+        {
+            question.TrySetResult(held);
+        }
+    }
+
+    /// <summary>
+    /// Whether one of the solution's projects holds a document now, as Roslyn's
+    /// <c>textDocument/_vs_getProjectContexts</c> answers it (C83, C92).
+    /// </summary>
+    /// <remarks>
+    /// Asked when a document is moved into place and nothing reported it deleted, which is how a Linux
+    /// watcher reports a temporary file moved over it (C85). The watcher's notification has not gone
+    /// out yet, so Roslyn answers from the workspace as it was before the move: a project that holds the
+    /// path held it before, and the move replaced the file. That is the question C33's nudge exists for,
+    /// asked of the one party that knows. No answer — an error, no backend — is "not known to be held",
+    /// which keeps the creation and the nudge.
+    /// </remarks>
+    /// <param name="uri">The document.</param>
+    private async Task<bool> AskWhetherHeldAsync(string uri)
+    {
+        try
+        {
+            var answer = await _channel
+                .AskAsync(ProjectContextsMethod, BuildProjectContextsParams(uri), CancellationToken.None)
+                .ConfigureAwait(false);
+
+            return HeldByAProject(answer);
+        }
+        catch (Exception exception) when (exception is RoslynRequestException or IOException or OperationCanceledException)
+        {
+            Log.MembershipNotAnswered(_logger, uri, exception.Message);
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Whether an answer to <c>textDocument/_vs_getProjectContexts</c> names a project of the solution:
+    /// <c>null</c> is none, and Roslyn's misc-files project does not count (C28, C83).
+    /// </summary>
+    /// <param name="answer">The <c>result</c> Roslyn sent.</param>
+    internal static bool HeldByAProject(JsonElement answer)
+    {
+        if (answer.ValueKind != JsonValueKind.Object
+            || !answer.TryGetProperty("_vs_projectContexts"u8, out var contexts)
+            || contexts.ValueKind != JsonValueKind.Array)
+        {
+            return false;
+        }
+
+        foreach (var context in contexts.EnumerateArray())
+        {
+            if (context.ValueKind == JsonValueKind.Object
+                && !(context.TryGetProperty("_vs_is_miscellaneous"u8, out var miscellaneous)
+                     && miscellaneous.ValueKind == JsonValueKind.True))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>The parameters of <c>textDocument/_vs_getProjectContexts</c>, of which Roslyn reads the URI.</summary>
+    private static byte[] BuildProjectContextsParams(string uri)
+    {
+        var buffer = new ArrayBufferWriter<byte>(64 + uri.Length);
+
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartObject();
+            writer.WritePropertyName("_vs_textDocument"u8);
+            writer.WriteStartObject();
+            writer.WriteString("uri"u8, uri);
+            writer.WriteEndObject();
+            writer.WriteEndObject();
+        }
+
+        return buffer.WrittenSpan.ToArray();
     }
 
     /// <summary>
@@ -845,6 +996,7 @@ internal sealed partial class FileWatchBridge : IDisposable
         lock (_flushLock)
         {
             FileChange[] pending;
+            Dictionary<string, Task<bool>>? membership = null;
 
             lock (_lock)
             {
@@ -856,6 +1008,12 @@ internal sealed partial class FileWatchBridge : IDisposable
                 pending = [.. _pending];
                 _pending.Clear();
                 _pendingKeys.Clear();
+
+                if (_membership.Count > 0)
+                {
+                    membership = new Dictionary<string, Task<bool>>(_membership, StringComparer.Ordinal);
+                    _membership.Clear();
+                }
             }
 
             if (!_channel.BackendConnected)
@@ -865,7 +1023,7 @@ internal sealed partial class FileWatchBridge : IDisposable
                 return;
             }
 
-            var batch = WithProjectNudges(ReportReplacedAsChanged(pending));
+            var batch = WithProjectNudges(ReportReplacedAsChanged(pending, membership));
 
             _channel.NotifyServer(BuildNotification(batch));
             Log.Sent(_logger, batch.Count);
@@ -882,26 +1040,67 @@ internal sealed partial class FileWatchBridge : IDisposable
     }
 
     /// <summary>
-    /// Reports each file the batch deleted and created again, and which is there now, as changed: it
-    /// was replaced in place (C85).
+    /// <see cref="Flush"/>, after waiting up to <see cref="MembershipBudget"/> for Roslyn to say whether a
+    /// project holds each document of the batch that was moved into place (C92).
+    /// </summary>
+    /// <remarks>
+    /// For a caller that is about to ask Roslyn something and can wait (D129): the MCP engine before every
+    /// tool. A question still open is the case where waiting pays, a file moved the moment before the
+    /// call; it costs nothing when none is. The timer and the shared host's flush do not wait: a question
+    /// they find open keeps its creation and the nudge.
+    /// </remarks>
+    /// <param name="cancellationToken">Cancels the wait; the batch is then left for the next flush.</param>
+    internal async Task FlushAsync(CancellationToken cancellationToken)
+    {
+        Task<bool>[] open;
+
+        lock (_lock)
+        {
+            open = _membership.Count == 0 ? [] : [.. _membership.Values.Where(question => !question.IsCompleted)];
+        }
+
+        if (open.Length > 0)
+        {
+            try
+            {
+                await Task.WhenAll(open).WaitAsync(MembershipBudget, _time, cancellationToken).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                // What is still unanswered keeps its creation and the nudge.
+            }
+        }
+
+        Flush();
+    }
+
+    /// <summary>
+    /// Reports each file the batch replaced in place, and which is there now, as changed (C85, C92).
     /// </summary>
     /// <remarks>
     /// <para>
     /// Decided when the batch goes out rather than as the events arrive, because whether the file is
     /// there is the question, and the creation that answers it can come after the deletion by any
-    /// time inside the window. The path's first event in the batch says whether it was there before:
-    /// a deletion or a change means it was, and only then is it a replacement. A file that is new to
-    /// Roslyn — created first, whatever happened after — or gone at the end keeps its events, and the
-    /// C33 nudge with them, as before.
+    /// time inside the window. A file was replaced when it was there before the batch, which shows in
+    /// one of two ways:
     /// </para>
+    /// <list type="bullet">
+    /// <item>its first event in the batch is a deletion or a change, and it was created again — how a
+    /// Windows watcher reports a temporary file moved over it, and <c>sed -i</c>;</item>
+    /// <item>it was moved into place with no deletion reported, and Roslyn said a project held it when the
+    /// move was reported — the same write on Linux, where the move is all the watcher sees.</item>
+    /// </list>
     /// <para>
-    /// Roslyn never reads an entry's change type, only its path (C85), so the one <c>Changed</c> tells
-    /// it what the pair would have, without the project evaluation the nudge starts; and a batch whose
-    /// documents were only replaced is handed over (D129).
+    /// A file that is new to Roslyn — created first and not held, whatever happened after — or gone at
+    /// the end keeps its events, and the C33 nudge with them, as before; so does a moved file whose
+    /// question is still unanswered. Roslyn never reads an entry's change type, only its path (C85), so
+    /// the one <c>Changed</c> tells it what the creation would have, without the project evaluation the
+    /// nudge starts; and a batch whose documents were only replaced is handed over (D129).
     /// </para>
     /// </remarks>
     /// <param name="pending">The batch, in arrival order, one entry per path and change type.</param>
-    private List<FileChange> ReportReplacedAsChanged(FileChange[] pending)
+    /// <param name="membership">The batch's membership questions (<see cref="AskWhetherHeldAsync"/>), or null.</param>
+    private List<FileChange> ReportReplacedAsChanged(FileChange[] pending, Dictionary<string, Task<bool>>? membership)
     {
         var firstType = new Dictionary<string, int>(StringComparer.Ordinal);
         var deleted = new HashSet<string>(StringComparer.Ordinal);
@@ -917,16 +1116,43 @@ internal sealed partial class FileWatchBridge : IDisposable
         }
 
         HashSet<string>? replaced = null;
+        var movedOver = 0;
+        var unanswered = 0;
 
         foreach (var change in pending)
         {
-            if (change.Type == Created
-                && deleted.Contains(change.Uri)
-                && firstType[change.Uri] != Created
-                && File.Exists(change.Path))
+            if (change.Type != Created)
             {
-                (replaced ??= new HashSet<string>(StringComparer.Ordinal)).Add(change.Uri);
+                continue;
             }
+
+            var deletedFirst = deleted.Contains(change.Uri) && firstType[change.Uri] != Created;
+            var held = false;
+
+            if (!deletedFirst && membership is not null && membership.TryGetValue(change.Uri, out var question))
+            {
+                if (question.IsCompletedSuccessfully)
+                {
+                    held = question.Result;
+                }
+                else
+                {
+                    unanswered++;
+                }
+            }
+
+            if ((deletedFirst || held) && File.Exists(change.Path))
+            {
+                if ((replaced ??= new HashSet<string>(StringComparer.Ordinal)).Add(change.Uri) && held)
+                {
+                    movedOver++;
+                }
+            }
+        }
+
+        if (unanswered > 0)
+        {
+            Log.MembershipUnanswered(_logger, unanswered);
         }
 
         if (replaced is null)
@@ -949,7 +1175,16 @@ internal sealed partial class FileWatchBridge : IDisposable
             }
         }
 
-        Log.ReportedReplacedAsChanged(_logger, replaced.Count);
+        if (replaced.Count > movedOver)
+        {
+            Log.ReportedReplacedAsChanged(_logger, replaced.Count - movedOver);
+        }
+
+        if (movedOver > 0)
+        {
+            Log.ReportedMovedOverAsChanged(_logger, movedOver);
+        }
+
         return batch;
     }
 
@@ -1399,6 +1634,26 @@ internal sealed partial class FileWatchBridge : IDisposable
             Message = "{Count} file(s) deleted and created again in this batch, and there now, reported to Roslyn " +
                       "as changed: replaced in place, not added or removed (C85).")]
         internal static partial void ReportedReplacedAsChanged(ILogger logger, int count);
+
+        [LoggerMessage(
+            EventId = 1416,
+            Level = LogLevel.Debug,
+            Message = "{Count} file(s) moved over a document a project already holds, reported to Roslyn as changed: " +
+                      "replaced in place, not added (C92).")]
+        internal static partial void ReportedMovedOverAsChanged(ILogger logger, int count);
+
+        [LoggerMessage(
+            EventId = 1417,
+            Level = LogLevel.Debug,
+            Message = "{Count} file(s) moved into place had no answer yet on whether a project holds them, so they " +
+                      "are reported as created, with the project nudge (C92).")]
+        internal static partial void MembershipUnanswered(ILogger logger, int count);
+
+        [LoggerMessage(
+            EventId = 1418,
+            Level = LogLevel.Debug,
+            Message = "Roslyn did not say whether a project holds {Uri} ({Reason}); it is reported as created (C92).")]
+        internal static partial void MembershipNotAnswered(ILogger logger, string uri, string reason);
 
         [LoggerMessage(
             EventId = 1415,

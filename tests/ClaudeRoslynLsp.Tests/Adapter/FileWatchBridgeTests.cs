@@ -34,6 +34,13 @@ public class FileWatchBridgeTests
     private static readonly string[] NotificationThenHandOver =
         ["workspace/didChangeWatchedFiles", "textDocument/didOpen", "textDocument/didClose"];
 
+    /// <summary>
+    /// Roslyn's answer to <c>textDocument/_vs_getProjectContexts</c> for a document of <c>Hello.Core</c>, in
+    /// the shape C83 records.
+    /// </summary>
+    private const string HeldByHelloCore =
+        """{"_vs_projectContexts":[{"_vs_label":"Hello.Core (net10.0)","_vs_id":"x|Hello.Core.csproj ($net10.0)","_vs_kind":2,"_vs_is_miscellaneous":false}],"_vs_defaultIndex":0}""";
+
     private static CancellationToken Cancellation => TestContext.CurrentContext.CancellationToken;
 
     /// <summary>Build output and machine state are never reported.</summary>
@@ -558,18 +565,14 @@ public class FileWatchBridgeTests
     }
 
     /// <summary>
-    /// The write the applier makes (<c>WorkspaceEditApplier.WriteAtomically</c>): a temporary file moved
-    /// over the target, which a Windows watcher reports as the target deleted and then renamed into
-    /// place (C85).
+    /// The write the applier makes (<c>WorkspaceEditApplier.WriteAtomically</c>), and <c>sed -i</c>'s: a
+    /// temporary file moved over the target. A Windows watcher reports the target deleted and then
+    /// renamed into place; a Linux one reports the move alone, and Roslyn is asked whether a project holds
+    /// the target (C85, C92). Either way it is one change, handed over.
     /// </summary>
     [Test]
     public async Task AFileMovedOverItsTargetIsReportedAsChangedAndHandedOver()
     {
-        if (!OperatingSystem.IsWindows())
-        {
-            Assert.Ignore("inotify reports a move over a file as the move alone, with nothing deleted, so there it is a creation (C85).");
-        }
-
         using var workspace = TempWorkspace.Create("watch-moved-over");
 
         workspace.File_("Hello.Core/Hello.Core.csproj", "<Project />");
@@ -579,14 +582,214 @@ public class FileWatchBridgeTests
         var (bridge, channel, observed) = WatchOnHandMovedClock(workspace, ReadinessState.ProjectsLoaded);
         using var _ = bridge;
 
-        var temporary = path + ".claude-roslyn-lsp-0123abcd.tmp";
-        File.WriteAllText(temporary, "class Calculator { int Calculate() => 42; }");
-        File.Move(temporary, path, overwrite: true);
-        await WaitAsync(() => Delivered(observed, uri, FileWatchBridge.Deleted, FileWatchBridge.Created), Cancellation);
+        // Asked only where the watcher reports no deletion of the target, which is Linux.
+        channel.Answer(HeldByHelloCore);
+
+        MoveIntoPlace(path, "class Calculator { int Calculate() => 42; }");
+        await WaitAsync(() => Delivered(observed, uri, FileWatchBridge.Created), Cancellation);
 
         bridge.Flush();
 
         AssertReplacedAndHandedOver(channel, uri, "class Calculator { int Calculate() => 42; }");
+    }
+
+    // ------------------------------------------------------------------ a document moved into place (C92)
+    //
+    // A temporary file moved onto a path that has no file is reported on every platform as the move
+    // alone: no deletion, as a Linux watcher reports a move over a file. So these cases run everywhere,
+    // with the stub's answer standing for what Roslyn's workspace holds.
+
+    /// <summary>
+    /// C92: a document moved into place with nothing reported deleted is a change when Roslyn says a
+    /// project already holds it — no nudge, so no project reload, and handed over (D129).
+    /// </summary>
+    [Test]
+    public async Task ADocumentMovedIntoPlaceThatAProjectHoldsIsReportedAsChanged()
+    {
+        using var workspace = TempWorkspace.Create("watch-moved-held");
+
+        workspace.File_("Hello.Core/Hello.Core.csproj", "<Project />");
+        var path = Path.Combine(workspace.Root, "Hello.Core", "Triangle.cs");
+        var uri = new Uri(path).AbsoluteUri;
+
+        var (bridge, channel, observed) = WatchOnHandMovedClock(workspace, ReadinessState.ProjectsLoaded);
+        using var _ = bridge;
+
+        channel.Answer(HeldByHelloCore);
+
+        MoveIntoPlace(path, "class Triangle { }");
+        await WaitAsync(() => Delivered(observed, uri, FileWatchBridge.Created), Cancellation);
+
+        bridge.Flush();
+
+        AssertReplacedAndHandedOver(channel, uri, "class Triangle { }");
+
+        var asked = channel.Asked.Single();
+
+        Assert.That(asked.Method, Is.EqualTo("textDocument/_vs_getProjectContexts"));
+        Assert.That(asked.Params.GetProperty("_vs_textDocument").GetProperty("uri").GetString(), Is.EqualTo(uri));
+    }
+
+    /// <summary>
+    /// A document moved into place that no project holds is new — Roslyn answers <c>null</c>, or names
+    /// only its misc-files project (C28) — so it keeps its creation and the nudge that adds it (C33).
+    /// </summary>
+    /// <param name="answer">What Roslyn answers.</param>
+    [TestCase("null")]
+    [TestCase("""{"_vs_projectContexts":[{"_vs_label":"Miscellaneous Files","_vs_is_miscellaneous":true}],"_vs_defaultIndex":0}""")]
+    public async Task ADocumentMovedIntoPlaceThatNoProjectHoldsStaysCreated(string answer)
+    {
+        using var workspace = TempWorkspace.Create("watch-moved-new");
+
+        workspace.File_("Hello.Core/Hello.Core.csproj", "<Project />");
+        var path = Path.Combine(workspace.Root, "Hello.Core", "Triangle.cs");
+        var uri = new Uri(path).AbsoluteUri;
+
+        var (bridge, channel, observed) = WatchOnHandMovedClock(workspace, ReadinessState.ProjectsLoaded);
+        using var _ = bridge;
+
+        channel.Answer(answer);
+
+        MoveIntoPlace(path, "class Triangle { }");
+        await WaitAsync(() => Delivered(observed, uri, FileWatchBridge.Created), Cancellation);
+
+        bridge.Flush();
+
+        AssertCreatedAndNudged(channel, uri);
+    }
+
+    /// <summary>
+    /// A question still open when the batch goes out leaves the file created: what that costs is a
+    /// project reload, never a new file left out of its project. The answer arriving later changes
+    /// nothing.
+    /// </summary>
+    [Test]
+    public async Task AQuestionStillOpenWhenTheBatchGoesOutLeavesTheFileCreated()
+    {
+        using var workspace = TempWorkspace.Create("watch-moved-open");
+
+        workspace.File_("Hello.Core/Hello.Core.csproj", "<Project />");
+        var path = Path.Combine(workspace.Root, "Hello.Core", "Triangle.cs");
+        var uri = new Uri(path).AbsoluteUri;
+
+        var (bridge, channel, observed) = WatchOnHandMovedClock(workspace, ReadinessState.ProjectsLoaded);
+        using var _ = bridge;
+
+        var answer = channel.HoldNextAnswer();
+
+        MoveIntoPlace(path, "class Triangle { }");
+        await WaitAsync(() => Delivered(observed, uri, FileWatchBridge.Created), Cancellation);
+
+        bridge.Flush();
+
+        AssertCreatedAndNudged(channel, uri);
+
+        answer.SetResult(Parse(HeldByHelloCore));
+        bridge.Flush();
+
+        Assert.That(channel.ToServer, Has.Count.EqualTo(1));
+    }
+
+    /// <summary>
+    /// A tool's flush (<see cref="FileWatchBridge.FlushAsync"/>) waits for an open question, posts
+    /// nothing meanwhile, and the answer decides.
+    /// </summary>
+    [Test]
+    public async Task AToolsFlushWaitsForAnOpenQuestion()
+    {
+        using var workspace = TempWorkspace.Create("watch-moved-wait");
+
+        workspace.File_("Hello.Core/Hello.Core.csproj", "<Project />");
+        var path = Path.Combine(workspace.Root, "Hello.Core", "Triangle.cs");
+        var uri = new Uri(path).AbsoluteUri;
+
+        var (bridge, channel, observed) = WatchOnHandMovedClock(workspace, ReadinessState.ProjectsLoaded);
+        using var _ = bridge;
+
+        var answer = channel.HoldNextAnswer();
+
+        MoveIntoPlace(path, "class Triangle { }");
+        await WaitAsync(() => Delivered(observed, uri, FileWatchBridge.Created), Cancellation);
+
+        var flushing = bridge.FlushAsync(Cancellation);
+
+        Assert.That(flushing.IsCompleted, Is.False);
+        Assert.That(channel.ToServer, Is.Empty);
+
+        answer.SetResult(Parse(HeldByHelloCore));
+        await flushing;
+
+        AssertReplacedAndHandedOver(channel, uri, "class Triangle { }");
+    }
+
+    /// <summary>
+    /// A tool's flush waits no longer than <see cref="FileWatchBridge.MembershipBudget"/>: a Roslyn that
+    /// does not answer leaves the file created, with the nudge.
+    /// </summary>
+    [Test]
+    public async Task AToolsFlushGivesUpOnAQuestionAfterItsBudget()
+    {
+        using var workspace = TempWorkspace.Create("watch-moved-budget");
+
+        workspace.File_("Hello.Core/Hello.Core.csproj", "<Project />");
+        var path = Path.Combine(workspace.Root, "Hello.Core", "Triangle.cs");
+        var uri = new Uri(path).AbsoluteUri;
+
+        var time = new Testing.TestTimeProvider();
+        var (bridge, channel, observed) = WatchOnHandMovedClock(workspace, ReadinessState.ProjectsLoaded, time);
+        using var _ = bridge;
+
+        channel.HoldNextAnswer();
+
+        MoveIntoPlace(path, "class Triangle { }");
+        await WaitAsync(() => Delivered(observed, uri, FileWatchBridge.Created), Cancellation);
+
+        var flushing = bridge.FlushAsync(Cancellation);
+        time.Advance(FileWatchBridge.MembershipBudget);
+        await flushing;
+
+        AssertCreatedAndNudged(channel, uri);
+    }
+
+    /// <summary>A workspace that has not loaded cannot say what its projects hold, so nothing is asked.</summary>
+    [Test]
+    public async Task NothingIsAskedBeforeTheWorkspaceHasLoaded()
+    {
+        using var workspace = TempWorkspace.Create("watch-moved-loading");
+
+        workspace.File_("Hello.Core/Hello.Core.csproj", "<Project />");
+        var path = Path.Combine(workspace.Root, "Hello.Core", "Triangle.cs");
+        var uri = new Uri(path).AbsoluteUri;
+
+        var (bridge, channel, observed) = WatchOnHandMovedClock(workspace, ReadinessState.RoslynInitialized);
+        using var _ = bridge;
+
+        MoveIntoPlace(path, "class Triangle { }");
+        await WaitAsync(() => Delivered(observed, uri, FileWatchBridge.Created), Cancellation);
+
+        bridge.Flush();
+
+        Assert.That(channel.Asked, Is.Empty);
+        Assert.That(Changes(channel.ToServer.Single()), Does.Contain((uri, FileWatchBridge.Created)));
+    }
+
+    /// <summary>
+    /// What <c>textDocument/_vs_getProjectContexts</c> says (C83): a project holds the document when the
+    /// answer names one that is not Roslyn's misc-files project.
+    /// </summary>
+    /// <param name="answer">Roslyn's <c>result</c>.</param>
+    /// <param name="held">Whether a project holds the document.</param>
+    [TestCase("null", false)]
+    [TestCase("""{"kind":"full","items":[]}""", false)]
+    [TestCase("""{"_vs_projectContexts":[],"_vs_defaultIndex":0}""", false)]
+    [TestCase("""{"_vs_projectContexts":[{"_vs_label":"Miscellaneous Files","_vs_is_miscellaneous":true}]}""", false)]
+    [TestCase(HeldByHelloCore, true)]
+    [TestCase("""{"_vs_projectContexts":[{"_vs_is_miscellaneous":true},{"_vs_label":"Hello.Core (net10.0)"}]}""", true)]
+    public void AProjectHoldsADocumentWhenRoslynNamesOneThatIsNotMiscFiles(string answer, bool held)
+    {
+        using var document = JsonDocument.Parse(answer);
+
+        Assert.That(FileWatchBridge.HeldByAProject(document.RootElement), Is.EqualTo(held));
     }
 
     /// <summary>
@@ -676,6 +879,43 @@ public class FileWatchBridgeTests
         Assert.That(opened.GetProperty("text").GetString(), Is.EqualTo(text));
     }
 
+    /// <summary>
+    /// What a batch holding one new document sends: its creation and the C33 nudge for its project, and
+    /// no hand-over (C82).
+    /// </summary>
+    private static void AssertCreatedAndNudged(StubAdapterChannel channel, string uri)
+    {
+        Assert.That(channel.ToServer.Select(Method), Is.EqualTo(NotificationOnly));
+
+        var changes = Changes(channel.ToServer[0]);
+
+        Assert.That(changes, Does.Contain((uri, FileWatchBridge.Created)));
+        Assert.That(
+            changes,
+            Has.Some.Matches<(string Uri, int Type)>(x => x.Uri.EndsWith("Hello.Core.csproj", StringComparison.Ordinal)
+                 && x.Type == FileWatchBridge.Changed));
+    }
+
+    /// <summary>
+    /// Writes a file the way <c>WorkspaceEditApplier.WriteAtomically</c> and <c>sed -i</c> do: a temporary
+    /// file beside it, moved onto its name.
+    /// </summary>
+    private static void MoveIntoPlace(string path, string text)
+    {
+        var temporary = path + ".claude-roslyn-lsp-0123abcd.tmp";
+
+        File.WriteAllText(temporary, text);
+        File.Move(temporary, path, overwrite: true);
+    }
+
+    /// <summary>A JSON value, as the channel hands an answer over.</summary>
+    private static JsonElement Parse(string json)
+    {
+        using var document = JsonDocument.Parse(json);
+
+        return document.RootElement.Clone();
+    }
+
     /// <summary>Whether the watcher delivered these change types for a file, in this order, others between.</summary>
     private static bool Delivered(
         System.Collections.Concurrent.ConcurrentDictionary<string, System.Collections.Concurrent.ConcurrentQueue<int>> observed,
@@ -704,11 +944,14 @@ public class FileWatchBridgeTests
     /// Stands a bridge up over <c>Hello.Core</c> with a real watcher and a hand-moved clock, and records
     /// the change types the watcher delivers for each URI, in order.
     /// </summary>
+    /// <param name="workspace">The workspace, with a <c>Hello.Core</c> directory.</param>
+    /// <param name="readiness">What the channel says of the workspace.</param>
+    /// <param name="time">The clock, for a test that moves it past a budget; a fresh one otherwise.</param>
     private static (FileWatchBridge Bridge, StubAdapterChannel Channel, System.Collections.Concurrent.ConcurrentDictionary<string, System.Collections.Concurrent.ConcurrentQueue<int>> Observed)
-        WatchOnHandMovedClock(TempWorkspace workspace, ReadinessState readiness)
+        WatchOnHandMovedClock(TempWorkspace workspace, ReadinessState readiness, Testing.TestTimeProvider? time = null)
     {
         var channel = new StubAdapterChannel { WorkspaceRoot = workspace.Root, Readiness = readiness };
-        var time = new Testing.TestTimeProvider();
+        time ??= new Testing.TestTimeProvider();
         var observed = new System.Collections.Concurrent.ConcurrentDictionary<string, System.Collections.Concurrent.ConcurrentQueue<int>>(StringComparer.Ordinal);
 
         var bridge = new FileWatchBridge(

@@ -125,16 +125,28 @@ after a load pulled within 250 ms, and on the fixture to half of ten back-to-bac
   Two costs stay. Roslyn's own watch reloads some projects, the fixture's single-target ones, on any
   change to their sources, whatever the bridge says (C85). And an MCP edit is handed over twice, by
   D128 and then by the watcher, which made the first Quartz.NET pull after a rename 437-1,109 ms
-  against 328-750 ms. Linux reports such a move as a creation alone, which the bridge cannot tell from
-  a new file, so there it keeps the nudge.
+  against 328-750 ms.
+- **On Linux** (amended 2026-12-07, C92) the same move reaches the watcher as the target created and
+  nothing deleted (C85), which alone cannot be told from a new file. So when a document is moved into
+  place with no deletion of it in the batch, the bridge asks Roslyn at once whether a project holds it
+  (`textDocument/_vs_getProjectContexts`, C83). The notification has not gone out, so Roslyn answers from
+  the workspace before the move. A project that holds the path held it before, the move replaced the
+  file, and it is reported as changed. That is the question C33's nudge stands for, asked of the one
+  party that knows; the engine's own writes need no other plumbing. `null` or only the misc-files project
+  (C28) is a new file. An answer that has not arrived, or failed, keeps the creation and the nudge: a
+  reload, never a new file left out of its project. The timer's flush and the shared host's do not wait;
+  a tool's waits up to `FileWatchBridge.MembershipBudget` (1 s). Measured in WSL2: every question was
+  answered before its batch went out, a caller pulled straight after `sed -i` was clean 12 times of 12
+  where it had been stale every time, and an MCP rename no longer reloads Quartz.NET's core project.
 - **Sixty-four.** An agent edits one file per call, and a scripted edit a few dozen; Quartz.NET's widest
   rename is 38 files. On Quartz.NET 64 files cost 12-13 ms in the bridge, and Roslyn's compiling them
   made the next pull 0.6-0.7 s slower than a settled one, a price a correct answer pays anyway (C84). A
   checkout or a formatter reports hundreds of files, and nobody asks for diagnostics in the middle of
   one; that batch goes through the notification alone.
 - **The flush.** `OwnedRoslynEngine.EnsureReadyAsync`, which every tool calls first, ends with
-  `Flush`. That includes the mutating tools, whose edit Roslyn computes against the text it holds, a
-  closed file D112 cannot check. With nothing pending it costs two uncontended locks. A flush taken by
+  `FileWatchBridge.FlushAsync`. That includes the mutating tools, whose edit Roslyn computes against the
+  text it holds, a closed file D112 cannot check. With nothing pending it costs two uncontended locks,
+  and it waits only for an unanswered question about a document moved into place (below). A flush taken by
   the timer finishes posting before a tool's flush returns. An event the operating system has not
   delivered when a tool starts, 0.2-0.6 ms after a write here, goes out with the timer 200 ms later.
 - **An attached engine.** It has no watcher of its own (D88), so it sends

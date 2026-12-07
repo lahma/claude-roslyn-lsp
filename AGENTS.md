@@ -109,7 +109,7 @@ documentation rather than code.
 Every design decision is numbered and recorded once, with its argument, in the instruction file of the
 area it governs; code comments and tests cite decisions by number, and this table is how a number is
 found. D5–D13 are the scaffold's own choices, D14–D107 were settled by the work packages that built each
-area, D108–D113 by the 0.9.0 upgrade, D114 just before 1.0.0, D115–D120 by 1.1.0, D121–D127 by 1.2.0, D128 by 1.2.1, and D129 by 1.2.2. A new decision
+area, D108–D113 by the 0.9.0 upgrade, D114 just before 1.0.0, D115–D120 by 1.1.0, D121–D127 by 1.2.0, D128 by 1.2.1, D129 by 1.2.2, and D130–D133 by 1.3.0. A new decision
 takes the next free number, goes in the file of its area as a paragraph that opens
 `**D<n> — <the decision>.**`, and gets a place in this table.
 

@@ -1,3 +1,39 @@
+# 1.3.0
+
+- The 1.2 surface is kept whole: every tool, argument, environment variable, verb and plugin option
+  of 1.2.2 works as it did. This release adds one tool, `runTests`. **The Claude Code plugin now needs
+  Claude Code 2.1.288 or later**; an earlier one refuses to load it.
+- `runTests` runs the tests in a test method, a test class or a file. Roslyn builds the project and
+  runs them through VSTest, and the answer is the passed, failed and skipped counts, each failure's
+  message and stack, or a failed build's compiler errors. A run not done in 40 s goes on, and calling
+  again with the same arguments waits for it. Codex, Gemini CLI and Cursor can now run a test through
+  this server. Test projects that run only on Microsoft.Testing.Platform need a later Roslyn.
+- Claude Code's LSP calls now wait for a solution that is still loading. Since 2.1.288 Claude Code
+  gives up on an LSP request after 60 s, and the adapter holds a request until the solution has
+  loaded, for up to 120 s, so a slow load failed its first calls. The plugin sets `requestTimeout` to
+  150 s, which Claude Code before 2.1.288 does not accept.
+- In a Claude Code session with a solution or project to open, `resolveSymbol` and `findReferences`
+  are loaded upfront, so the model can call them without searching for them first. Every other tool,
+  and every tool in a session with no C#, stays deferred.
+- A request with `"params": null` no longer kills Roslyn, and one whose `params` is a string, number
+  or boolean is refused with `-32600`. A request that crashes Roslyn anyway is asked again once after
+  the restart; if Roslyn dies on it a second time, that request gets an error and the session carries
+  on. Before, one such request ended the session.
+- After Claude Code edits a file the LSP server has open, test runs and solution-wide diagnostics
+  from before the edit are no longer returned as current, whichever server hosts the shared Roslyn. A
+  test run from before a script rewrote such a file (`sed -i`, `git checkout`) is not either.
+- When two Claude Code sessions in the same repository share one Roslyn, the second session's
+  solution-wide `getDiagnostics` got nothing back. It now gets the same answer as the first.
+- On Linux, a file replaced in place — this product's own edits, `sed -i` — is now recognised as
+  changed, by asking Roslyn whether a project already holds it. MCP edits no longer reload every
+  project they touch there, and `getDiagnostics` straight after a `sed -i` is no longer stale.
+- An edit to a file Roslyn has just been handed as text no longer makes Roslyn reload its project,
+  which saved a design-time build of each single-target project the edit touched (1.2-1.4 s each).
+- The skill teaches the refactorings Roslyn offers as code actions — extract a method or an interface,
+  introduce a constant or a parameter, and others — and no longer claims `getTypeMembers` answers for
+  NuGet or BCL types.
+- Roslyn stays pinned at 5.12.0-1.26426.8.
+
 # 1.2.2
 
 - A file edited behind the server's back, by an agent's own `Edit`, `Write` or `sed -i` or by a

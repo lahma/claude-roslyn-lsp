@@ -53,7 +53,7 @@ public class SharedEngineReportTests
             "/w/Service/Service.slnx",
             Now.AddHours(-1)));
 
-        var report = SharedEngineReport.Gather(registry, sharingEnabled: true, fix: true, static _ => null);
+        var report = SharedEngineReport.Gather(registry, sharingEnabled: true, fix: true, static _ => null, machine: null, lowMemoryMinutes: 5);
 
         Assert.That(report.Entries, Has.Exactly(1).Items);
         var entry = report.Entries.Single();
@@ -85,7 +85,8 @@ public class SharedEngineReportTests
             BaselineMegabytes: 410,
             Recycles: 2,
             LastRecycleAt: Now.AddMinutes(-27),
-            AttachedClients: 1));
+            AttachedClients: 1,
+            LastRecycleReason: BackendStatus.LowMemoryReason));
 
         registry.Write(dead, new SharedSession(
             int.MaxValue - 7,
@@ -99,7 +100,9 @@ public class SharedEngineReportTests
             registry,
             sharingEnabled: true,
             fix: false,
-            pid => pid == 4242 ? new BackendMemorySample(300 * Megabyte, 700 * Megabyte) : null);
+            pid => pid == 4242 ? new BackendMemorySample(300 * Megabyte, 700 * Megabyte) : null,
+            new MachineMemory(31000 * Megabyte, 32000 * Megabyte, 28800 * Megabyte),
+            lowMemoryMinutes: 5);
 
         using var json = Render(report);
         var sharing = json.RootElement.GetProperty("sharing");
@@ -113,6 +116,7 @@ public class SharedEngineReportTests
         Assert.That(session.GetProperty("idleMinutes").GetInt32(), Is.EqualTo(47));
         Assert.That(session.GetProperty("baselineMegabytes").GetInt32(), Is.EqualTo(410));
         Assert.That(session.GetProperty("recycles").GetInt32(), Is.EqualTo(2));
+        Assert.That(session.GetProperty("lastRecycleReason").GetString(), Is.EqualTo("lowMemory"));
         Assert.That(session.GetProperty("attachedClients").GetInt32(), Is.EqualTo(1));
         Assert.That(session.GetProperty("roslyn").GetProperty("workingSetBytes").GetInt64(), Is.EqualTo(300 * Megabyte));
         Assert.That(session.GetProperty("roslyn").GetProperty("privateBytes").GetInt64(), Is.EqualTo(700 * Megabyte));
@@ -129,6 +133,13 @@ public class SharedEngineReportTests
         Assert.That(totals.GetProperty("liveHosts").GetInt32(), Is.EqualTo(1));
         Assert.That(totals.GetProperty("roslynWorkingSetBytes").GetInt64(), Is.EqualTo(300 * Megabyte));
         Assert.That(totals.GetProperty("roslynPrivateBytes").GetInt64(), Is.EqualTo(700 * Megabyte));
+
+        var machine = sharing.GetProperty("machineMemory");
+
+        Assert.That(machine.GetProperty("freeBytes").GetInt64(), Is.EqualTo(1000 * Megabyte));
+        Assert.That(machine.GetProperty("totalBytes").GetInt64(), Is.EqualTo(32000 * Megabyte));
+        Assert.That(machine.GetProperty("short").GetBoolean(), Is.True);
+        Assert.That(machine.GetProperty("lowMemoryShutdownMinutes").GetInt32(), Is.EqualTo(5));
 
         // Counted, and still there: plain doctor deletes nothing (D94).
         Assert.That(sharing.GetProperty("stale").GetProperty("sessions").GetInt32(), Is.EqualTo(1));
@@ -163,7 +174,9 @@ public class SharedEngineReportTests
             registry,
             sharingEnabled: true,
             fix: false,
-            _ => new BackendMemorySample(820 * Megabyte, 1100 * Megabyte));
+            _ => new BackendMemorySample(820 * Megabyte, 1100 * Megabyte),
+            machine: null,
+            lowMemoryMinutes: 5);
 
         var lines = report.Lines(Now);
 
@@ -183,6 +196,64 @@ public class SharedEngineReportTests
         Assert.That(lines, Has.Some.Matches<(string Label, string Value)>(line => line.Label == "not listed"));
     }
 
+    /// <summary>
+    /// D134: the text says why a host's Roslyn was last stopped, in words for each rule, and nothing about
+    /// a reason a file from another build does not give.
+    /// </summary>
+    [TestCase("lowMemory", "2 recycle(s) (the last 27 min ago because the machine was short of memory)")]
+    [TestCase("growth", "2 recycle(s) (the last 27 min ago because it had grown)")]
+    [TestCase("idleShutdown", "2 recycle(s) (the last 27 min ago because nothing had used it (CLAUDE_ROSLYN_LSP_IDLE_SHUTDOWN_MINUTES))")]
+    [TestCase(null, "2 recycle(s) (the last 27 min ago)")]
+    public void TheTextSaysWhyAHostWasLastRecycled(string? reason, string expected)
+    {
+        using var home = TempWorkspace.Create("doctor-shared-reason");
+        var registry = SessionRegistry.ForHome(home.Root, NullLogger.Instance);
+
+        registry.Write(SessionRegistry.KeyFor("/w/Live/Live.slnx"), new SharedSession(
+            Environment.ProcessId,
+            ServerVersion.Value,
+            SharedSession.PipeTransport,
+            "claude-roslyn-lsp-share-live",
+            "/w/Live/Live.slnx",
+            Now.AddHours(-3),
+            State: "dormant",
+            Recycles: 2,
+            LastRecycleAt: Now.AddMinutes(-27),
+            LastRecycleReason: reason));
+
+        var lines = SharedEngineReport
+            .Gather(registry, sharingEnabled: true, fix: false, static _ => null, machine: null, lowMemoryMinutes: 5)
+            .Lines(Now);
+
+        Assert.That(
+            lines.Single(line => line.Label.Trim() == "roslyn").Value,
+            Contains.Substring(expected + ",").Using(StringComparison.Ordinal));
+        Assert.That(lines, Has.None.Matches<(string Label, string Value)>(line => line.Label == "machine memory"));
+    }
+
+    /// <summary>D134: what the machine has left, and what that means for an idle Roslyn.</summary>
+    [TestCase(16000, 5, "16000 of 32000 MB free (50%), not short")]
+    [TestCase(31000, 5, "1000 of 32000 MB free (3%), short: a Roslyn nothing has used for 5 min is shut down")]
+    [TestCase(31000, 0, "1000 of 32000 MB free (3%), short; CLAUDE_ROSLYN_LSP_LOW_MEMORY_SHUTDOWN_MINUTES=0")]
+    public void TheTextSaysWhetherTheMachineIsShortOfMemory(int loadMegabytes, int minutes, string expected)
+    {
+        using var home = TempWorkspace.Create("doctor-shared-machine");
+
+        var lines = SharedEngineReport
+            .Gather(
+                SessionRegistry.ForHome(home.Root, NullLogger.Instance),
+                sharingEnabled: true,
+                fix: false,
+                static _ => null,
+                new MachineMemory(loadMegabytes * Megabyte, 32000 * Megabyte, 28800 * Megabyte),
+                minutes)
+            .Lines(Now);
+
+        Assert.That(
+            lines.Single(line => line.Label == "machine memory").Value,
+            Does.StartWith(expected).Using(StringComparison.Ordinal));
+    }
+
     /// <summary><c>doctor --fix</c> sweeps first, so the listing is what stayed (D103).</summary>
     [Test]
     public void FixSweepsBeforeListing()
@@ -199,7 +270,7 @@ public class SharedEngineReportTests
             "/w/Dead/Dead.slnx",
             Now.AddDays(-2)));
 
-        var report = SharedEngineReport.Gather(registry, sharingEnabled: true, fix: true, static _ => null);
+        var report = SharedEngineReport.Gather(registry, sharingEnabled: true, fix: true, static _ => null, machine: null, lowMemoryMinutes: 5);
 
         Assert.That(report.Entries, Is.Empty);
         Assert.That(report.Stale.Sessions, Is.EqualTo(1));

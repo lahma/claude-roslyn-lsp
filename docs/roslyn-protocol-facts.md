@@ -243,7 +243,10 @@ multi-targeted), against **Quartz.NET** (`Quartz.slnx`, 30 projects) and against
   child's environment** fixes it outright — the same solution then loads in 4.3 s. The failure is
   intermittent in the worst way, because it depends on whether a reusable node happens to be alive
   on the machine: the identical fixture loaded in 3.9 s an hour earlier and then failed six runs in
-  a row. Anything that reproduces C48's symptom should check this first.
+  a row. Anything that reproduces C48's symptom should check this first. The variable also keeps the
+  machine clear of nodes: on 2026-12-23, loading a copy of `HelloSolution` without `obj/`, the restore
+  and the two build hosts started two worker nodes each, all with `/nodeReuse:false`, and none was left
+  five seconds after the load.
 - **C51** Roslyn keeps registering capabilities for a long time after the workspace is loaded —
   516 live registrations were recorded on Quartz.NET, still arriving as `shutdown` was sent, and a
   session that ends early leaves a `$/progress` stream ending in `Cancelled`. A registration count

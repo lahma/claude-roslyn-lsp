@@ -1,4 +1,5 @@
 using ClaudeRoslynLsp.Adapter;
+using ClaudeRoslynLsp.Adapter.Recycling;
 using ClaudeRoslynLsp.Adapter.Sharing;
 using ClaudeRoslynLsp.Configuration;
 using ClaudeRoslynLsp.Mcp.Engine;
@@ -55,13 +56,13 @@ internal static partial class McpBackendSelection
         return services => Build(services, smoke, fake);
     }
 
-    /// <summary>Starts the backend, when the engine is one that has to be started.</summary>
+    /// <summary>Starts the backend as the client arrives (D76), when the engine is one that has to be started.</summary>
     /// <param name="engine">The engine the container resolved.</param>
     internal static void Start(IRoslynEngine engine)
     {
         if (engine is OwnedRoslynEngine owned)
         {
-            owned.Start();
+            owned.StartEagerly();
         }
     }
 
@@ -121,6 +122,9 @@ internal static partial class McpBackendSelection
             () => new RoslynBackendIdentity(
                 launcher.Resolution?.Version ?? RoslynServerManifest.Version,
                 launcher.ProcessId),
+            // D134: the scripted backends above never look at the machine, so a smoke test starts one
+            // however busy the machine is.
+            readMachineMemory: MachineMemory.Read,
             // D101: the real launcher's child is the only one asked to compact; the scripted
             // backends above keep the no-op, because the process id they report is not theirs.
             compactor: new DiagnosticsIpcCompactor(logger));

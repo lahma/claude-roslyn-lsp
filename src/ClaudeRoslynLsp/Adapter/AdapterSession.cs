@@ -123,6 +123,10 @@ internal sealed partial class AdapterSession : IAdapterChannel, ISharedEngineHos
     /// Measures a process by the idle policy's metric (D100). Null measures the real process; the
     /// tests pass a function, because a real Roslyn's memory is not something a test can arrange.
     /// </param>
+    /// <param name="readMachineMemory">
+    /// Measures the machine for the low-memory rule (D134). Null switches the rule off, which is what the
+    /// scripted backends and the tests want: neither may behave differently on a busy machine.
+    /// </param>
     /// <param name="compactor">What asks the child to give memory back before a recycle (D101).</param>
     /// <param name="generatedDocuments">
     /// What turns a generated document a navigation answer names into a file the client can read
@@ -140,6 +144,7 @@ internal sealed partial class AdapterSession : IAdapterChannel, ISharedEngineHos
         ILogger logger,
         Func<WorkspaceSelection>? selectWorkspace = null,
         Func<int, long?>? sampleMemory = null,
+        Func<MachineMemory?>? readMachineMemory = null,
         IBackendCompactor? compactor = null,
         GeneratedDocuments? generatedDocuments = null)
     {
@@ -220,6 +225,7 @@ internal sealed partial class AdapterSession : IAdapterChannel, ISharedEngineHos
             RecyclePolicy.From(options),
             this,
             sampleMemory ?? BackendMemory.PolicyBytes,
+            readMachineMemory,
             compactor ?? NoBackendCompactor.Instance,
             logger);
 

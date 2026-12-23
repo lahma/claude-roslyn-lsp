@@ -1,8 +1,8 @@
 # Agent instructions: the idle recycle
 
 > **Read this when:** you touch when an idle Roslyn is stopped or how it comes back: `BackendRecycler`
-> and its policy, what counts as activity, the memory baseline and the threshold, the readiness gate's
-> dormant state, the stop by protocol, or either owner's `IRecycleTarget`.
+> and its policy, what counts as activity, the memory baseline and the threshold, a machine short of
+> memory, the readiness gate's dormant state, the stop by protocol, or either owner's `IRecycleTarget`.
 >
 > One of the co-located instruction files indexed from the repository-root
 > [`AGENTS.md`](../../../../AGENTS.md); read that first. The gate, the endpoint and the crash path a
@@ -135,6 +135,38 @@ client's forwards and the bridges' pulls, all of them bounded).
 `CLAUDE_ROSLYN_LSP_IDLE_SHUTDOWN_MINUTES` recycles after that much idle time whatever the backend
 holds — the issue's second proposal, for a machine running a dozen sessions where four children that
 have answered nothing for 22 hours are 1.7 GB nobody is using. Off by default because every relaunch
-costs a whole solution load and the growth rule already catches the children that cost real memory;
-when both rules are due, this one is the reason given. It needs no baseline and skips the compaction
-step, which belongs to the growth rule.
+costs a whole solution load: growth takes the children that grew, and D134 the idle ones once memory
+is short. When several rules are due, this one is the reason given. It needs no baseline and skips the
+compaction step, which belongs to the growth rule.
+
+**D134 — While the machine is short of memory, a backend idle for five minutes is stopped whatever its
+size, and `mcp` starts none before a tool asks.** On 2026-12-23 a 32 GB machine with 0.6 GB free ran
+eighteen adapters. Six held a Roslyn of 300-725 MB, 3.2 GB private together, one of them idle for half
+an hour. None had grown past D100's floor, so no rule would ever have stopped one.
+- **The rule** is a third one in the same recycler (D96), so its stop, its dormant gate and its wake are
+  the ones that exist. It needs no baseline and no compaction, like D106's shutdown. `BackendRecycler`
+  asks in the order idle shutdown, low memory, growth, and the first that is due is the reason given: in
+  the log line, in the session file (`lastRecycleReason`) and in `doctor`.
+- **Short** is the .NET runtime's own line for a high memory load, `GCMemoryInfo.HighMemoryLoadThresholdBytes`:
+  90 % of physical memory, or of a container's limit, and a little more from 80 GB up. The runtime reads
+  the load with `GlobalMemoryStatusEx`, `MemAvailable` or a cgroup's figures, so no platform code is
+  needed here. It keeps the load of the *last collection*, though, which in an idle process may be hours
+  old, and is zero before the first. `MachineMemory.Read` therefore forces a gen0 collection first. Over
+  90 s on that machine the figure without one stood at 93 % while the load moved between 87 % and 96 %;
+  with one it equalled `GlobalMemoryStatusEx` in 30 samples of 30, for about 0.1 ms each.
+  `DOTNET_GCHighMemPercent`, a hexadecimal percentage, moves the line, so the rule can be watched on a
+  machine with room; Roslyn inherits it.
+- **When.** At the look once a minute (D100), and only for a backend already idle for the window, so a
+  session in use never pays for a reading. Each host looks at its own moment of the minute and measures
+  then, so hosts stop one after another only for as long as memory is short.
+- **On by default, at five minutes** (`CLAUDE_ROSLYN_LSP_LOW_MEMORY_SHUTDOWN_MINUTES`), where D106's is
+  off: a reload costs one session seconds, a machine that is paging costs every session, and nobody
+  looks for a variable before the machine is full. It is separate from
+  `CLAUDE_ROSLYN_LSP_IDLE_RECYCLE_MINUTES`, so `0` there leaves it on.
+- **The eager start waits too.** D76 loads a solution for a client that may never ask, a dozen of them on
+  that machine, and this rule would stop each five minutes later. `OwnedRoslynEngine.StartEagerly` leaves
+  the start to the first tool call while memory is short. With room, D76 stands: starting lazily for
+  everybody would make every first question the slow one to spare the machines that are full. `0`
+  switches this off with the rule.
+- **Only the real launcher's sessions look at the machine.** The scripted backends get no reader, so a
+  smoke leg or a test does the same on a full machine as on an empty one.

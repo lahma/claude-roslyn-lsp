@@ -1,11 +1,14 @@
 using ClaudeRoslynLsp.Adapter;
+using ClaudeRoslynLsp.Adapter.Recycling;
 using ClaudeRoslynLsp.Configuration;
 using ClaudeRoslynLsp.Edits;
 using ClaudeRoslynLsp.Mcp.Engine;
 using ClaudeRoslynLsp.Mcp.Models;
 using ClaudeRoslynLsp.Mcp.Tools;
 using ClaudeRoslynLsp.Tests.Adapter;
+using ClaudeRoslynLsp.Tests.Testing;
 
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
 using NUnit.Framework;
@@ -92,18 +95,79 @@ public class OwnedRoslynEngineStartTests
         Assert.That(status.Status, Is.EqualTo(ToolStatus.Loading));
     }
 
+    /// <summary>
+    /// D134: a client's arrival does not start a Roslyn nobody has asked anything while the machine is short
+    /// of memory, and the first tool call does.
+    /// </summary>
+    [Test]
+    public async Task OnAMachineShortOfMemoryTheFirstToolCallStartsTheBackend()
+    {
+        using var workspace = TempWorkspace.Create("engine-start-short");
+        var factory = new NeverStartingRoslynFactory();
+
+        var logger = new RecordingLogger();
+
+        await using var engine = CreateEngine(workspace, factory, load: 95, logger: logger);
+
+        engine.StartEagerly();
+
+        // By the log, which a start writes before it returns: the factory is called on another thread,
+        // so a start that should not have happened would not have reached it yet.
+        var lines = logger.Records.Select(static record => record.Text).ToArray();
+
+        Assert.That(lines, Has.Some.Contains("Not starting Roslyn before a tool asks for it"));
+        Assert.That(lines, Has.None.Contains("Starting the owned Roslyn backend"));
+
+        var status = await WorkspaceTools.GetWorkspaceStatusAsync(
+            Context(workspace, engine),
+            cancellationToken: Cancellation);
+
+        Assert.That(status.Status, Is.EqualTo(ToolStatus.Loading));
+        await factory.Called.WaitAsync(TimeSpan.FromSeconds(30), Cancellation);
+    }
+
+    /// <summary>
+    /// The arrival starts it as always (D76) on a machine with room, where the rule is off, and where
+    /// nothing measures the machine — the scripted backends.
+    /// </summary>
+    [TestCase(50, null)]
+    [TestCase(95, "0")]
+    [TestCase(null, null)]
+    public async Task OtherwiseTheClientsArrivalStartsTheBackend(int? load, string? minutes)
+    {
+        using var workspace = TempWorkspace.Create("engine-start-eager");
+        var factory = new NeverStartingRoslynFactory();
+
+        await using var engine = CreateEngine(workspace, factory, load, minutes);
+
+        engine.StartEagerly();
+        await factory.Called.WaitAsync(TimeSpan.FromSeconds(30), Cancellation);
+    }
+
     /// <summary>An engine over <paramref name="factory"/>, on the real clock, with a solution to open.</summary>
-    private static OwnedRoslynEngine CreateEngine(TempWorkspace workspace, IRoslynConnectionFactory factory)
+    /// <param name="workspace">Where the solution is.</param>
+    /// <param name="factory">The backend.</param>
+    /// <param name="load">How full the machine is, in percent, short from 90; not measured when null.</param>
+    /// <param name="lowMemoryMinutes">The low-memory window, or the default.</param>
+    /// <param name="logger">What hears the engine's log; nothing when null.</param>
+    private static OwnedRoslynEngine CreateEngine(
+        TempWorkspace workspace,
+        IRoslynConnectionFactory factory,
+        int? load = null,
+        string? lowMemoryMinutes = null,
+        ILogger? logger = null)
     {
         var solution = workspace.File_("Fixture.slnx", "<Solution />");
 
         return new OwnedRoslynEngine(
             factory,
-            ClaudeRoslynLspOptions.FromEnvironment(static _ => null),
+            ClaudeRoslynLspOptions.FromEnvironment(
+                name => name == "CLAUDE_ROSLYN_LSP_LOW_MEMORY_SHUTDOWN_MINUTES" ? lowMemoryMinutes : null),
             () => WorkspaceSelection.FromPath(solution),
             workspace.Root,
             TimeProvider.System,
-            NullLogger.Instance);
+            logger ?? NullLogger.Instance,
+            readMachineMemory: load is { } percent ? () => new MachineMemory(percent, 100, 90) : null);
     }
 
     /// <summary>The tools' context over the real engine, as the server builds it.</summary>

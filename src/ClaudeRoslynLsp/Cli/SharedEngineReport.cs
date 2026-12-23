@@ -37,13 +37,17 @@ internal sealed class SharedEngineReport
         string directory,
         IReadOnlyList<SharedEngineEntry> entries,
         SessionSweep stale,
-        bool fixedStale)
+        bool fixedStale,
+        MachineMemory? machine,
+        int lowMemoryMinutes)
     {
         SharingEnabled = sharingEnabled;
         Directory = directory;
         Entries = entries;
         Stale = stale;
         Fixed = fixedStale;
+        Machine = machine;
+        LowMemoryMinutes = lowMemoryMinutes;
     }
 
     /// <summary>Whether this process would share (CLAUDE_ROSLYN_LSP_SHARE).</summary>
@@ -60,6 +64,12 @@ internal sealed class SharedEngineReport
 
     /// <summary>Whether this run swept (<c>doctor --fix</c>, <c>install</c>).</summary>
     internal bool Fixed { get; }
+
+    /// <summary>What the machine has left, by the measure the low-memory rule decides on (D134).</summary>
+    internal MachineMemory? Machine { get; }
+
+    /// <summary>That rule's window in this environment; zero is off.</summary>
+    internal int LowMemoryMinutes { get; }
 
     /// <summary>The live hosts, measured.</summary>
     internal IReadOnlyList<SharedEngineEntry> Live => [.. Entries.Where(static entry => entry.Report.Usable)];
@@ -82,11 +92,15 @@ internal sealed class SharedEngineReport
     /// <param name="sharingEnabled">Whether this process would share.</param>
     /// <param name="fix">Whether to sweep.</param>
     /// <param name="sample">Measures one process; <see cref="BackendMemory.Sample"/> outside the tests.</param>
+    /// <param name="machine">The machine's memory; <see cref="MachineMemory.Read"/> outside the tests.</param>
+    /// <param name="lowMemoryMinutes">The low-memory rule's window (D134).</param>
     internal static SharedEngineReport Gather(
         SessionRegistry registry,
         bool sharingEnabled,
         bool fix,
-        Func<int, BackendMemorySample?> sample)
+        Func<int, BackendMemorySample?> sample,
+        MachineMemory? machine,
+        int lowMemoryMinutes)
     {
         ArgumentNullException.ThrowIfNull(registry);
         ArgumentNullException.ThrowIfNull(sample);
@@ -110,7 +124,8 @@ internal sealed class SharedEngineReport
                 report.Usable && report.Session?.RoslynProcessId is { } roslyn ? sample(roslyn) : null))
             .ToArray();
 
-        return new SharedEngineReport(sharingEnabled, registry.Directory_, entries, stale, fix);
+        return new SharedEngineReport(
+            sharingEnabled, registry.Directory_, entries, stale, fix, machine, lowMemoryMinutes);
     }
 
     /// <summary>The text form, as label and value pairs in the order they are printed.</summary>
@@ -148,6 +163,11 @@ internal sealed class SharedEngineReport
                 CultureInfo.InvariantCulture,
                 $"{live.Count} live host(s); their Roslyn processes hold {Megabytes(TotalWorkingSetBytes)} MB working set, "
                 + $"{Megabytes(TotalPrivateBytes)} MB private")));
+
+        if (Machine is { } machine)
+        {
+            lines.Add(("machine memory", DescribeMachine(machine)));
+        }
 
         lines.Add((
             "not listed",
@@ -209,6 +229,7 @@ internal sealed class SharedEngineReport
                 WriteNullableNumber(writer, "baselineMegabytes", published.BaselineMegabytes);
                 writer.WriteNumber("recycles", published.Recycles);
                 WriteNullableString(writer, "lastRecycleAt", published.LastRecycleAt is { } recycled ? Iso8601(recycled) : null);
+                WriteNullableString(writer, "lastRecycleReason", published.LastRecycleReason);
                 writer.WriteNumber("attachedClients", published.AttachedClients);
             }
 
@@ -230,6 +251,16 @@ internal sealed class SharedEngineReport
         writer.WriteNumber("roslynWorkingSetBytes", TotalWorkingSetBytes);
         writer.WriteNumber("roslynPrivateBytes", TotalPrivateBytes);
         writer.WriteEndObject();
+
+        if (Machine is { } machine)
+        {
+            writer.WriteStartObject("machineMemory");
+            writer.WriteNumber("freeBytes", machine.FreeBytes);
+            writer.WriteNumber("totalBytes", machine.TotalBytes);
+            writer.WriteBoolean("short", machine.IsShort);
+            writer.WriteNumber("lowMemoryShutdownMinutes", LowMemoryMinutes);
+            writer.WriteEndObject();
+        }
 
         writer.WriteStartObject(Fixed ? "removed" : "stale");
         writer.WriteNumber("sessions", Stale.Sessions);
@@ -285,7 +316,8 @@ internal sealed class SharedEngineReport
             parts.Add(string.Create(CultureInfo.InvariantCulture, $"last used {(now - last).TotalMinutes:0} min ago"));
         }
 
-        parts.Add(string.Create(CultureInfo.InvariantCulture, $"{published.Recycles} recycle(s)"));
+        parts.Add(string.Create(CultureInfo.InvariantCulture, $"{published.Recycles} recycle(s)")
+                  + DescribeLastRecycle(published, now));
 
         if (published.BaselineMegabytes is { } baseline)
         {
@@ -295,6 +327,43 @@ internal sealed class SharedEngineReport
         parts.Add(string.Create(CultureInfo.InvariantCulture, $"{published.AttachedClients} attached client(s)"));
 
         return string.Join(", ", parts);
+    }
+
+    /// <summary>When the last recycle was and which rule asked for it, or nothing before the first.</summary>
+    private static string DescribeLastRecycle(SharedSession published, DateTimeOffset now)
+    {
+        if (published.LastRecycleAt is not { } at)
+        {
+            return string.Empty;
+        }
+
+        var why = published.LastRecycleReason switch
+        {
+            BackendStatus.GrowthReason => " because it had grown",
+            BackendStatus.IdleShutdownReason => " because nothing had used it (CLAUDE_ROSLYN_LSP_IDLE_SHUTDOWN_MINUTES)",
+            BackendStatus.LowMemoryReason => " because the machine was short of memory",
+            _ => string.Empty,
+        };
+
+        return string.Create(CultureInfo.InvariantCulture, $" (the last {(now - at).TotalMinutes:0} min ago{why})");
+    }
+
+    /// <summary>What the machine has left, and what the low-memory rule makes of it (D134).</summary>
+    private string DescribeMachine(MachineMemory machine)
+    {
+        var free = string.Create(
+            CultureInfo.InvariantCulture,
+            $"{Megabytes(machine.FreeBytes)} of {Megabytes(machine.TotalBytes)} MB free ({machine.FreePercent}%)");
+
+        return (machine.IsShort, LowMemoryMinutes) switch
+        {
+            (false, _) => free + ", not short",
+            (true, 0) => free + ", short; CLAUDE_ROSLYN_LSP_LOW_MEMORY_SHUTDOWN_MINUTES=0, so no Roslyn is shut down for it",
+            (true, var minutes) => string.Create(
+                CultureInfo.InvariantCulture,
+                $"{free}, short: a Roslyn nothing has used for {minutes} min is shut down until the next request "
+                + $"(CLAUDE_ROSLYN_LSP_LOW_MEMORY_SHUTDOWN_MINUTES)"),
+        };
     }
 
     private static string DescribeSweep(SessionSweep sweep) =>

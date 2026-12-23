@@ -791,12 +791,16 @@ internal static class ToolLookup
         _ => "information",
     };
 
-    /// <summary>The severity floor a <c>minSeverity</c> argument names, as an LSP number.</summary>
+    /// <summary>
+    /// The severity floor a <c>minSeverity</c> argument names, as an LSP number, or
+    /// <see langword="null"/> when the caller gave none.
+    /// </summary>
     /// <param name="minSeverity">error, warning, information or hint.</param>
-    internal static int SeverityFloor(string? minSeverity) => minSeverity?.Trim().ToLowerInvariant() switch
+    internal static int? SeverityFloor(string? minSeverity) => minSeverity?.Trim().ToLowerInvariant() switch
     {
+        null or "" => null,
         "error" => 1,
-        "warning" or null or "" => 2,
+        "warning" => 2,
         "information" or "info" => 3,
         "hint" => 4,
         _ => throw new ArgumentException(

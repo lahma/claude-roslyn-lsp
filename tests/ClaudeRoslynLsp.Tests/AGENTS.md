@@ -144,7 +144,8 @@ file coming back CRLF+BOM and the three callers' file pulls straight after it fr
 watcher's window produced (D128, C80), four renames written into the declaration and a caller behind
 the server's back with the caller's file pull clean each time the watcher has the operating system's
 events (D129, C84), a repeated solution pull that comes back complete rather than being held for ever
-(C58),
+(C58), the IDE0005 hint found by an `ids` list with no `minSeverity` and counted as left out by
+`includeAnalyzers` (D67, C16),
 `fixDiagnostics IDE0005 scope: "solution"` touching exactly one file, an
 `applyCodeAction "Move type to Rectangle.cs"` whose new file becomes resolvable and whose user in
 another project stays clean in every pull for two seconds after the answer (C82, C83), and a `formatCode`

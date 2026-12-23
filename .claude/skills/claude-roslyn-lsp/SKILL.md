@@ -149,6 +149,9 @@ One diagnostic id repeated across forty files is one call, not forty edits.
 
 - `fixDiagnostics` with the id and a scope — file, project or solution — applies Roslyn's own fix-all
   for it. `IDE0005` (unnecessary usings) and `CA1822` (member can be static) are the usual ones.
+- `getDiagnostics` with `ids` lists where the rule occurs first, when you want to see that before the
+  fix. It reports the rules you name at any severity; `includeAnalyzers` alone stays at warning, and
+  most IDE and CA rules are below it.
 - `getCodeActions` then `applyCodeAction` when the fix is one site, or when you want to see which
   fixes Roslyn actually offers before picking one. Entries that support a fix-all say so, and
   `applyCodeAction` takes the scope to apply it across.

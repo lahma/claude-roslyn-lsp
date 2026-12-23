@@ -9,7 +9,7 @@
 > [`AGENTS.md`](../../../AGENTS.md); read that first. Two guards against writing the wrong text sit
 > outside this directory, where the text enters: the byte order mark a client sends is stripped by the
 > mediation (D111, [`../Adapter/AGENTS.md`](../Adapter/AGENTS.md)), and an edit computed against text
-> that is not on disk is refused by the tools (D112, [`../Mcp/AGENTS.md`](../Mcp/AGENTS.md)).
+> that is not on disk is refused by the tools (D112, [`../Mcp/Tools/AGENTS.md`](../Mcp/Tools/AGENTS.md)).
 
 ## The only writer of source files
 

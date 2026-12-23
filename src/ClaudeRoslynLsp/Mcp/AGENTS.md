@@ -4,10 +4,10 @@
 > server instructions, or the shipped agent skill.
 >
 > One of the co-located instruction files indexed from the repository-root
-> [`AGENTS.md`](../../../AGENTS.md); read that first. The engine behind the tools is in
-> [`Engine/AGENTS.md`](Engine/AGENTS.md), what the read tools make of Roslyn's answers in
-> [`Tools/AGENTS.md`](Tools/AGENTS.md), and the edit applier the four mutating tools share in
-> [`../Edits/AGENTS.md`](../Edits/AGENTS.md).
+> [`AGENTS.md`](../../../AGENTS.md); read that first. This file holds what every tool shares. What one
+> tool makes of Roslyn's answer is in [`Tools/AGENTS.md`](Tools/AGENTS.md), the engine behind the
+> tools in [`Engine/AGENTS.md`](Engine/AGENTS.md), and the edit applier the four mutating tools share
+> in [`../Edits/AGENTS.md`](../Edits/AGENTS.md).
 
 ## The tool surface
 
@@ -27,7 +27,7 @@ optional `note` in the same place (D66). Every `symbol`-shaped argument accepts 
 | `findImplementations` | readOnly, idempotent | `symbol`, `maxResults?`, `offset?` → the declarations that implement, override or derive from an interface, a class or a member, with the line beside each, de-duplicated across target frameworks, paged as `findReferences` is (D119). |
 | `getSymbolSource` | readOnly, idempotent | `symbol`, `kind?`, `offset?` → one declaration's lines with its doc comment and attributes, cut at whole lines with `offset` to read on (D124). |
 | `getCallHierarchy` | readOnly, idempotent | `symbol`, `direction?`, `maxResults?`, `offset?` → one level of callers or callees, an entry per member with its call lines, de-duplicated across target frameworks, paged (D125). |
-| `getDiagnostics` | readOnly, idempotent | `scope?`, `path?`, `project?`, `minSeverity?`, `includeAnalyzers?`, `ids?`, `maxResults?` → compiler and (opt-in) analyzer diagnostics for a file, a project or the solution, in about a second (D67). Carries the design-time caveat. |
+| `getDiagnostics` | readOnly, idempotent | `scope?`, `path?`, `project?`, `minSeverity?`, `includeAnalyzers?`, `ids?`, `maxResults?` → compiler and (opt-in) analyzer diagnostics: a file's in about a second, a project's or the solution's within 40 s with how much of it that covers (D67, D126). Carries the design-time caveat. |
 | `getCodeActions` | readOnly, idempotent | `path`, `line`, `col`, `endLine?`, `endCol?`, `kind?` → the lightbulb list, with a stable `id`, `diagnosticIds` and `fixAllScopes` per entry (D64). |
 | `applyCodeAction` | **destructive**, not idempotent | `path`, `line`, `col`, `id?`, `title?`, `endLine?`, `endCol?`, `fixAllScope?`, `preview` → resolves and applies one action, optionally across the document, project or solution. |
 | `renameSymbol` | mutating, not destructive, idempotent | `symbol`, `newName`, `preview` → a solution-wide semantic rename. Does not rename the file. |
@@ -45,9 +45,10 @@ adds an eleventh tool: the 1.0.0 contract allows adding one, and the ten this fr
 names, arguments, annotations and result shapes. D124 and D125 added a twelfth and a thirteenth on
 the same terms on 2026-12-05, and D132 a fourteenth on 2026-12-06.
 
-D119 (`findImplementations`), D124 (`getSymbolSource`) and D125 (`getCallHierarchy`) — what each
-read tool makes of Roslyn's answer — are in [`Tools/AGENTS.md`](Tools/AGENTS.md), with D123, what a
-position names, and D132, `runTests`.
+What one tool makes of Roslyn's answer is in [`Tools/AGENTS.md`](Tools/AGENTS.md): what a position
+names (D123), `findImplementations` (D119), `getSymbolSource` (D124), `getCallHierarchy` (D125),
+`getDiagnostics` (D67), code actions and fix-all (D64, D65) and `runTests` (D132). So is the check that
+refuses an edit Roslyn computed against text that is not on disk (D112).
 
 **D131 — In a session with C# to open, `resolveSymbol` and `findReferences` ask Claude Code to load
 them upfront.** Claude Code defers every MCP tool behind its tool search unless the tool's `_meta`
@@ -219,62 +220,6 @@ in, and that key (at most 500,000) is for a tool that is over by design, which n
 output schema now, with its type unchanged, so a client that validates structured content does not
 refuse the shorter form.
 
-## Code actions and diagnostics
-
-**D64 — A code action's id is derived, and the `Fix All:` entries are folded away.** An action has
-no identity on the wire — opaque `data`, a title in a natural language, a list regenerated per
-request — but `getCodeActions` and `applyCodeAction` have to be two calls about the same thing. So
-the id is eight hex characters over `UniqueIdentifier` and `CodeActionPath` (C18), the two members
-that say *which fix* rather than *where*: stable across calls and processes, distinct between
-siblings that differ only in path, short enough for a model to retype. Roslyn also offers `Fix All: <title>`
-as a *separate* action carrying `FixAllFlavors`, so three real choices arrive as five rows; since
-`codeAction/resolveFixAll` accepts the plain action's own `data` (C20, S4b), the fix-all entry
-becomes `fixAllScopes` on the plain action and disappears. An orphan `Fix All:` entry with no plain
-twin is kept, so nothing is ever silently dropped. Nested actions are read out of
-`command.arguments[0].NestedCodeActions`, not out of `data`, and each child gets its own id.
-
-**D65 — Fix-all goes through `codeAction/resolveFixAll`, never through the marker command.**
-`executeCommandProvider.commands` is empty (C19) — `roslyn.client.fixAllCodeAction` is a client-side
-marker, not something to execute — and `codeAction/resolve` on a `Fix All:` entry returns no `edit`
-at all (C20). The scope is mandatory and case-sensitive: a lowercase spelling fails with "Sequence
-contains no elements" and an omitted one with an `InvalidCastException` (S4b), so the enum is
-`Document|Project|Solution` and the tool argument that maps onto it is validated rather than
-forwarded.
-
-**D67 — `getDiagnostics` is two completely different requests wearing one name, and it corrects what
-comes back.** File scope goes through `textDocument/diagnostic` with no `identifier` (C9), which
-needs the document *open* — a closed file answers zero items whatever the scope (C13) — so it opens
-it with the bytes on disk and closes it again **unless it was already open**, because closing a
-document the LSP half is mirroring would revert Roslyn's view to disk. Project and solution scope go
-through `workspace/diagnostic`, which reports closed files only under a `fullSolution` compiler
-scope (C14), so the scope is raised for the call and the answer is then cleaned of the three things
-C15 says arrive uninvited: `obj/**` and `bin/**` sources, `.csproj` entries, and one copy per target
-framework. Analyzer diagnostics are opt-in and the floor is `warning`, so the default answer is
-"what stops this compiling" rather than everything an IDE would underline; an explicit `ids` list is
-the caller being specific and overrides that. Every answer carries the design-time caveat, and a
-workspace-scoped one also says that open files were skipped.
-
-## An edit computed against other text
-
-**D112 — An edit Roslyn computed against text that is not the file on disk is refused, not
-written.** Roslyn answers about the text it holds, and for a document an LSP client has open that is
-the client's text; the applier writes into the file as it is on disk (D61). When the two differ — an
-editor sharing the engine with unsaved changes, or a file a shell command rewrote that the client
-never re-sent, which the watcher cannot report either because open documents are excluded from it
-(D56) — every edit lands at an offset Roslyn never meant, and the wrong file used to be written and
-reported `ok`. Issue #3 was one instance (D111 removed that cause); this is the guard for all of
-them. `RoslynToolContext.ApplyEditAsync`, the one place the four mutating tools plan, asks
-`IRoslynEngine.OpenTextAsync` for every file that received text edits and refuses the plan — preview
-included — when the held text differs from the disk text, naming the file and what to do. Line
-endings are compared away, because LSP positions are a line and a character and a client holding the
-same lines with other terminators cannot move an edit. The engine answers from its mirror when it
-hosts or owns the Roslyn (D91 puts every attached client's documents there), and an attached engine
-asks the host with `claude-roslyn-lsp/documentText`, answered from the host's mirror and never
-forwarded; the mirror matches the file a URI names rather than its spelling
-(`DocumentMirror.FindFile`), because a client may encode a drive letter differently from this
-server. An answer that cannot be had is null, which is the behaviour before this decision: a check
-that cannot judge does not refuse.
-
 ## The agent skill
 
 `.claude/skills/claude-roslyn-lsp/SKILL.md` is one file and it is the **primary lever of this
@@ -343,7 +288,7 @@ from the bytes served, `resources/list` and `resources/read` through `WithListRe
 `WithReadResourceHandler`, and -32602 for a URI it does not serve. Never `McpServerResource.Create`
 and no URI template: the SDK's function-based resource path, which the Skills package goes through,
 cost the Native AOT binary 2.2 MB, against tens of kilobytes for these
-([*Package budget changes*](../../../build/AGENTS.md#package-budget-changes), 2026-11-28). The
+([`docs/package-budget.md`](../../../docs/package-budget.md), 2026-11-28). The
 frontmatter reader takes only the two YAML forms the file uses and refuses anything else, and the
 tests hold it to the package's reader. A binary therefore always serves the playbook written for its
 own tools; it is listed as `claude-roslyn-lsp`, at `skill://claude-roslyn-lsp/SKILL.md`, in the

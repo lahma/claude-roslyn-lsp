@@ -5,7 +5,8 @@
     <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
   </PropertyGroup>
 
-  <!-- The complete package budget. Adding anything here requires a recorded decision in AGENTS.md.
+  <!-- The complete package budget. Adding anything here requires an entry in docs/package-budget.md
+       first (AGENTS.md, hard rule 3).
        Three app packages, and none of them is a compiler: D1 says this repository never references
        Microsoft.CodeAnalysis.*, StreamJsonRpc or OmniSharp. Everything the adapter does - framing,
        process launch, download, unzip, hashing, named pipes - is pure BCL. -->

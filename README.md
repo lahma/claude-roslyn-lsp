@@ -1167,7 +1167,7 @@ about twenty lines per start.
   `--telemetryLevel off`. Outside a first-run download the adapter talks to nothing.
 - **The supply chain is three runtime packages**, all from Microsoft or the official MCP
   organisation, centrally pinned with transitive pinning on and the MCP SDK pinned to an exact
-  version. Adding one requires a recorded decision in [AGENTS.md](AGENTS.md). There is no
+  version. Adding one requires an entry in [`docs/package-budget.md`](docs/package-budget.md). There is no
   `Microsoft.CodeAnalysis.*` reference and no `StreamJsonRpc`: framing, process launch, download,
   hashing and named pipes are all plain BCL, which is what keeps the tree small enough for one person
   to audit.

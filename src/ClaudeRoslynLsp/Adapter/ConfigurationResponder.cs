@@ -164,7 +164,7 @@ internal sealed partial class ConfigurationResponder
     /// <para>
     /// <b>Highest precedence, ahead of the client's own settings, and deliberately (D77).</b> Every
     /// other layer here is a standing preference: what the editor configured, what the environment
-    /// says, what this adapter thinks an agent wants. An override is set for the duration of one tool
+    /// says, what this adapter thinks an agent wants. An override is set by a tool
     /// call that cannot work without it — <c>getDiagnostics scope: "solution"</c> reports closed
     /// files only under a <c>fullSolution</c> compiler scope (C14), and <c>formatCode
     /// organizeUsings: true</c> sorts usings only when the format option is on. Losing to a static

@@ -1,7 +1,8 @@
 # Agent instructions: the documents
 
-> **Read this when:** you record a wire fact in `roslyn-protocol-facts.md`, add or change a client
-> configuration pack under `clients/`, or change the README snippet that quotes one.
+> **Read this when:** you record a wire fact in `roslyn-protocol-facts.md` or a package change in
+> `package-budget.md`, add or change a client configuration pack under `clients/`, or change the README
+> snippet that quotes one.
 >
 > One of the co-located instruction files indexed from the repository-root [`AGENTS.md`](../AGENTS.md);
 > read that first.
@@ -28,6 +29,13 @@ budget runs out. C52 is MSBuild node reuse holding the restore child's output pi
 is one environment variable on the child; C48 is the restore's `project.assets.json` write never
 reaching Roslyn because nothing was watching for it. Both were found by the live tests, and neither
 would ever have been found by a scripted backend.
+
+## The package history
+
+[`package-budget.md`](package-budget.md) has one dated entry per change to the package set, newest
+last. An entry is a record: a later change gets an entry of its own, and a rule that holds for every
+update goes in [`../build/AGENTS.md`](../build/AGENTS.md#the-package-budget), which is loaded with the
+build.
 
 ## The client configuration packs
 

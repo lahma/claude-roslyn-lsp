@@ -1,14 +1,15 @@
-# Agent instructions: what the read tools make of Roslyn's answers
+# Agent instructions: what each tool makes of Roslyn's answers
 
-> **Read this when:** you change what a `path:line:col` address names, or what `findImplementations`,
-> `getSymbolSource`, `getCallHierarchy` or `runTests` make of what Roslyn answers.
+> **Read this when:** you change what a `path:line:col` address names; what `findImplementations`,
+> `getSymbolSource`, `getCallHierarchy`, `getDiagnostics`, `getCodeActions`, `applyCodeAction`,
+> `fixDiagnostics` or `runTests` make of what Roslyn answers; or when an edit is refused because Roslyn
+> computed it against other text.
 >
 > One of the co-located instruction files indexed from the repository-root
 > [`AGENTS.md`](../../../../AGENTS.md); read that first. What every tool shares — the tool table,
 > adding a tool, symbol addressing, statuses, the result budget and the agent skill — is in
 > [`../AGENTS.md`](../AGENTS.md), and the engine the tools ask through in
-> [`../Engine/AGENTS.md`](../Engine/AGENTS.md). This file holds the decisions that are about one
-> tool's answer each; it was split out when `Mcp/AGENTS.md` reached its size budget.
+> [`../Engine/AGENTS.md`](../Engine/AGENTS.md).
 
 ## What a position names
 
@@ -112,6 +113,68 @@ and Cursor have no `LSP` tool to ask (D4).
 A type-hierarchy tool stays out although Roslyn has answered `prepareTypeHierarchy` since
 dotnet/roslyn#83011 (C75), for D119's reason: supertypes are on the declaration line `resolveSymbol`
 and `getSymbolSource` show, and subtypes are `findImplementations`.
+
+## Diagnostics
+
+**D67 — `getDiagnostics` is two completely different requests wearing one name, and it corrects what
+comes back.** File scope goes through `textDocument/diagnostic` with no `identifier` (C9), which
+needs the document *open* — a closed file answers zero items whatever the scope (C13) — so it opens
+it with the bytes on disk and closes it again **unless it was already open**, because closing a
+document the LSP half is mirroring would revert Roslyn's view to disk. Project and solution scope go
+through `workspace/diagnostic`, which reports closed files only under a `fullSolution` compiler
+scope (C14), so the first such call raises the scope, which stays raised for the session, and the
+answer is cleaned of the three things C15 says arrive uninvited: `obj/**` and `bin/**` sources,
+`.csproj` entries, and one copy per target framework. How long such a call waits, what a partial
+answer says and how Razor files are added is D126, in [`../Engine/AGENTS.md`](../Engine/AGENTS.md).
+Analyzer diagnostics are opt-in and the floor is `warning`, so the default answer is "what stops this
+compiling" rather than everything an IDE would underline. An explicit `ids` list is the caller being
+specific and overrides the opt-in, but not the floor: `IDE0005` is a hint (C16), so asking for it takes
+`minSeverity: "hint"` as well. Every answer carries the design-time caveat, and a workspace-scoped one
+also says that open files were skipped.
+
+## Code actions and fix-all
+
+**D64 — A code action's id is derived, and the `Fix All:` entries are folded away.** An action has
+no identity on the wire — opaque `data`, a title in a natural language, a list regenerated per
+request — but `getCodeActions` and `applyCodeAction` have to be two calls about the same thing. So
+the id is eight hex characters over `UniqueIdentifier` and `CodeActionPath` (C18), the two members
+that say *which fix* rather than *where*: stable across calls and processes, distinct between
+siblings that differ only in path, short enough for a model to retype. Roslyn also offers `Fix All: <title>`
+as a *separate* action carrying `FixAllFlavors`, so three real choices arrive as five rows; since
+`codeAction/resolveFixAll` accepts the plain action's own `data` (C20, S4b), the fix-all entry
+becomes `fixAllScopes` on the plain action and disappears. An orphan `Fix All:` entry with no plain
+twin is kept, so nothing is ever silently dropped. Nested actions are read out of
+`NestedCodeActions` in the action's `data`, or in `command.arguments[0]` when it carries a marker
+command instead (C18, C19), and each child gets its own id.
+
+**D65 — Fix-all goes through `codeAction/resolveFixAll`, never through the marker command.**
+`executeCommandProvider.commands` is empty (C19) — `roslyn.client.fixAllCodeAction` is a client-side
+marker, not something to execute — and `codeAction/resolve` on a `Fix All:` entry returns no `edit`
+at all (C20). The scope is mandatory and case-sensitive: a lowercase spelling fails with "Sequence
+contains no elements" and an omitted one with an `InvalidCastException` (S4b), so the enum is
+`Document|Project|Solution` and the tool argument that maps onto it is validated rather than
+forwarded.
+
+## An edit computed against other text
+
+**D112 — An edit Roslyn computed against text that is not the file on disk is refused, not
+written.** Roslyn answers about the text it holds, and for a document an LSP client has open that is
+the client's text; the applier writes into the file as it is on disk (D61). When the two differ — an
+editor sharing the engine with unsaved changes, or a file a shell command rewrote that the client
+never re-sent, which the watcher does not hand to Roslyn either because it leaves open documents out
+(D56) — every edit lands at an offset Roslyn never meant, and the wrong file used to be written and
+reported `ok`. Issue #3 was one instance (D111 removed that cause); this is the guard for all of
+them. `RoslynToolContext.ApplyEditAsync`, the one place the four mutating tools plan, asks
+`IRoslynEngine.OpenTextAsync` for every file that received text edits, except one the edit itself
+creates or moves, and refuses the plan — preview included — when the held text differs from the disk
+text, naming the file and what to do. Line endings are compared away, because LSP positions are a line
+and a character and a client holding the same lines with other terminators cannot move an edit. The engine answers from its mirror when it
+hosts or owns the Roslyn (D91 puts every attached client's documents there), and an attached engine
+asks the host with `claude-roslyn-lsp/documentText`, answered from the host's mirror and never
+forwarded; the mirror matches the file a URI names rather than its spelling
+(`DocumentMirror.FindFile`), because a client may encode a drive letter differently from this
+server. An answer that cannot be had is null, which is the behaviour before this decision: a check
+that cannot judge does not refuse.
 
 ## Running tests
 

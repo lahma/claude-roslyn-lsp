@@ -28,12 +28,12 @@ nested file unless this table sends them to it.
 | touch sharing one Roslyn between the two verbs — the session file, its lock and sweep, the pipe host, multiplexing, attaching | [`src/ClaudeRoslynLsp/Adapter/Sharing/AGENTS.md`](src/ClaudeRoslynLsp/Adapter/Sharing/AGENTS.md) | The rendezvous, the multiplexing rules, document ref-counting, the fallback to a private Roslyn. Cost: a second Roslyn beside the first, or an attached client answered by a workspace that has not loaded. |
 | change which Roslyn is used or how it starts — runtime identifiers, the pin and its hashes, download and cache, the `dotnet` host, the command line, the transport, solution discovery, the GC settings, the compactor | [`src/ClaudeRoslynLsp/Roslyn/AGENTS.md`](src/ClaudeRoslynLsp/Roslyn/AGENTS.md) | The acquisition order, per-version flags, the stage-and-rename install, the launch, solution scoring, the child's memory settings, bumping the pin. Cost: a child that never starts and says why on a stderr nobody reads. |
 | add or change an MCP tool, a description or an argument, a result shape, the server instructions or the agent skill | [`src/ClaudeRoslynLsp/Mcp/AGENTS.md`](src/ClaudeRoslynLsp/Mcp/AGENTS.md) | The frozen tool table, the places a new tool touches, symbol addressing, statuses, argument-name refusal, and the budget of attention between instructions, descriptions and `SKILL.md`. |
-| change what a `path:line:col` address names, or what `findImplementations`, `getSymbolSource`, `getCallHierarchy` or `runTests` make of Roslyn's answer | [`src/ClaudeRoslynLsp/Mcp/Tools/AGENTS.md`](src/ClaudeRoslynLsp/Mcp/Tools/AGENTS.md) | What a position on a usage names, the outline ranges a declaration's source is cut from, why a call hierarchy is prepared at the declaration, and why a test run outlives the call that asked for it. Cost: a rename at a call site that renames the calling method, and writes it. |
+| change what a `path:line:col` address names, what `getDiagnostics`, a code action, `findImplementations`, `getSymbolSource`, `getCallHierarchy` or `runTests` make of Roslyn's answer, or when an edit is refused as computed against other text | [`src/ClaudeRoslynLsp/Mcp/Tools/AGENTS.md`](src/ClaudeRoslynLsp/Mcp/Tools/AGENTS.md) | What a position on a usage names, the outline ranges a declaration's source is cut from, why a call hierarchy is prepared at the declaration, what a diagnostic pull is cleaned of, how a code action gets its id, and why a test run outlives the call that asked for it. Cost: a rename at a call site that renames the calling method, and writes it. |
 | touch the engine behind the tools — `IRoslynEngine`, `OwnedRoslynEngine`, workspace status, the workspace diagnostic pull, a configuration round trip | [`src/ClaudeRoslynLsp/Mcp/Engine/AGENTS.md`](src/ClaudeRoslynLsp/Mcp/Engine/AGENTS.md) | The seam, why the MCP half composes the mediation rather than sharing its session, the eager start, the bounded workspace pull and its fallback. |
 | change how a source file is read, edited or written — the codec, the path guard, the applier, preview and its cache, `.editorconfig` — or how Roslyn is handed what was written | [`src/ClaudeRoslynLsp/Edits/AGENTS.md`](src/ClaudeRoslynLsp/Edits/AGENTS.md) | The byte-faithful round trip, the workspace boundary, preview-then-apply, the two layout rules `formatCode` applies. Cost: a one-word rename that rewrites every line. |
 | write or change a test or a fixture, run the live tests, or read a failure from a rule-enforcing test | [`tests/ClaudeRoslynLsp.Tests/AGENTS.md`](tests/ClaudeRoslynLsp.Tests/AGENTS.md) | NUnit on MTP, the tests that enforce the rules and what each holds, the live tests and their numbers, the fixture rules. Cost: a deleted guard that hid nothing until it shipped. |
-| change the build, a package or the SDK, a workflow, `.claude-plugin/`, `.mcp/server.json` or `CHANGELOG.md`, or cut a release | [`build/AGENTS.md`](build/AGENTS.md) | The targets, what `SmokeTest` proves, the package-budget history, the release and NuGet legs, plugin validation. Cost: a pointer package naming packages that do not exist. |
-| record a wire fact, or change a client configuration pack or the README snippet that quotes one | [`docs/AGENTS.md`](docs/AGENTS.md) | How the C-numbered facts are kept and cited, and the client configuration packs. |
+| change the build, a package or the SDK, a workflow, `.claude-plugin/`, `.mcp/server.json` or `CHANGELOG.md`, or cut a release | [`build/AGENTS.md`](build/AGENTS.md) | The targets, what `SmokeTest` proves, the rules a package update keeps, the release and NuGet legs, plugin validation. Cost: a pointer package naming packages that do not exist. |
+| record a wire fact or a package change, or change a client configuration pack or the README snippet that quotes one | [`docs/AGENTS.md`](docs/AGENTS.md) | How the C-numbered facts are kept and cited, the package history, and the client configuration packs. |
 
 ## Hard rules
 
@@ -55,8 +55,8 @@ nested file unless this table sends them to it.
    in the product; NUnit, its adapter and the MCP SDK's Skills client in the tests, with no mocking,
    assertion or reporter library; the two Fallout packages in the build. `Directory.Packages.props` says
    what each is for. If another looks necessary, add an entry to
-   [*Package budget changes*](build/AGENTS.md#package-budget-changes) with the date, the package,
-   and why nothing already present can do the job — before referencing it.
+   [`docs/package-budget.md`](docs/package-budget.md) with the date, the package, and why nothing
+   already present can do the job — before referencing it.
 4. **Never hand-edit `.github/workflows/build.yml` or `.github/workflows/publish.yml`.** Both are
    generated from the two `[GitHubActions]` attributes in `build/Build.CI.GitHubActions.cs`, and
    regenerating overwrites edits. Change the attribute and re-run the build (any run regenerates;
@@ -144,8 +144,8 @@ found. A new decision takes the next free number, goes in the file of its area a
 | D95–D100, D106 | [`src/ClaudeRoslynLsp/Adapter/Recycling/AGENTS.md`](src/ClaudeRoslynLsp/Adapter/Recycling/AGENTS.md) |
 | D23, D85–D93, D102, D103, D105, D121 | [`src/ClaudeRoslynLsp/Adapter/Sharing/AGENTS.md`](src/ClaudeRoslynLsp/Adapter/Sharing/AGENTS.md) |
 | D15, D24–D42, D50, D51, D79, D101, D104, D122, D127 | [`src/ClaudeRoslynLsp/Roslyn/AGENTS.md`](src/ClaudeRoslynLsp/Roslyn/AGENTS.md) |
-| D5, D20, D63–D72, D80, D109, D112, D115–D117, D131 | [`src/ClaudeRoslynLsp/Mcp/AGENTS.md`](src/ClaudeRoslynLsp/Mcp/AGENTS.md) |
-| D119, D123–D125, D132 | [`src/ClaudeRoslynLsp/Mcp/Tools/AGENTS.md`](src/ClaudeRoslynLsp/Mcp/Tools/AGENTS.md) |
+| D5, D20, D63, D66, D68–D72, D80, D109, D115–D117, D131 | [`src/ClaudeRoslynLsp/Mcp/AGENTS.md`](src/ClaudeRoslynLsp/Mcp/AGENTS.md) |
+| D64, D65, D67, D112, D119, D123–D125, D132 | [`src/ClaudeRoslynLsp/Mcp/Tools/AGENTS.md`](src/ClaudeRoslynLsp/Mcp/Tools/AGENTS.md) |
 | D60, D75–D78, D82–D84, D126, D133 | [`src/ClaudeRoslynLsp/Mcp/Engine/AGENTS.md`](src/ClaudeRoslynLsp/Mcp/Engine/AGENTS.md) |
 | D21, D61, D62, D113, D128, D129 | [`src/ClaudeRoslynLsp/Edits/AGENTS.md`](src/ClaudeRoslynLsp/Edits/AGENTS.md) |
 | D9, D59, D81 | [`tests/ClaudeRoslynLsp.Tests/AGENTS.md`](tests/ClaudeRoslynLsp.Tests/AGENTS.md) |

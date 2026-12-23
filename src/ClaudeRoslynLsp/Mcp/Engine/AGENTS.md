@@ -67,7 +67,7 @@ nothing has, and answer `loading` rather than hanging (D66).
 
 **D77 — Changing a Roslyn setting is a round trip, and the answer outranks every standing one.**
 `ConfigurationResponder` gains runtime overrides that sit *above* the client's own settings, the
-environment and the defaults, because an override is set for the duration of one call that cannot
+environment and the defaults, because an override is set by a call that cannot
 work without it — a solution-wide pull needs `fullSolution` (C14), `formatCode organizeUsings: true`
 needs the format option — where every other layer is a standing preference. Losing to a static
 setting would make those calls answer emptily and successfully. The change is a

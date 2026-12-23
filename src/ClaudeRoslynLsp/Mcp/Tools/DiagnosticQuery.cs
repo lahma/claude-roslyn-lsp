@@ -47,7 +47,7 @@ internal sealed record WorkspacePull(
 /// <para>
 /// A project's or a solution's diagnostics come from <c>workspace/diagnostic</c>, which reports
 /// closed files only under a <c>fullSolution</c> compiler scope (C14) — the expensive setting the
-/// adapter deliberately does not run with by default (D48). So this raises the scope for the call.
+/// adapter deliberately does not run with by default (D48). So this raises the scope, which stays raised for the session.
 /// The answer then needs three filters that are not options but corrections: it includes generated
 /// <c>obj/**/*.cs</c> files and <c>.csproj</c> entries, and it lists a multi-targeted project once
 /// per target framework (C15). All three are removed here, because none of them is something a model

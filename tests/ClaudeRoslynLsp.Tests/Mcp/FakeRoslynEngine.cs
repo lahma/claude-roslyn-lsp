@@ -299,11 +299,14 @@ internal sealed class FakeRoslynEngine : IRoslynEngine
     /// <summary>The updates a run streams to the waiting call, in order, before it answers.</summary>
     internal List<TestRunUpdate> TestRunUpdates { get; } = [];
 
+    /// <summary>What a run waits for between its last update and its answer; nothing unless a test sets one.</summary>
+    internal Task TestRunHold { get; set; } = Task.CompletedTask;
+
     /// <summary>Where the last run was asked for, and with what budget.</summary>
     internal (string Uri, LspRange Range, TimeSpan Budget)? TestRunAsked { get; private set; }
 
     /// <inheritdoc />
-    public Task<TestRunSnapshot> RunTestsAsync(
+    public async Task<TestRunSnapshot> RunTestsAsync(
         string uri,
         LspRange range,
         TimeSpan budget,
@@ -318,7 +321,8 @@ internal sealed class FakeRoslynEngine : IRoslynEngine
             onUpdate?.Invoke(update);
         }
 
-        return Task.FromResult(TestRun);
+        await TestRunHold.WaitAsync(cancellationToken).ConfigureAwait(false);
+        return TestRun;
     }
 
     /// <inheritdoc />

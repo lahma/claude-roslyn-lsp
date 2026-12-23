@@ -53,14 +53,14 @@ public class OwnedRoslynEngineChangeCountTests
 
             await File.WriteAllTextAsync(calculator, "class Calculator { int saved; }\n", Cancellation);
 
-            await SessionHarness.WaitAsync(() => engine.ChangeCount > before, Cancellation);
+            // The batch tells Roslyn by handing the document over (D129), which leaves it out of the
+            // watched-file notification (C93). Wait for its arrival, not for a count: the counts move before
+            // it is queued, so an arrival finds them moved, and a moved count can be ahead of the arrival.
+            await SessionHarness.WaitAsync(
+                () => factory.Latest!.ReceivedMethods.Contains("textDocument/didOpen"),
+                Cancellation);
 
-            // The batch told Roslyn by handing the document over (D129), which leaves it out of the
-            // watched-file notification (C93).
-            Assert.That(
-                factory.Latest!.ReceivedMethods,
-                Has.Some.EqualTo("textDocument/didOpen"),
-                "the count moved for the batch that told Roslyn");
+            Assert.That(engine.ChangeCount, Is.GreaterThan(before), "the count did not move for the batch that told Roslyn");
             Assert.That(engine.BuildInputCount, Is.GreaterThan(builds), "the build count did not move with the change count");
         }
         finally

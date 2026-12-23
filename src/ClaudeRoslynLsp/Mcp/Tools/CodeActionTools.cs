@@ -143,7 +143,7 @@ internal sealed class CodeActionTools
         + "the id getCodeActions reported, or by its exact title. With fixAllScope set to document, project or "
         + "solution the same fix is applied everywhere it applies in that scope, in one semantic operation — which is "
         + "what makes it safe where forty hand edits are not. Some actions create, rename or delete files (Move type "
-        + "to X.cs does all three), so the result lists every file it touched. Pass preview: true first to see the "
+        + "to X.cs creates one), so the result lists every file it touched. Pass preview: true first to see the "
         + "diff without writing anything; the apply that follows reuses exactly the edit you previewed.")]
     public static async Task<EditResult> ApplyCodeActionAsync(
         RoslynToolContext context,

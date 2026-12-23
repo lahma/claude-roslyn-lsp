@@ -507,7 +507,7 @@ project exists to replace.
 |---|---|---|
 | `getWorkspaceStatus` | Which solution is open, how far it has loaded, load errors, the projects and their target frameworks, the Roslyn build in use, and the language server's process id and working set. The tool every `loading` note points at. | read-only, idempotent |
 | `resolveSymbol` | Finds where a symbol is declared, semantically, with its hover signature and a 1-based position you can hand straight to an LSP tool. Ambiguity returns every candidate rather than a guess. | read-only, idempotent |
-| `getTypeMembers` | Lists a type's members and their signatures without reading the file — including for a type that comes from a NuGet package rather than the checkout. | read-only, idempotent |
+| `getTypeMembers` | Lists the members of a type declared in the checkout, with their signatures, without reading the file. A type from a NuGet package or the BCL is outside it: `resolveSymbol` at a use of one reports its signature. | read-only, idempotent |
 | `findReferences` | Every semantic reference across the solution, the source line beside each one, a per-file summary, de-duplicated across target frameworks, paged. | read-only, idempotent |
 | `findImplementations` | What implements, overrides or derives from an interface, a class or a member, each with its declaration line: the list to work through before changing an interface or a virtual member. De-duplicated across target frameworks, paged. | read-only, idempotent |
 | `getSymbolSource` | The source of one declaration — a method, a property, a type, an enum member — with its doc comment and attributes, instead of the whole file it is in. A long one is cut at whole lines, with the offset to read on from. | read-only, idempotent |
@@ -553,10 +553,10 @@ Until the solution has loaded, every tool answers `status: "loading"` rather tha
 ## The LSP tool
 
 Claude Code's built-in `LSP` tool exposes nine read-only operations, and **all nine work** through
-this adapter: hover, go to definition, go to type definition, go to implementation, find references,
-document symbols, workspace symbols, incoming calls and outgoing calls. Call hierarchy is the one
-worth naming, because it is the operation the alternatives most often lack; Roslyn has implemented it
-since 5.8 and the pin is 5.12.
+this adapter: hover, go to definition, go to implementation, find references, document symbols,
+workspace symbols, prepare call hierarchy, incoming calls and outgoing calls. Call hierarchy is the
+one worth naming, because it is the operation the alternatives most often lack; Roslyn has implemented
+it since 5.8 and the pin is 5.12.
 
 Two of those cross into code you do not have open. Go-to-definition on a BCL or NuGet symbol returns
 a real `file:` path to decompiled source, which any editor and any agent's file reader can open —

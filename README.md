@@ -908,8 +908,8 @@ So the adapter gives it back, in four ways:
   `DOTNET_GCConserveMemory` — or `COMPlus_GCConserveMemory` — in your environment wins and is passed
   through.
 - **It can unload an idle child whatever its size.** `CLAUDE_ROSLYN_LSP_IDLE_SHUTDOWN_MINUTES` is
-  off by default, because every relaunch costs a whole solution load; on a machine running many
-  sessions, a few hours is a reasonable setting.
+  off by default, because every relaunch costs a whole solution load. It is worth setting where
+  [many agents share one machine](#many-agents-on-one-machine).
 
 `getWorkspaceStatus` reports `recycles`, `baselineMegabytes`, `lastRecycleAt` and `privateMegabytes`
 beside the working set, so a model can see why a call after a quiet spell took as long as the first
@@ -918,6 +918,34 @@ working set and private bytes as measured by `doctor` itself, whether it is `sta
 `dormant`, how long ago it was last used, how often it has been recycled, its baseline and how many
 other servers are attached — and a total. Servers running with `CLAUDE_ROSLYN_LSP_SHARE=off` keep a
 private Roslyn and do not publish themselves, so they are not in that list.
+
+#### Many agents on one machine
+
+With an agent in each worktree, every worktree is a solution of its own and gets a Roslyn of its own.
+Two settings keep that from filling the memory. For Claude Code they go in `~/.claude/settings.json`,
+whose `env` block reaches every session, its servers and the commands it runs:
+
+```json
+{
+  "env": {
+    "CLAUDE_ROSLYN_LSP_IDLE_SHUTDOWN_MINUTES": "10",
+    "MSBUILDDISABLENODEREUSE": "1"
+  }
+}
+```
+
+- **`CLAUDE_ROSLYN_LSP_IDLE_SHUTDOWN_MINUTES`** shuts down the Roslyn of a worktree that has asked it
+  nothing for ten minutes, and the next request pays for one solution load: about 6 s for the 30
+  projects of Quartz.NET, 20-46 s for the 239 of OrchardCore. Where a load takes that long, 30 to 60
+  minutes is the better trade.
+- **`MSBUILDDISABLENODEREUSE`** is MSBuild's own setting, for the builds the agents run. A
+  `dotnet build` leaves its worker processes waiting up to 15 minutes for another build; on a machine
+  with 32 logical processors that was 25-31 processes and 3-4 GB after each build. With `1` they end
+  with the build, and the next one has to start its own. The Roslyn child always runs with it.
+
+A server reads its environment when it starts, so restart the sessions that are already open. With
+one or two sessions, leave both unset: keeping Roslyn and the build workers warm is then worth the
+memory.
 
 ## Environment variables
 
@@ -950,7 +978,7 @@ prints what is actually in effect and is the authority when this table and the b
 | `CLAUDE_ROSLYN_LSP_GC_CONSERVE` | `7` | The `DOTNET_GCConserveMemory` level, 0–9, the Roslyn child runs with: it caps how far the child's heap may grow past its live data, so less free space stays committed after a compacting collection. `0` sets nothing. An explicit `DOTNET_GCConserveMemory` or `COMPlus_GCConserveMemory` in the environment wins and is left alone. |
 | `CLAUDE_ROSLYN_LSP_IDLE_RECYCLE_MINUTES` | `20` | How long a session has to be idle before a Roslyn child that has grown past its threshold is shut down to give its memory back; the next request relaunches it. 0–10080; `0` is off. See [Memory](#memory-and-idle-sessions). |
 | `CLAUDE_ROSLYN_LSP_RECYCLE_GROWTH_FACTOR` | `2` | How far past its post-load baseline the child must have grown: the threshold is the larger of baseline × factor and baseline + 512 MB. A decimal with a `.`, 1.2–20. |
-| `CLAUDE_ROSLYN_LSP_IDLE_SHUTDOWN_MINUTES` | `0` (off) | Shut the child down after this many idle minutes whatever its size; the next request relaunches it. 0–10080. |
+| `CLAUDE_ROSLYN_LSP_IDLE_SHUTDOWN_MINUTES` | `0` (off) | Shut the child down after this many idle minutes whatever its size; the next request relaunches it. 0–10080. See [Many agents on one machine](#many-agents-on-one-machine). |
 | `CLAUDE_ROSLYN_LSP_LOG_LEVEL` | `Information` | This adapter's own stderr logger: `Trace`, `Debug`, `Information`, `Warning`, `Error`, `Critical`, `None`. |
 | `CLAUDE_ROSLYN_LSP_ROSLYN_LOG_LEVEL` | `Warning` | The level handed to Roslyn. Its `Information` is about twenty lines of narration per start. |
 | `CLAUDE_ROSLYN_LSP_OPTIONS` | — | A JSON object merged into the answers given to Roslyn's `workspace/configuration` requests. A syntax error is a logged warning, never a startup failure. |
@@ -1130,7 +1158,9 @@ lists every host with what its Roslyn holds right now, and a total. A child that
 working session is recycled once its session has been quiet for twenty minutes; lower
 `CLAUDE_ROSLYN_LSP_IDLE_RECYCLE_MINUTES` to give memory back sooner, or set
 `CLAUDE_ROSLYN_LSP_IDLE_SHUTDOWN_MINUTES` to unload idle children whatever their size. Each costs one
-solution load on the next request. See [Memory, and idle sessions](#memory-and-idle-sessions).
+solution load on the next request. When the total is small and the memory is still gone, look for idle
+`dotnet` processes that finished builds left behind, which `MSBUILDDISABLENODEREUSE=1` prevents. See
+[Many agents on one machine](#many-agents-on-one-machine).
 
 **A call after a quiet spell is as slow as the first one.** The language server was recycled while
 the session was idle, and that call reloaded it. `getWorkspaceStatus` says so: `recycles` counts how

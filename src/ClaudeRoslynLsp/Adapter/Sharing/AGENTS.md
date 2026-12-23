@@ -5,9 +5,9 @@
 >
 > One of the co-located instruction files indexed from the repository-root
 > [`AGENTS.md`](../../../../AGENTS.md); read that first. The host is a component of the two owners in
-> [`../AGENTS.md`](../AGENTS.md) (which also has the idle recycle this directory reports on) and
-> [`../../Mcp/Engine/AGENTS.md`](../../Mcp/Engine/AGENTS.md); `doctor`'s report of the session
-> directory (D94, D107) is in [`../../AGENTS.md`](../../AGENTS.md).
+> [`../AGENTS.md`](../AGENTS.md) and [`../../Mcp/Engine/AGENTS.md`](../../Mcp/Engine/AGENTS.md); the
+> idle recycle this directory reports on is in [`../Recycling/AGENTS.md`](../Recycling/AGENTS.md), and
+> `doctor`'s report of the session directory (D94, D107) in [`../../AGENTS.md`](../../AGENTS.md).
 
 ## The rendezvous
 

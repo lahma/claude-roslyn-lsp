@@ -1,3 +1,5 @@
+using ClaudeRoslynLsp.Adapter.Recycling;
+
 using Microsoft.Extensions.Logging;
 
 namespace ClaudeRoslynLsp.Adapter.Sharing;

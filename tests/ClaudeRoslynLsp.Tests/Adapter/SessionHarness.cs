@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 
 using ClaudeRoslynLsp.Adapter;
+using ClaudeRoslynLsp.Adapter.Recycling;
 using ClaudeRoslynLsp.Configuration;
 using ClaudeRoslynLsp.Protocol;
 using ClaudeRoslynLsp.Testing;

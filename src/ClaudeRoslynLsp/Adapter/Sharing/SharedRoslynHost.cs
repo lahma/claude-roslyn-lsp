@@ -4,6 +4,7 @@ using System.IO.Pipes;
 using System.Text;
 using System.Text.Json;
 
+using ClaudeRoslynLsp.Adapter.Recycling;
 using ClaudeRoslynLsp.Protocol;
 
 using Microsoft.Extensions.Logging;

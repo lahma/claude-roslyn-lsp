@@ -8,7 +8,8 @@
 > One of the co-located instruction files indexed from the repository-root
 > [`AGENTS.md`](../../../AGENTS.md); read that first — D2, acquire the server at runtime and pin it
 > hard, is there. What the mediation does with the connection this directory produces is in
-> [`../Adapter/AGENTS.md`](../Adapter/AGENTS.md).
+> [`../Adapter/AGENTS.md`](../Adapter/AGENTS.md), and the idle recycle the compactor serves is in
+> [`../Adapter/Recycling/AGENTS.md`](../Adapter/Recycling/AGENTS.md).
 
 ## Which server, from where
 

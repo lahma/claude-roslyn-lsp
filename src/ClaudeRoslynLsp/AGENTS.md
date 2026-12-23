@@ -6,8 +6,8 @@
 >
 > One of the co-located instruction files indexed from the repository-root [`AGENTS.md`](../../AGENTS.md).
 > Read that first: it carries the hard rules, the commands, the package budget and the decision index.
-> `Adapter/`, `Adapter/Sharing/`, `Roslyn/`, `Mcp/`, `Mcp/Engine/`, `Mcp/Tools/` and `Edits/` each have
-> their own.
+> `Adapter/`, `Adapter/Recycling/`, `Adapter/Sharing/`, `Roslyn/`, `Mcp/`, `Mcp/Engine/`, `Mcp/Tools/`
+> and `Edits/` each have their own.
 
 ## The directories without a file of their own
 

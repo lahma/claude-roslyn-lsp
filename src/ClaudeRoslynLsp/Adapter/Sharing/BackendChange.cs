@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Globalization;
 using System.Text.Json;
 
+using ClaudeRoslynLsp.Adapter.Recycling;
 using ClaudeRoslynLsp.Protocol;
 
 namespace ClaudeRoslynLsp.Adapter.Sharing;

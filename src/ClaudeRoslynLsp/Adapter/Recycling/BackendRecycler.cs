@@ -4,7 +4,7 @@ using ClaudeRoslynLsp.Configuration;
 
 using Microsoft.Extensions.Logging;
 
-namespace ClaudeRoslynLsp.Adapter;
+namespace ClaudeRoslynLsp.Adapter.Recycling;
 
 /// <summary>Why a backend was recycled.</summary>
 internal enum RecycleReason

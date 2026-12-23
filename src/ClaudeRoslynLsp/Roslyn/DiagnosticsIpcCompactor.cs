@@ -4,7 +4,7 @@ using System.IO.Pipes;
 using System.Net.Sockets;
 using System.Text;
 
-using ClaudeRoslynLsp.Adapter;
+using ClaudeRoslynLsp.Adapter.Recycling;
 
 using Microsoft.Extensions.Logging;
 

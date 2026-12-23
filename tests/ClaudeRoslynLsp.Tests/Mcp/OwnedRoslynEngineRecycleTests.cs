@@ -1,4 +1,5 @@
 using ClaudeRoslynLsp.Adapter;
+using ClaudeRoslynLsp.Adapter.Recycling;
 using ClaudeRoslynLsp.Configuration;
 using ClaudeRoslynLsp.Mcp.Engine;
 using ClaudeRoslynLsp.Testing;

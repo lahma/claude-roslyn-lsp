@@ -57,8 +57,8 @@ it reports the same identifier in a comment, a string and an unrelated namespace
   comes back cut at a whole line with the `offset` to read on from. Read the file itself when you need
   what is around the member, or when you are about to edit it — Claude Code's `Edit` wants a `Read` of
   the file first.
-- *Then the built-in `LSP` tool, by position* — hover, go to definition, type definition,
-  implementation, incoming and outgoing calls. It needs a file, a line and a character for every
+- *Then the built-in `LSP` tool, by position* — hover, go to definition, implementation,
+  incoming and outgoing calls. It needs a file, a line and a character for every
   call. **`resolveSymbol` is where those come from.** Resolving the symbol first and passing the
   reported `path:line:col` straight into the `LSP` tool is the whole pairing: no grep, no guessed
   line number, no reading a file to count lines.

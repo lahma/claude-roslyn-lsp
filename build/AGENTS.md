@@ -5,24 +5,14 @@
 > `CHANGELOG.md` — or you cut a release.
 >
 > One of the co-located instruction files indexed from the repository-root [`AGENTS.md`](../AGENTS.md);
-> read that first — the package budget, and hard rules 3, 4 and 6, are there. What the test project
-> holds is in [`../tests/ClaudeRoslynLsp.Tests/AGENTS.md`](../tests/ClaudeRoslynLsp.Tests/AGENTS.md).
+> read that first — the commands, and hard rules 3 (the package budget), 4 and 6, are there. What the
+> test project holds is in [`../tests/ClaudeRoslynLsp.Tests/AGENTS.md`](../tests/ClaudeRoslynLsp.Tests/AGENTS.md).
 
 ## The orchestrator
 
 The orchestrator is [Fallout](https://fallout.build) 10.5.0 (stable channel), the maintained hard
 fork of NUKE. The CLI is pinned in `.config/dotnet-tools.json` as `fallout.globaltool` (command
 `fallout`) and resolves `build/_build.csproj` by convention.
-
-```powershell
-dotnet tool restore      # once per checkout
-.\build.ps1 Test         # restore, compile, run tests
-.\build.ps1 SmokeTest    # AOT publish + every real stdio exchange against the binary
-.\build.ps1 Pack         # the NuGet tool package (D22) into artifacts/packages
-
-$env:CLAUDE_ROSLYN_LSP_LIVE_TESTS='1'
-.\build.ps1 Test LiveTest   # + the opt-in tests and the real-Roslyn leg (D59)
-```
 
 `LiveTest` is `OnlyWhenStatic` on `CLAUDE_ROSLYN_LSP_LIVE_TESTS=1`, so a run without it reports
 *skipped* rather than passing quietly. It acquires the pinned server into `artifacts/roslyn-home`
@@ -161,7 +151,9 @@ project whose dependency tree one person audits. The telemetry extension is swit
 `Test` target (`TESTINGPLATFORM_TELEMETRY_OPTOUT=1`).
 
 **2026-11-19 — app version refresh, no ids added or removed.** `ModelContextProtocol` `[2.2.0]` to
-`[2.4.0]`, still an exact pin; for net10.0 it adds no package id, only newer
+`[2.4.0]`, still an exact pin, because the AOT and serializer contract this server depends on —
+resolver chaining, schema generation, annotation defaults — is verified against one version and a
+floating range would move it under a release; for net10.0 it adds no package id, only newer
 `Microsoft.Extensions.*.Abstractions` versions. Two of its changes touch this server: since 2.3.0
 `tools/list` keeps registration order (nothing here depends on the order — `SmokeTest` and
 `ToolInventoryTests` compare sets), and since 2.4.0 protocol property names match case-sensitively
@@ -280,7 +272,9 @@ matrix, requires `any`, and checks that every leg uploads `tool-package-<rid>`.
 
 `CHANGELOG.md` stays the version authority here too: `CreateGitHubRelease` refuses to publish unless
 `GITHUB_REF_NAME` equals `v{version parsed from CHANGELOG.md}`. To release, land the changelog entry
-first, then tag that commit. `Prerelease` follows the version string (`Version.Contains('-')`), so a
+first, then tag that commit. Push the tag only when the user has asked for that release, because
+nuget.org and the MCP Registry never let a published version be replaced; `.claude/settings.json` has
+Claude Code ask before the usual forms of that push. `Prerelease` follows the version string (`Version.Contains('-')`), so a
 `0.1.0-rc.1` tag publishes as a prerelease and never displaces the latest stable release.
 
 Three properties of the release path are worth not rediscovering; the first two are inherited from

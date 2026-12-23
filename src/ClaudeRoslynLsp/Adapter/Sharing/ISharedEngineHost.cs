@@ -9,13 +9,12 @@ namespace ClaudeRoslynLsp.Adapter.Sharing;
 /// <b>D87 — the host is a component of its owner, not a session of its own.</b> Both
 /// <see cref="AdapterSession"/> and <c>Mcp/Engine/OwnedRoslynEngine</c> can be the process that
 /// launched Roslyn, and D75 declined to extract a common session out of them on the evidence that
-/// their glue does different jobs. This interface is the seam that WP5b's note said was the one
-/// worth cutting: it is six members wide, every one of them something both classes already do for
-/// themselves, and neither class had to be restructured to expose them. WP10 added one more, the
-/// owner's <see cref="BackendRecycler"/>, for the idle policy (D95), D129 another,
-/// <see cref="FlushFileChanges"/>, because the watcher an attached engine's question depends on is the
-/// owner's, and D133 the two that carry a change in either direction, <see cref="RecordClientChange"/>
-/// and <see cref="WorkspaceChanged"/>.
+/// their glue does different jobs. This interface is the seam D75 named as the one worth cutting:
+/// every member is something both classes already do for themselves, and neither class had to be
+/// restructured to expose them. The owner's <see cref="BackendRecycler"/> is here for the idle policy
+/// (D95), <see cref="FlushFileChanges"/> because the watcher an attached engine's question depends on
+/// is the owner's (D129), and <see cref="RecordClientChange"/> and <see cref="WorkspaceChanged"/> to
+/// carry a change in either direction (D133).
 /// </para>
 /// <para>
 /// The members deliberately do <em>not</em> include anything about serving a peer. The multiplexer

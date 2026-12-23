@@ -109,7 +109,7 @@ public class AgentSkillTests
 
         Assert.That(
             referenced.Count > 0, Is.True,
-            $"{SkillDirectory}/SKILL.md names no tool at all. It is the playbook for ten of them; a version "
+            $"{SkillDirectory}/SKILL.md names no tool at all. It is the playbook for all of them; a version "
             + "of it that names none teaches nothing and would pass every other check here.");
 
         var missing = ToolNames()
@@ -166,8 +166,7 @@ public class AgentSkillTests
     /// The MCP tool names, reflected off the product assembly rather than read from any list.
     /// </summary>
     /// <remarks>
-    /// Ten of them since WP5. Reflected off the product assembly rather than read from a list, so
-    /// this test cannot agree with a stale copy of the inventory.
+    /// So that this test cannot agree with a stale copy of the inventory.
     /// </remarks>
     private static HashSet<string> ToolNames() =>
         typeof(ServerVersion).Assembly

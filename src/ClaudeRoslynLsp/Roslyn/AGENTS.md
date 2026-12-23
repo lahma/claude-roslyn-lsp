@@ -60,12 +60,12 @@ last case is what lets `SmokeTest` point the launcher at this binary's own `fake
 
 **D27 — One home directory, and the platform's cache location is the last resort — not a dotfile.**
 `CLAUDE_ROSLYN_LSP_HOME` → `CLAUDE_PLUGIN_DATA` → `%LOCALAPPDATA%` / `~/Library/Caches` /
-`$XDG_CACHE_HOME` / `~/.cache`. The scaffold's placeholder documentation said
-`~/.claude-roslyn-lsp`; that is wrong for 70 MB compressed and ~140 MB extracted **per version per
-RID**, which is cache by every definition an operating system has. On Windows it also keeps the
-payload out of a roaming profile, where a corporate policy would try to synchronise a Roslyn build
-over the network at every logon. `CLAUDE_ROSLYN_LSP_CACHE_DIR` moves the payloads only; logs and
-staged downloads stay under the home.
+`$XDG_CACHE_HOME` / `~/.cache`. A dot-directory such as `~/.claude-roslyn-lsp` is wrong for 70 MB
+compressed and ~140 MB extracted **per version per RID**, which is cache by every definition an
+operating system has. On Windows it also keeps the payload out of a roaming profile, where a
+corporate policy would try to synchronise a Roslyn build over the network at every logon.
+`CLAUDE_ROSLYN_LSP_CACHE_DIR` moves the payloads only; logs and staged downloads stay under the
+home.
 
 **D28 — Hash while streaming, extract to a staging directory, rename last.** The bytes are hashed on
 the way to disk rather than by re-reading the file, because re-reading is a second chance for the
@@ -75,15 +75,16 @@ exist or is complete, and the `.complete` marker — holding the accepted hash �
 half-extracted directory that *looks* finished is how one bad network moment becomes a permanently
 broken install that only a manual delete fixes.
 
-**D29 — A lock file, not a named mutex.** Claude Code starts the `lsp` and `mcp` servers as two
-processes at the same instant (D23 has not landed), and on a first run both would fetch the same 70
-MB. A named mutex is the obvious answer and the wrong one: its name is per-session on Windows and it
-does not exist at all across containers sharing a mounted cache. `<cache>/<version>/<rid>.lock`
-opened `FileShare.None` is understood by every platform that can host the cache; the loser polls
-every 250 ms for up to ten minutes, then re-checks the cache and finds it warm. Any `IOException` on
-the lock file counts as held, on purpose: a sharing violation and a disk error share that type, and
-misreading one would fail the very start this lock exists for; a real disk error is still reported,
-after the wait.
+**D29 — A lock file, not a named mutex.** Two processes can want the same 70 MB at the same instant.
+The `lsp` and `mcp` servers of one session normally do not, because the second attaches to the first
+and downloads nothing (D86); two sessions on different solutions, `CLAUDE_ROSLYN_LSP_SHARE=off` and
+the private fallback (D92) do. A named mutex is the obvious answer and the wrong one: its name is
+per-session on Windows and it does not exist at all across containers sharing a mounted cache.
+`<cache>/<version>/<rid>.lock` opened `FileShare.None` is understood by every platform that can host
+the cache; the loser polls every 250 ms for up to ten minutes, then re-checks the cache and finds it
+warm. Any `IOException` on the lock file counts as held, on purpose: a sharing violation and a disk
+error share that type, and misreading one would fail the very start this lock exists for; a real
+disk error is still reported, after the wait.
 
 **D30 — Everything under `tools/net10.0/<rid>/`, and nothing outside it.** 163 top-level files plus
 `BuildHost-net472/`, `BuildHost-netcore/`, `Targets/` and thirteen satellite-resource folders (C1).
@@ -171,8 +172,8 @@ Arguments are: the program, then `CLAUDE_ROSLYN_LSP_ROSLYN_ARGS` (split on white
 dialect — it exists so the smoke test can add one word), then `--pipe <name>` or `--stdio`,
 `--logLevel <level>` (default **Warning**: Roslyn's `Information` is 21-22 `window/logMessage` lines
 during startup alone, C6), `--extensionLogDirectory <home>/logs/roslyn`, `--telemetryLevel off`, and
-`--clientProcessId <pid>` only where D26 says it exists. WP2's `fake-roslyn` and WP4's fakes have to
-tolerate that whole set.
+`--clientProcessId <pid>` only where D26 says it exists. The `fake-roslyn` verb and the tests' fakes have
+to tolerate that whole set.
 
 **D15 — How the adapter talks to Roslyn — a named pipe by default, stdio as the fallback.** Roslyn
 *connects* to a pipe the adapter created (C8), so the `NamedPipeServerStream` (`InOut`, one
@@ -200,14 +201,14 @@ is redirected even though pipe-mode Roslyn never reads it, because an inherited 
 process's stdin, which in `lsp` mode is the client's half of the protocol.
 
 **D50 — The launcher is the default backend, and every fake is behind an explicit opt-in.**
-`Roslyn/LaunchedRoslynFactory` is the one class that joins WP3's acquisition chain to WP2's
-connection seam — locator, .NET host, launcher, one framed byte channel — and it is what `lsp` uses
-unless `--smoke` or `CLAUDE_ROSLYN_LSP_FAKE_BACKEND=child` says otherwise. Neither half had to
-change to be joined, which is what the seam was for. The resolution is cached after the first
-success, because a relaunch (D57) changes the process and not where the server lives; the `dotnet`
-host is resolved once (D31); and download progress goes to the client as a `window/logMessage` every
-8 MB, because a first run spends a minute before anything can answer and a client that is told
-nothing shows a server that hung.
+`Roslyn/LaunchedRoslynFactory` is the one class that joins the acquisition chain to the connection
+seam — locator, .NET host, launcher, one framed byte channel — and it is what `lsp` uses unless
+`--smoke` or `CLAUDE_ROSLYN_LSP_FAKE_BACKEND=child` says otherwise. Neither half had to change to be
+joined, which is what the seam was for. The resolution is cached after the first success, because a
+relaunch (D57) changes the process and not where the server lives; the `dotnet` host is resolved
+once (D31); and download progress goes to the client as a `window/logMessage` every 8 MB, because a
+first run spends a minute before anything can answer and a client that is told nothing shows a
+server that hung.
 
 **D51 — Acquisition failure is a live state with two messages, never a crash.** Offline, no .NET 10
 runtime, a proxy serving HTML where a nupkg should be, a hash that does not match the pin, a
@@ -258,14 +259,14 @@ accident, not a curation policy.
 
 **D79 — Workstation GC is the default for the child, in both verbs.** Roslyn's payload ships
 `System.GC.Server: true` (C44), and C54 measured what that costs on OrchardCore: 1,931-2,089 MB of
-working set against **577 MB** for workstation, for a load of 20.4 s instead of 28.2 s. WP5b
-re-measured it on Quartz.NET (300-343 MB, C60) and on OrchardCore through the MCP half (439-473 MB,
-C61). The eight seconds are paid once by somebody who is waiting for a language server to start and
-expects to; the one and a half gigabytes are paid by every other process on the machine for as long
-as the session lasts — and this product exists because a Claude session is already running a model's
-tool calls on the same box. So `DOTNET_gcServer=0` goes into the child's environment unless
-`CLAUDE_ROSLYN_LSP_GC=server` asks otherwise, an explicit `DOTNET_gcServer` in the environment wins
-over both and is never overwritten, and `doctor` prints which of the three is in effect.
+working set against **577 MB** for workstation, for a load of 20.4 s instead of 28.2 s. Through the
+MCP half it is 300-343 MB on Quartz.NET (C60) and 439-473 MB on OrchardCore (C61). The eight seconds
+are paid once by somebody who is waiting for a language server to start and expects to; the one and
+a half gigabytes are paid by every other process on the machine for as long as the session lasts —
+and this product exists because a Claude session is already running a model's tool calls on the same
+box. So `DOTNET_gcServer=0` goes into the child's environment unless `CLAUDE_ROSLYN_LSP_GC=server`
+asks otherwise, an explicit `DOTNET_gcServer` in the environment wins over both and is never
+overwritten, and `doctor` prints which of the three is in effect.
 
 **D104 — The child runs with `DOTNET_GCConserveMemory=7`, by D79's rule.** What the level does was
 measured rather than assumed (C66): it caps how far gen2 may grow past its live data before the next

@@ -23,7 +23,7 @@ compare by culture and this test project does not set `InvariantGlobalization`, 
 a diagnostic id is a test that can pass for the wrong reason. No mocking or assertion libraries, and no
 `Microsoft.Extensions.TimeProvider.Testing` either — the framing tests drive a hand-rolled stream
 that returns one byte at a time, the adapter is driven over `System.IO.Pipelines` pipe pairs against
-the scripted backend (D29), and the readiness gate's timeout and its ten-second notice run on a
+the scripted backend (D49), and the readiness gate's timeout and its ten-second notice run on a
 hand-rolled `TimeProvider` the test moves by hand, because a test that waits two minutes for a
 timeout is a test nobody runs. Because `JsonSerializerIsReflectionEnabledByDefault=false` is set in
 the test csproj as well (D6), a type missing from a `JsonSerializerContext` fails here rather than
@@ -34,11 +34,10 @@ sets `test.runner`, the test project sets `EnableNUnitRunner`, and `build/Build.
 `dotnet test --project` after `Compile` with the platform's telemetry off: Fallout's stock `ITest`
 drives VSTest only (Fallout-build/Fallout#674), and MTP mode rejects both its positional project
 argument and its `--logger trx`. `[assembly: FixtureLifeCycle(InstancePerTestCase)]` keeps xunit's
-fresh instance per test, and fixtures run one at a time, NUnit's default. A failing test exits 2 and
-a run that finds no test exits 8. No mocking or assertion libraries: NUnit's own constraint model,
-and fakes hand-rolled, which keeps the test project's dependency tree as auditable as the product's.
-This replaced xunit.v3 3.x on the VSTest bridge, held there only because `ITest` needed VSTest — the
-reason went with `ITest`.
+fresh instance per test, and fixtures run one at a time, NUnit's default. No mocking or assertion
+libraries: NUnit's own constraint model, and fakes hand-rolled, which keeps the test project's
+dependency tree as auditable as the product's. This replaced xunit.v3 3.x on the VSTest bridge, held
+there only because `ITest` needed VSTest — the reason went with `ITest`.
 
 ## The tests that enforce the rules
 
@@ -69,9 +68,7 @@ by scanning the repository. Do not delete one to make a change pass:
   the directory name, `description` within 1024 characters) and cross-checks every backticked
   tool-shaped identifier against the reflected tool inventory in both directions. The "names a tool
   that exists" direction is sharp, because the verb set it scans with is the union of the live
-  inventory and the designed table's verbs. The "every tool is named" direction is now sharp too:
-  the scaffold's escape, which let it pass while the skill was a placeholder that named nothing, was
-  removed with WP6, so a playbook that quietly dropped half the surface — or all of it — fails here.
+  inventory and the designed table's verbs; the other fails a playbook that quietly drops a tool.
   It also requires the `compatibility` line, because a skill that teaches tools only present when a
   server is attached has to say so in the file itself.
 - **`ConfigSnippetTests`** parses every checked-in client configuration under `docs/clients/`, plus
@@ -87,13 +84,12 @@ by scanning the repository. Do not delete one to make a change pass:
 - **`ConfigurationTests`** asserts that every documented variable reaches a property, under its plain
   name *and* under the plugin prefix. A knob that is written down and never read is the one
   configuration bug with no symptom to search for.
-- **`RoslynServerManifestTests`** (the plan's `RoslynReleaseTests`) asserts that every published RID
-  has a hash, that each one is 88 base64 characters decoding to 64 bytes, that no two are equal, that
-  the pin parses as a prerelease version, that the generated markers are still there, and that
-  `CHANGELOG.md` names the pin. The numbers themselves are the generator's job — a test that restated
-  them would only be a second place to type them wrong — but a release that claims to verify a
-  download it has no hash for, or that ships a server version its own changelog never mentions, fails
-  here.
+- **`RoslynServerManifestTests`** asserts that every published RID has a hash, that each one is 88
+  base64 characters decoding to 64 bytes, that no two are equal, that the pin parses as a prerelease
+  version, that the generated markers are still there, and that `CHANGELOG.md` names the pin. The
+  numbers themselves are the generator's job — a test that restated them would only be a second
+  place to type them wrong — but a release that claims to verify a download it has no hash for, or
+  that ships a server version its own changelog never mentions, fails here.
 - **`AgentInstructionFileTests`** holds the instruction files to the size budget the root `AGENTS.md`
   states — 24 KiB for it, 32 KiB for each co-located one — and keeps them reachable: the root index has
   to name every co-located file, each one needs the one-line `CLAUDE.md` beside it that Claude Code
@@ -194,15 +190,14 @@ because two of the phases (killing Roslyn, shutting down) destroy what the other
 that depend on running in one order are tests the framework is free to run in another. The
 `LiveTest` build target is the same argument at the release boundary: every smoke leg speaks to a
 scripted backend and proves nothing about whether Microsoft's server still answers what this adapter
-believes it answers. It earned its place immediately — the WP4 run that added it found C48, which
-every scripted test had passed.
+believes it answers. Its first run found C48, which every scripted test had passed.
 
 **D81 — The MCP live tests are one method in phases, with their own copy of the fixture.** D59's
 argument, restated where it applies again: the phases destroy each other's preconditions — the
 fix-all deletes the using the code-action phase asks about, the rename changes the symbol the
 navigation phases resolve — and tests that depend on running in one order are tests the framework is
-free to run in another. The copy is private to this collection because `AdapterLiveFixture`'s is
-edited differently and collections run in parallel. One file in the copy is rewritten as **CRLF with
+free to run in another. The copy is private to this fixture because `AdapterLiveFixture`'s is
+edited differently. One file in the copy is rewritten as **CRLF with
 a BOM** on the way in, because `.gitattributes` forces `*.cs` to LF on checkout and the property
 worth asserting is precisely that a rename writes a file back the way it found it (D61). The
 formatting phase formats a file written badly on purpose, because "the second run changes nothing"

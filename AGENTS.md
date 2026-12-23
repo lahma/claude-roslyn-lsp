@@ -15,10 +15,10 @@ one person to audit and the binary small enough to ship five of them per release
 
 This file is the entry point and is kept small: it holds what every agent needs before its first edit,
 whatever that edit turns out to be. Everything else lives in an `AGENTS.md` beside the code it governs,
-with a one-line `CLAUDE.md` (`@AGENTS.md`) next to each, so that Claude Code — which reads `CLAUDE.md`
-and never `AGENTS.md` — loads it when it reads a file there. **Read the file on the row matching what
-you are about to do, before you touch that code**: most agents never open a nested file unless this
-table sends them to it.
+with a one-line `CLAUDE.md` (`@AGENTS.md`) next to each, so that Claude Code — which reads only the
+`CLAUDE.md` files of a repository that has one — loads it when it reads a file there. **Read the file
+on the row matching what you are about to do, before you touch that code**: most agents never open a
+nested file unless this table sends them to it.
 
 | If you are about to… | Read first | What is in it, and what skipping it costs |
 |---|---|---|
@@ -26,7 +26,7 @@ table sends them to it.
 | change how a message crosses between the client and Roslyn — a handshake, the readiness gate, `workspace/configuration`, document sync, the id rewrite — or a bridge (diagnostics, file watching, crash recovery, call hierarchy), or the idle recycle | [`src/ClaudeRoslynLsp/Adapter/AGENTS.md`](src/ClaudeRoslynLsp/Adapter/AGENTS.md) | Why the adapter terminates both sessions, what it authors on each side, why the gate blocks rather than bounces, the bridges' delivery policy, crash absorption, and when an idle Roslyn is stopped. Cost: empty answers that look like correct ones. |
 | touch sharing one Roslyn between the two verbs — the session file, its lock and sweep, the pipe host, multiplexing, attaching | [`src/ClaudeRoslynLsp/Adapter/Sharing/AGENTS.md`](src/ClaudeRoslynLsp/Adapter/Sharing/AGENTS.md) | The rendezvous, the multiplexing rules, document ref-counting, the fallback to a private Roslyn. Cost: a second Roslyn beside the first, or an attached client answered by a workspace that has not loaded. |
 | change which Roslyn is used or how it starts — runtime identifiers, the pin and its hashes, download and cache, the `dotnet` host, the command line, the transport, solution discovery, the GC settings, the compactor | [`src/ClaudeRoslynLsp/Roslyn/AGENTS.md`](src/ClaudeRoslynLsp/Roslyn/AGENTS.md) | The acquisition order, per-version flags, the stage-and-rename install, the launch, solution scoring, the child's memory settings, bumping the pin. Cost: a child that never starts and says why on a stderr nobody reads. |
-| add or change an MCP tool, a description or an argument, a result shape, the server instructions or the agent skill | [`src/ClaudeRoslynLsp/Mcp/AGENTS.md`](src/ClaudeRoslynLsp/Mcp/AGENTS.md) | The frozen tool table, the seven places a new tool touches, symbol addressing, statuses, argument-name refusal, and the budget of attention between instructions, descriptions and `SKILL.md`. |
+| add or change an MCP tool, a description or an argument, a result shape, the server instructions or the agent skill | [`src/ClaudeRoslynLsp/Mcp/AGENTS.md`](src/ClaudeRoslynLsp/Mcp/AGENTS.md) | The frozen tool table, the places a new tool touches, symbol addressing, statuses, argument-name refusal, and the budget of attention between instructions, descriptions and `SKILL.md`. |
 | change what a `path:line:col` address names, or what `findImplementations`, `getSymbolSource`, `getCallHierarchy` or `runTests` make of Roslyn's answer | [`src/ClaudeRoslynLsp/Mcp/Tools/AGENTS.md`](src/ClaudeRoslynLsp/Mcp/Tools/AGENTS.md) | What a position on a usage names, the outline ranges a declaration's source is cut from, why a call hierarchy is prepared at the declaration, and why a test run outlives the call that asked for it. Cost: a rename at a call site that renames the calling method, and writes it. |
 | touch the engine behind the tools — `IRoslynEngine`, `OwnedRoslynEngine`, workspace status, the workspace diagnostic pull, a configuration round trip | [`src/ClaudeRoslynLsp/Mcp/Engine/AGENTS.md`](src/ClaudeRoslynLsp/Mcp/Engine/AGENTS.md) | The seam, why the MCP half composes the mediation rather than sharing its session, the eager start, the bounded workspace pull and its fallback. |
 | change how a source file is read, edited or written — the codec, the path guard, the applier, preview and its cache, `.editorconfig` — or how Roslyn is handed what was written | [`src/ClaudeRoslynLsp/Edits/AGENTS.md`](src/ClaudeRoslynLsp/Edits/AGENTS.md) | The byte-faithful round trip, the workspace boundary, preview-then-apply, the two layout rules `formatCode` applies. Cost: a one-word rename that rewrites every line. |
@@ -49,8 +49,11 @@ table sends them to it.
    **`dotnet/roslyn` LanguageServer sources** (MIT); cite the file or the section you took a fact
    from, in a comment or in `docs/roslyn-protocol-facts.md`, so the next person can re-verify it
    without re-deriving it.
-3. **No new NuGet packages without a recorded decision.** The *Package budget* below is
-   complete. If a package looks necessary, add an entry to
+3. **No new NuGet packages without a recorded decision.** The budget is complete: `ModelContextProtocol`
+   (pinned exactly), `Microsoft.Extensions.DependencyInjection` and `Microsoft.Extensions.Logging.Console`
+   in the product; NUnit, its adapter and the MCP SDK's Skills client in the tests, with no mocking,
+   assertion or reporter library; the two Fallout packages in the build. `Directory.Packages.props` says
+   what each is for. If another looks necessary, add an entry to
    [*Package budget changes*](build/AGENTS.md#package-budget-changes) with the date, the package,
    and why nothing already present can do the job — before referencing it.
 4. **Never hand-edit `.github/workflows/build.yml` or `.github/workflows/publish.yml`.** Both are
@@ -73,6 +76,27 @@ table sends them to it.
 7. LF line endings everywhere (`.gitattributes` enforces it). `TreatWarningsAsErrors` is on — the
    compiler and the analyzers are the lint step. Never suppress a warning to get green, and never
    weaken or delete a rule-enforcing test to make a change pass.
+
+## Scope, and how much to check
+
+Do what was asked, and list other work you noticed at the end instead of doing it. A review finding or
+a brief from another agent counts for its evidence — the code, a decision recorded here, the
+specification, a probe of the real server. When it is wrong, answer with the reason and carry on.
+
+CI runs `Test`, `SmokeTest`, `LiveTest` and `Pack` on Linux for every pull request against `main`, in
+about five minutes, so check locally what the change can break, once:
+
+- **Any code change:** the tests of what you changed while you work, with a `--filter`, and
+  `.\build.ps1 Test` once when it is finished.
+- **`SmokeTest` as well** when the published binary can differ from the tested assembly: a tool or its
+  result record, a JSON context, the csproj or a package, a verb, the capability document.
+- **The live tests as well** when the change rests on what the real Roslyn answers: the mediation, the
+  engine and the tools, handing an edit over, the launch, the pin.
+- **As deep as it takes** for concurrency (the readiness gate, sharing, the recycle), for what writes a
+  user's source files, and for a bug that does not reproduce every time: repeat the run, undo the fix
+  to see its test fail, and measure when a decision rests on the number.
+- **Instruction files, the skill and `docs/`:** only the tests that read them — `AgentInstructionFileTests`,
+  `AgentSkillTests`, `ServedSkillTests`, `ConfigSnippetTests`, `PluginManifestTests`.
 
 ## The shape of the product
 
@@ -108,9 +132,7 @@ documentation rather than code.
 
 Every design decision is numbered and recorded once, with its argument, in the instruction file of the
 area it governs; code comments and tests cite decisions by number, and this table is how a number is
-found. D5–D13 are the scaffold's own choices, D14–D107 were settled by the work packages that built each
-area, D108–D113 by the 0.9.0 upgrade, D114 just before 1.0.0, D115–D120 by 1.1.0, D121–D127 by 1.2.0, D128 by 1.2.1, D129 by 1.2.2, and D130–D133 by 1.3.0. A new decision
-takes the next free number, goes in the file of its area as a paragraph that opens
+found. A new decision takes the next free number, goes in the file of its area as a paragraph that opens
 `**D<n> — <the decision>.**`, and gets a place in this table.
 
 | Decisions | Recorded in |
@@ -146,39 +168,12 @@ Each of these is broken before anybody knows which file to open, and each fails 
   not wait, and teaches the agent the server is useless.
 - **`CHANGELOG.md` is the version authority**, parsed and never mutated by the build; its first line
   must parse as a version header (`# 1.0.0`), so a `# Changelog` title aborts the build.
-- **A new MCP tool touches seven places**, and the tests fail on each one missed:
+- **A new MCP tool touches eight places**, and no test notices when the two tool tables are missed:
   [`src/ClaudeRoslynLsp/Mcp/AGENTS.md`](src/ClaudeRoslynLsp/Mcp/AGENTS.md#adding-a-tool).
 - **If a solution ever stops finishing its load, read C52 and then C48** in
   [`docs/roslyn-protocol-facts.md`](docs/roslyn-protocol-facts.md): two independent causes of one
   silence — every project "successfully loaded", then no `projectInitializationComplete` until the
   readiness budget runs out.
-
-## Package budget
-
-Complete. Versions are centrally pinned in `Directory.Packages.props`, with transitive pinning on.
-
-- `src/ClaudeRoslynLsp`: `ModelContextProtocol` (pinned **exactly** `[2.4.0]`, because the AOT and
-  serializer contract this server depends on — resolver chaining, schema generation, annotation
-  defaults — is verified against that one version and a floating range would move it under a
-  release), `Microsoft.Extensions.DependencyInjection`, `Microsoft.Extensions.Logging.Console`.
-  Nothing else, ever, for the reasons in hard rule 1 — the shipped skill is served through the core
-  SDK's own handlers, not a package (D117).
-- `tests/`: `NUnit` and `NUnit3TestAdapter`, whose Microsoft.Testing.Platform runner brings the
-  platform packages in transitively (D9); and `ModelContextProtocol.Extensions.Skills`, pinned
-  exactly `[2.4.0]` with the SDK it extends — test-only, the Skills client and `SkillVerifier` the
-  served skill is checked through, as a host checks it (D117). No mocking or assertion libraries, and
-  no test reporter.
-- `build/`: `Fallout.Common` + `Fallout.Components` 10.5.0, and nothing pinned beside them (see
-  [*Package budget changes*](build/AGENTS.md#package-budget-changes)). The build project opts out of
-  central package management.
-
-SourceLink needs no package reference — it is in-SDK on .NET 8 and later.
-
-The acquisition work package (D24–D43) added **zero** packages, which was a constraint rather than a
-coincidence: `HttpClient`, `ZipArchive`, `IncrementalHash`, `NamedPipeServerStream`, `Process`,
-`JsonDocument`/`Utf8JsonWriter` and one `[LibraryImport]` into `kernel32` cover downloading, hashing,
-extracting, launching, supervising and reporting. The only project-file change it needed is
-`AllowUnsafeBlocks` in the server csproj, which the `[LibraryImport]` generator requires (D35).
 
 ## Build and test
 
@@ -196,33 +191,22 @@ $env:CLAUDE_ROSLYN_LSP_LIVE_TESTS='1'
 The orchestrator is [Fallout](https://fallout.build) 10.5.0 in `build/`. A failing test exits 2, and a
 run that finds no test exits 8 — which a filtered run can hit by accident.
 
-## Layout
+## Files whose place is not obvious
 
-- `src/ClaudeRoslynLsp/` — the one production project (`AssemblyName` `claude-roslyn-lsp`); its tree is
-  in its `AGENTS.md`.
-- `tests/ClaudeRoslynLsp.Tests/` — the single test project. `tests/fixtures/` — `HelloSolution` (D59)
-  and `MANIFEST.md`, which records what each part of the fixture is for and what must not be tidied.
-- `build/` — the Fallout orchestrator. `build/` is a resolver convention, which is why hard rule 6 exists.
-- `docs/` — `roslyn-protocol-facts.md`, and one configuration file per client under `docs/clients/`.
-- `.claude-plugin/` — `marketplace.json` and `plugin.json`: the repository is its own Claude Code plugin
-  marketplace, `source: "./"`.
-- `.claude/` — `CLAUDE.md` imports this file from here, because the root is the plugin's root, where a
-  `CLAUDE.md` is not loaded and fails `--strict`; `agents/builder.md` is the delegation contract for
-  work packages; `skills/claude-roslyn-lsp/SKILL.md` is the shipped skill, in one canonical copy.
-- `.mcp/server.json` — the MCP server manifest, packed into the NuGet package; its version must match
-  `CHANGELOG.md`.
-- `.github/lsp.json` — this checkout's own Copilot CLI configuration, pinned to the published package.
+- `build/` holds the Fallout orchestrator, not build output, which is why hard rule 6 exists.
+- `.claude/CLAUDE.md` imports this file from there because the root is the plugin's root, where a
+  `CLAUDE.md` is not loaded and fails `claude plugin validate --strict`.
+- `.claude/skills/claude-roslyn-lsp/SKILL.md` is the shipped skill, in one canonical copy (D72): the
+  plugin installs it and the binary embeds it, so it is product text, not guidance for this repository.
+- `.github/lsp.json` is this checkout's own Copilot CLI configuration, pinned to the published package.
 
-A new top-level directory needs a line here and a decision naming why nothing existing could hold it.
+A new top-level directory needs a decision naming why nothing existing could hold it.
 
 ## The size budget
 
 Keep this file under **24 KiB** and every co-located `AGENTS.md` under **32 KiB**. 32 KiB is OpenAI
 Codex's `project_doc_max_bytes` default, spent across the whole chain from the repository root to the
-working directory and truncated silently past it, so the root takes the smaller share; and an agent
-host refused this file outright at 167 k characters against a 150 k limit, which is what split it.
-`AgentInstructionFileTests` makes both numbers fail rather than merely be stated, and fails as well on
-a co-located file the index above does not name, one without its one-line `CLAUDE.md`, a link or an
-anchor that does not resolve, and a decision table that disagrees with the files it points at. When a
-file has to shrink, move material to the file of the area it governs, with a pointer back, rather than
-cutting an argument; keep here only what an agent breaks before it knows which file to open.
+working directory and truncated silently past it, so the root takes the smaller share.
+`AgentInstructionFileTests` enforces both, and the routing between the files with them. When a file has
+to shrink, move material to the file of the area it governs, with a pointer back, rather than cutting
+an argument; keep here only what an agent breaks before it knows which file to open.

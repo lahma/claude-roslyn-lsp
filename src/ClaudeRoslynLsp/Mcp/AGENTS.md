@@ -38,12 +38,12 @@ optional `note` in the same place (D66). Every `symbol`-shaped argument accepts 
 All fourteen declare `openWorldHint: false`. The four mutating tools all take `preview` (default `false`),
 return the same `EditResult` shape, and answer an applied edit with one fixed sentence (D62).
 
-**D20 — The MCP tool table and its annotations.** Settled by WP5a; the table is *The tool surface*
-above and the arguments are **D60-D69**. camelCase verb-noun names, 1-based positions,
-workspace-relative paths, structured content, and a `preview` flag on every mutating tool. Amended
-2026-11-28 by D119, which adds an eleventh tool: the 1.0.0 contract allows adding one, and the ten
-this froze keep their names, arguments, annotations and result shapes. D124 and D125 added a twelfth
-and a thirteenth on the same terms on 2026-12-05, and D132 a fourteenth on 2026-12-06.
+**D20 — The MCP tool table and its annotations.** The table is *The tool surface* above and the
+arguments are **D60-D69**. camelCase verb-noun names, 1-based positions, workspace-relative paths,
+structured content, and a `preview` flag on every mutating tool. Amended 2026-11-28 by D119, which
+adds an eleventh tool: the 1.0.0 contract allows adding one, and the ten this froze keep their
+names, arguments, annotations and result shapes. D124 and D125 added a twelfth and a thirteenth on
+the same terms on 2026-12-05, and D132 a fourteenth on 2026-12-06.
 
 D119 (`findImplementations`), D124 (`getSymbolSource`) and D125 (`getCallHierarchy`) — what each
 read tool makes of Roslyn's answer — are in [`Tools/AGENTS.md`](Tools/AGENTS.md), with D123, what a
@@ -67,7 +67,8 @@ and to sessions with C#.
 
 ## Adding a tool
 
-**Adding a tool means editing seven places**, and the tests fail if any of them is missed:
+**Adding a tool means editing eight places.** `Test` fails when one is missed, except that 5 fails only
+in `SmokeTest` and `Pack`, and that nothing checks the two tables for readers, 4 and 8:
 
 1. the tool method itself, in one of the six classes under `src/ClaudeRoslynLsp/Mcp/Tools/`;
 2. its result record in `Mcp/Models/ToolResults.cs`, **and** a `[JsonSerializable]` line for it in
@@ -80,7 +81,8 @@ and to sessions with C#.
 6. `ToolInventoryTests.ExpectedToolNames` and its annotation rows, plus a row in
    `ToolSchemaTests`'s frozen schema table;
 7. `.claude/skills/claude-roslyn-lsp/SKILL.md` — `AgentSkillTests` requires every tool to be named
-   there, in backticks, and every tool-shaped name in it to exist (see *The agent skill* below).
+   there, in backticks, and every tool-shaped name in it to exist (see *The agent skill* below);
+8. the table under *MCP tools* in `README.md`, and the tool counts elsewhere in that file.
 
 ## The server and its backend
 
@@ -96,8 +98,7 @@ client sees in the seconds before anything is launched. Registering nothing woul
 throw at the first call with the SDK's generic "An error occurred"; this names the problem and the
 command that diagnoses it. `EnsureReadyAsync` is the one member that does not throw — it answers
 `Failed`, a state every tool already handles, so every gated tool returns a status object and
-`getWorkspaceStatus` answers correctly instead of failing. WP5b replaces the factory, and nothing
-above the seam changes.
+`getWorkspaceStatus` answers correctly instead of failing.
 
 **D80 — The `mcp` verb has the same backend vocabulary as `lsp`, plus one value for "none".** `mcp
 --smoke` runs the scripted backend in this process, `CLAUDE_ROSLYN_LSP_FAKE_BACKEND=child` runs it
@@ -321,12 +322,9 @@ at, and what `npx skills add` and `gh skill install` read when installing into a
 is no second copy anywhere; every other tool is pointed at this path, and the binary that serves it
 over MCP embeds this very file, linked from the project file rather than copied (D117).
 `AgentSkillTests` cross-references it against the *reflected* tool inventory in both directions,
-which is what makes the skill one of the seven places a new tool has to be added — the build embeds
+which is what makes the skill one of the places a new tool has to be added — the build embeds
 the file but nothing in it reads what the file says, so it is exactly the kind of document that would
 keep advertising a surface that has moved on.
-The scaffold's escape hatch, which let the "every tool is named" direction pass while the skill was
-an under-construction placeholder, was removed with WP6: naming no tool is no longer a state this
-repository has.
 
 ### Serving it over MCP
 

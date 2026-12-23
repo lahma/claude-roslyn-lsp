@@ -50,9 +50,9 @@ hierarchical documentSymbol, callHierarchy, rename with prepare, codeAction with
 `resolveSupport: ["edit"]`, formatting, rangeFormatting, dynamic `diagnostic` with
 `relatedDocumentSupport`, `window.workDoneProgress`, and `general.positionEncodings: ["utf-16"]`.
 Semantic tokens, inlay hints and code lens are **absent**, so Roslyn never registers or refreshes
-them. Two additions to the plan's sketch: `signatureHelp` and `completion`, because the adapter
-advertises both providers to its own client (D45) and a provider promised in one direction but never
-declared in the other is the exact asymmetry that produces empty answers with no error anywhere.
+them. `signatureHelp` and `completion` are declared too, because the adapter advertises both
+providers to its own client (D45) and a provider promised in one direction but never declared in the
+other is the exact asymmetry that produces empty answers with no error anywhere.
 `workspace.applyEdit` is deliberately **not** declared — the v1 adapter writes no files, D21 puts
 that in the MCP half — and Roslyn's `workspace/applyEdit` is handled defensively rather than
 invited.
@@ -93,7 +93,7 @@ lookup cannot address at all, and it only answers the request when a `settings` 
 present in the plugin configuration. Precedence is client settings → `CLAUDE_ROSLYN_LSP_OPTIONS` →
 these defaults → `null`. The defaults assume an agent rather than a human with a screen: both
 diagnostic scopes at `openFiles`, because `fullSolution` is what makes a large solution unusable and
-WP4's opt-in mode raises it deliberately (C14); automatic restore **on**, because Roslyn restores
+D54's opt-in mode raises it deliberately (C14); automatic restore **on**, because Roslyn restores
 server-side and never asks (C30) and a freshly cloned repository would otherwise load with no
 references; decompiled-source navigation **on**, so definition into a BCL symbol reaches real source
 (C25); and reference-assembly symbol search, every `csharp|inlay_hints.*`, every
@@ -124,7 +124,7 @@ its buffer ever holds it.
 
 ## The bridges
 
-D16–D19 were reserved for the bridges before WP4 settled them as D52–D58.
+D16–D19 name the bridges; D52–D58 record how each one works.
 
 **D16 — The diagnostics bridge: pull from Roslyn, push to the client.** Settled as **D52** and
 **D53**.

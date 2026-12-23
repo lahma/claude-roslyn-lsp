@@ -9,83 +9,16 @@
 > `Adapter/`, `Adapter/Sharing/`, `Roslyn/`, `Mcp/`, `Mcp/Engine/`, `Mcp/Tools/` and `Edits/` each have
 > their own.
 
-## Source layout
+## The directories without a file of their own
 
-```
-src/ClaudeRoslynLsp/        One production project; AssemblyName claude-roslyn-lsp
-  Program.cs                Entry point — hands argv straight to the CLI dispatcher
-  ServerVersion.cs          Product name + version, read from the assembly (the build stamps it)
-  Cli/                      The verb dispatch, and the ONLY place the console is touched (D11).
-                            CliDispatcher, CliRuntime, CliVerbs, DoctorCommand, FakeRoslynCommand,
-                            and SharedEngineReport (doctor's "Shared engines" section, D107)
-  Configuration/            ClaudeRoslynLspOptions.FromEnvironment() — the complete env-var surface,
-                            the plugin-option precedence, and it never throws (D10) — and
-                            RejectedValue, the record and the warning a fallback leaves behind
-  Protocol/                 Content-Length framing (D12), the depth-1 message scanner and id rewrite
-                            (D47), JsonRpcId/JsonRpcErrors, the wire shapes the adapter understands,
-                            and LspJsonContext (D7)
-  Adapter/                  The mediation (D44): AdapterSession, ClientEndpoint, ServerEndpoint,
-                            OutboundQueue, IdMap, ReadinessGate, DocumentMirror, RegistrationTracker,
-                            ConfigurationResponder, ProgressTracker, ServerRequestHandler,
-                            RequestRouter, WorkspaceOpener + WorkspaceSelection,
-                            IRoslynConnectionFactory, RoslynResponses and BackendStartFailure
-                            (shared with the MCP engine, D75; the second tells a cancelled start
-                            from a failed one, C71), ConfigurationRoundTrip (D77, shared with the
-                            shared host), and
-                            LspAdapterServer (the `lsp` verb's stdio entry point). WP4's
-                            bridges live here too, all four reaching the session through the one
-                            narrow IAdapterChannel seam: DiagnosticsBridge (+ .Workspace,
-                            DiagnosticTranslation) D52-D54, FileWatchBridge + GlobMatcher D55-D56,
-                            RoslynSupervisor D57, CallHierarchyDeduplicator D58. BackendRecycler is
-                            the idle policy both owners run (D95-D101, D106), with its
-                            RecyclePolicy, IRecycleTarget (the owner's half), IBackendCompactor and
-                            BackendMemory
-  Adapter/Sharing/          One Roslyn per solution, shared between the two verbs (D23, D85-D94):
-                            SharedSession + SessionRegistry (the rendezvous file, its lock, its
-                            atomic rewrite and the sweep, D102-D103), ISharedEngineHost (the seam
-                            both owners implement), SharedRoslynHost + SharedClient +
-                            SharedForwarding (the pipe server and the multiplexing rules),
-                            BackendChange (the host's own backendChanged notification, D105),
-                            WorkspaceChange (what counts as a change, and the host's
-                            workspaceChanged notification, D133),
-                            AttachedRoslynFactory (the other end) and SharingRoslynFactory
-                            (attach, else host, else keep it private)
-  Testing/                  The scripted fake Roslyn server (D49), shared by the tests, `lsp --smoke`
-                            and the hidden `fake-roslyn` verb
-  Roslyn/                   Everything about the child process (D24–D43): RuntimeIdentifier,
-                            RoslynServerManifest (the generated pin), AdapterPaths,
-                            NuGetPayloadDownloader, RoslynServerLocator, DotnetHostLocator,
-                            RoslynProcessLauncher + DuplexStream + ChildProcessGuard +
-                            RoslynStderrPump, RoslynHandshakeProbe, SolutionDiscovery, and
-                            LaunchedRoslynFactory (D50), which is the one class the mediation and
-                            the acquisition chain meet in, and DiagnosticsIpcCompactor (D101), which
-                            asks the launched child's runtime for a compacting collection
-  Mcp/                      McpServerSetup (D5), McpBackendSelection (D80), ServerInstructions,
-                            SymbolAddress (D63), CodeActionCatalog (D64), EagerStart (the backend
-                            started as a client arrives, D76), ServedSkill (the embedded
-                            SKILL.md over the MCP Skills extension, D117) and UpfrontTools (the
-                            tools/list filter that marks two tools to load upfront, D131)
-  Mcp/Engine/               IRoslynEngine — the LSP-level seam the tools run against (D60) — its
-                            wire shapes, the outbound request shapes, RoslynEngineJsonContext, and
-                            NotWiredRoslynEngine (D69). OwnedRoslynEngine (D75) is the real one:
-                            it launches a Roslyn of its own and composes the mediation's components
-                            around it, with WorkspaceLoadTracker and WorkspaceProjects (D78)
-                            answering getWorkspaceStatus, and TestRunHub holding the test runs
-                            behind runTests (D132)
-  Mcp/Tools/                The six tool classes behind the fourteen tools (D20, D119, D124, D125,
-                            D132), TestRunReport (what a test run's stream means, D132),
-                            the RoslynToolContext they all take, ToolLookup (what an address names,
-                            D63, D123), WorkspaceLocations (what the two find tools share, D119),
-                            DeclarationSource (D124), CallHierarchyQuery (D125), DiagnosticQuery,
-                            DocumentSession, EditHandOver (an applied edit put into Roslyn's
-                            workspace before the answer, D128), ToolErrors, and
-                            ToolArgumentNames (the call filter that refuses unknown names, D109)
-  Mcp/Models/               Result records and RoslynToolJsonContext (camelCase, D7)
-  Edits/                    The only place in the product that writes a source file (D21):
-                            WorkspacePathGuard, TextFileCodec, TextOffsets, WorkspaceEditApplier +
-                            WorkspaceEditPlan, UnifiedDiff, EditCache, and EditorConfig (the
-                            end_of_line and insert_final_newline rules formatCode applies, D113)
-```
+- `Cli/` — the verb dispatch, `doctor`, and the only code that touches the console (D11).
+- `Configuration/` — `ClaudeRoslynLspOptions.FromEnvironment()`, the complete environment surface (D10).
+- `Protocol/` — the framing (D12), the depth-1 message scanner and id rewrite (D47), and `LspJsonContext`
+  (D7).
+- `Testing/` — the scripted fake Roslyn (D49), which ships: the tests, `lsp --smoke`, `mcp --smoke` and
+  the hidden `fake-roslyn` verb share it.
+- `Mcp/Models/` — the tools' result records and `RoslynToolJsonContext` (D7), governed by
+  [`Mcp/AGENTS.md`](Mcp/AGENTS.md).
 
 ## The project file and the JSON contexts
 
@@ -158,20 +91,15 @@ the server must not serve it a second time (D117). `PluginManifestTests` names e
 in `FixedSettings`, by section, and fails on a literal it does not name — a fixed value is shared by
 every install, so the list must not grow unnoticed; both entries' blocks must otherwise be identical.
 
-### Naming reconciliations
-
-The plan names three things twice. Resolved once, here, so nobody re-resolves them differently:
+### Two names worth knowing
 
 - **`CLAUDE_ROSLYN_LSP_ROSLYN_PATH` / `_ROSLYN_VERSION` are canonical**; `_SERVER_PATH` and
-  `_SERVER_VERSION` are accepted aliases. The `ROSLYN_` spelling is what the plugin manifest and the
-  smoke test use, so it wins; the other spelling is read rather than ignored, because a documented
-  variable that silently does nothing is the one configuration bug a user cannot diagnose.
-- **`CLAUDE_ROSLYN_LSP_READY_TIMEOUT_SECONDS` is the only readiness timeout.** The plan also calls it
-  `CLAUDE_ROSLYN_LSP_LOAD_TIMEOUT` where it discusses MCP mode; it is the same budget — how long a
-  request waits for the workspace — and one name is enough. 120 s by default, with every client's
-  request timeout set above it (D130).
-- **`CLAUDE_ROSLYN_SOLUTION`**, in the skill sketch, is a typo for `CLAUDE_ROSLYN_LSP_SOLUTION`. Every
-  variable this product reads begins `CLAUDE_ROSLYN_LSP_`.
+  `_SERVER_VERSION` are accepted aliases. The `ROSLYN_` spelling is what the plugin manifest
+  uses; the other is read rather than ignored, because a documented variable that silently
+  does nothing is the one configuration bug a user cannot diagnose.
+- **`CLAUDE_ROSLYN_LSP_READY_TIMEOUT_SECONDS` is the only readiness timeout**, in `lsp` and `mcp` alike:
+  how long a request waits for the workspace. 120 s by default, with every client's request timeout set
+  above it (D130).
 
 ### The client's request timeout
 
@@ -238,9 +166,9 @@ parameter so the section is tested without a real Roslyn.
 ## The scripted backend
 
 **D49 — The scripted fake Roslyn backend ships inside the product binary, behind a hidden verb.**
-`Testing/FakeRoslynServer` reproduces a real 5.12 startup from the WP0 wire logs — the registration
+`Testing/FakeRoslynServer` reproduces a real 5.12 startup from captured wire logs — the registration
 batches with their real diagnostic identifiers and their shuffled order (C11), both configuration
-batches (C41), the watcher shapes that make collapsing non-trivial (C32), the progress stream, the
+batches (C46), the watcher shapes that make collapsing non-trivial (C32), the progress stream, the
 log lines, `projectInitializationComplete` — and, crucially, answers navigation **empty until the
 workspace loads**, exactly as the real server does (C27). Keeping it in the product rather than in
 the test project is what lets `SmokeTest` prove the mediation against a published Native AOT binary

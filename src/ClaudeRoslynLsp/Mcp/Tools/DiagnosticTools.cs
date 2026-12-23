@@ -31,7 +31,7 @@ internal sealed class DiagnosticTools
     /// <param name="scope">file, project or solution.</param>
     /// <param name="path">The file, for file scope.</param>
     /// <param name="project">The project, for project scope.</param>
-    /// <param name="minSeverity">The severity floor.</param>
+    /// <param name="minSeverity">The severity floor; by default a warning, or a hint for an <paramref name="ids"/> list.</param>
     /// <param name="includeAnalyzers">Whether to include IDE/CA style and quality rules.</param>
     /// <param name="ids">Only report these diagnostic ids.</param>
     /// <param name="maxResults">The cap.</param>
@@ -49,8 +49,8 @@ internal sealed class DiagnosticTools
         + "`dotnet build` to see whether it still compiles: a Roslyn design-time pass takes about a second where a "
         + "build takes ten to sixty. It is not a build, though — it does not run source generators the way a build "
         + "does, has no MSBuild errors in it and runs no tests — so run the real build before you claim the solution "
-        + "is green. Defaults to compiler diagnostics at warning and above; set includeAnalyzers to see IDE0005, "
-        + "CA1822 and their kind. The one-second figure is for scope: \"file\". Project and solution scope read one "
+        + "is green. Defaults to compiler diagnostics at warning and above; for IDE0005, CA1822 or another rule, name "
+        + "it in ids. The one-second figure is for scope: \"file\". Project and solution scope read one "
         + "analysis pass over the whole solution, whose first run compiles every project (35 s for 21 projects, 90 s for "
         + "239): a call waits up to 40 s, then says how much it covers while the pass carries on; call again for the rest.")]
     public static async Task<DiagnosticsResult> GetDiagnosticsAsync(
@@ -61,11 +61,11 @@ internal sealed class DiagnosticTools
         string? path = null,
         [Description(ParameterDescriptions.ScopedProject)]
         string? project = null,
-        [Description("The lowest severity to report: error, warning (default), information or hint.")]
+        [Description("The lowest severity to report: error, warning, information or hint. Default warning, or hint when ids is set.")]
         string? minSeverity = null,
-        [Description("Include analyzer diagnostics (IDE*, CA*, and any analyzers the project references) alongside compiler ones. Default false, because they are numerous and rarely what you are checking after an edit.")]
+        [Description("Include analyzer diagnostics (IDE*, CA*, and any analyzers the project references) alongside compiler ones. Most are information or hint, so add minSeverity: \"hint\" to list them all. Default false, because they are numerous and rarely what you are checking after an edit.")]
         bool includeAnalyzers = false,
-        [Description("Only report these diagnostic ids, e.g. [\"CS0029\", \"IDE0005\"]. Setting this overrides includeAnalyzers.")]
+        [Description("Only report these diagnostic ids, e.g. [\"CS0029\", \"IDE0005\"], at any severity unless minSeverity is set. Setting this overrides includeAnalyzers.")]
         string[]? ids = null,
         [Description("How many diagnostics to report. Default 100.")]
         int? maxResults = null,
@@ -134,7 +134,7 @@ internal sealed class DiagnosticTools
                 }
             }
 
-            var (entries, total, counts) = DiagnosticQuery.Reduce(
+            var (entries, total, counts, belowDefaultFloor) = DiagnosticQuery.Reduce(
                 pulled,
                 minSeverity,
                 includeAnalyzers,
@@ -145,6 +145,7 @@ internal sealed class DiagnosticTools
             // nothing yet is "loading" rather than an ok with nothing in it.
             var incomplete = workspace is { Complete: false };
             var coverageNote = workspace is null ? null : DiagnosticQuery.CoverageNote(workspace, scoped, total);
+            var floorNote = DiagnosticQuery.FloorNote(belowDefaultFloor);
 
             var result = new DiagnosticsResult(
                 incomplete && total == 0 ? ToolStatus.Loading : ToolStatus.Ok,
@@ -153,13 +154,13 @@ internal sealed class DiagnosticTools
                 counts,
                 entries,
                 total > entries.Count || incomplete,
-                coverageNote is null ? note : coverageNote + " " + note)
+                string.Join(' ', new[] { coverageNote, floorNote, note }.OfType<string>()))
             {
                 Incomplete = incomplete,
             };
 
             // D116: a diagnostic is about 300 characters and an analyzer message can be several times
-            // that, so the cap alone does not bound the result. The design-time caveat stays first.
+            // that, so the cap alone does not bound the result. What was cut goes after the caveat.
             return ResultBudget.Fit(result, result.Diagnostics, DiagnosticMessage, (cut, kept) => cut with
             {
                 Diagnostics = kept.Items,

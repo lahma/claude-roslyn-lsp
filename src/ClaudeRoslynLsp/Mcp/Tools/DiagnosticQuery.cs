@@ -351,14 +351,32 @@ internal static class DiagnosticQuery
     }
 
     /// <summary>
+    /// What an <c>includeAnalyzers</c> answer says about the diagnostics the default floor left out of it
+    /// (D67); null when it left none out.
+    /// </summary>
+    /// <param name="belowDefaultFloor">How many the default floor left out.</param>
+    internal static string? FloorNote(int belowDefaultFloor) => belowDefaultFloor == 0
+        ? null
+        : string.Create(
+            CultureInfo.InvariantCulture,
+            $"Left out: {belowDefaultFloor} at information or hint severity, below the default floor of warning; pass minSeverity: \"hint\" to list them too.");
+
+    /// <summary>
     /// Reduces a pull to what the caller asked for, and reports what it counted on the way.
     /// </summary>
+    /// <remarks>
+    /// The floor is the caller's when it gave one. Without one it is <c>warning</c>, except for an
+    /// <paramref name="ids"/> list, which reports its rules at any severity: <c>IDE0005</c> is a hint and
+    /// <c>CA1822</c> information (C16), and an empty answer about a rule asked for by name reads as clean
+    /// (D67). <c>BelowDefaultFloor</c> counts what the default floor alone left out of an
+    /// <paramref name="includeAnalyzers"/> answer, for <see cref="FloorNote"/>.
+    /// </remarks>
     /// <param name="pulled">Everything the pull returned.</param>
-    /// <param name="minSeverity">The severity floor.</param>
+    /// <param name="minSeverity">The severity floor, or nothing for the default one.</param>
     /// <param name="includeAnalyzers">Whether IDE/CA/SA rules are wanted alongside compiler errors.</param>
     /// <param name="ids">An optional list of diagnostic ids to keep.</param>
     /// <param name="maxResults">The cap.</param>
-    internal static (IReadOnlyList<DiagnosticEntry> Entries, int TotalCount, DiagnosticCounts Counts) Reduce(
+    internal static (IReadOnlyList<DiagnosticEntry> Entries, int TotalCount, DiagnosticCounts Counts, int BelowDefaultFloor) Reduce(
         IReadOnlyList<(string Path, RawDiagnostic Diagnostic)> pulled,
         string? minSeverity,
         bool includeAnalyzers,
@@ -367,13 +385,18 @@ internal static class DiagnosticQuery
     {
         ArgumentNullException.ThrowIfNull(pulled);
 
-        var floor = ToolLookup.SeverityFloor(minSeverity);
-
         var wanted = ids is { Length: > 0 }
             ? ids.Where(id => !string.IsNullOrWhiteSpace(id))
                 .Select(id => id.Trim())
                 .ToHashSet(StringComparer.OrdinalIgnoreCase)
             : null;
+
+        const int Warning = 2;
+        const int Hint = 4;
+
+        var asked = ToolLookup.SeverityFloor(minSeverity);
+        var floor = asked ?? (wanted is null ? Warning : Hint);
+        var belowDefaultFloor = 0;
 
         var kept = new List<DiagnosticEntry>();
         var error = 0;
@@ -386,11 +409,6 @@ internal static class DiagnosticQuery
             var id = diagnostic.CodeText;
             var severity = diagnostic.Severity ?? 3;
 
-            if (severity > floor)
-            {
-                continue;
-            }
-
             if (wanted is not null && !wanted.Contains(id))
             {
                 continue;
@@ -398,6 +416,16 @@ internal static class DiagnosticQuery
 
             if (!includeAnalyzers && wanted is null && !IsCompilerDiagnostic(id))
             {
+                continue;
+            }
+
+            if (severity > floor)
+            {
+                if (includeAnalyzers && asked is null)
+                {
+                    belowDefaultFloor++;
+                }
+
                 continue;
             }
 
@@ -456,7 +484,7 @@ internal static class DiagnosticQuery
         var total = kept.Count;
         var page = kept.Count > maxResults ? kept.GetRange(0, maxResults) : kept;
 
-        return (page, total, new DiagnosticCounts(error, warning, information, hint));
+        return (page, total, new DiagnosticCounts(error, warning, information, hint), belowDefaultFloor);
     }
 
     /// <summary>

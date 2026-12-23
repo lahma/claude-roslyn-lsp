@@ -128,9 +128,13 @@ answer is cleaned of the three things C15 says arrive uninvited: `obj/**` and `b
 answer says and how Razor files are added is D126, in [`../Engine/AGENTS.md`](../Engine/AGENTS.md).
 Analyzer diagnostics are opt-in and the floor is `warning`, so the default answer is "what stops this
 compiling" rather than everything an IDE would underline. An explicit `ids` list is the caller being
-specific and overrides the opt-in, but not the floor: `IDE0005` is a hint (C16), so asking for it takes
-`minSeverity: "hint"` as well. Every answer carries the design-time caveat, and a workspace-scoped one
-also says that open files were skipped.
+specific: it overrides the opt-in, and its rules are reported at any severity. `IDE0005` is a hint and
+`CA1822` information (C16), and until 2026-12-23 (task n3zd) asking for either by name answered `ok` with
+nothing in it, which reads as clean. `includeAnalyzers: true` names no rule, so the floor stays: three
+files of this repository have 5, 6 and 14 diagnostics below it, so a project's can fill `maxResults`
+with style. The note counts what that floor left out and names `minSeverity: "hint"`. A `minSeverity` the
+caller gives always wins, without a note. Every answer carries the design-time caveat, and a
+workspace-scoped one also says that open files were skipped.
 
 ## Code actions and fix-all
 

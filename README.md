@@ -57,8 +57,9 @@ invocation exits 2 with the usage text on stderr instead.
   Roslyn of its own — launched, supervised and file-watched exactly as the `lsp` half's is — and it
   starts loading the solution as soon as the client finishes the MCP handshake rather than when the
   first tool is called, because a client starts its servers when a session starts and may not ask a
-  C# question for minutes. Until the workspace is loaded every tool answers `status: "loading"`
-  instead of hanging, and `getWorkspaceStatus` says how far it has got.
+  C# question for minutes — unless the machine is [short of memory](#memory-and-idle-sessions). Until
+  the workspace is loaded every tool answers `status: "loading"` instead of hanging, and
+  `getWorkspaceStatus` says how far it has got.
 - **`doctor`** is the support report and the exit code that means something: 0 only if Roslyn is
   runnable right now, established by launching it and completing a real handshake.
 
@@ -876,7 +877,7 @@ None of it comes back on its own, because an idle process allocates nothing and 
 runs. With a dozen sessions open, one per worktree, that was most of a 64 GB machine. The
 measurements are C66 in [`docs/roslyn-protocol-facts.md`](docs/roslyn-protocol-facts.md).
 
-So the adapter gives it back, in four ways:
+So the adapter gives it back, in five ways:
 
 - **It recycles a grown child once the session goes idle.** About a minute after the workspace
   loads, the adapter measures the child — private bytes on Windows, where an idle process's working
@@ -910,20 +911,30 @@ So the adapter gives it back, in four ways:
 - **It can unload an idle child whatever its size.** `CLAUDE_ROSLYN_LSP_IDLE_SHUTDOWN_MINUTES` is
   off by default, because every relaunch costs a whole solution load. It is worth setting where
   [many agents share one machine](#many-agents-on-one-machine).
+- **It unloads an idle child early while the machine is short of memory.** Memory is short when a
+  tenth of it or less is free — a little less than a tenth on machines with 80 GB or more, and a tenth
+  of the limit in a container that has one. While it is, a child nothing has asked anything for
+  `CLAUDE_ROSLYN_LSP_LOW_MEMORY_SHUTDOWN_MINUTES` (5) is shut down whatever its size, and the next
+  request relaunches it. Every host measures again before it stops its own, so they stop going once
+  there is room. For as long as memory is short the `mcp` server also waits for the first tool call
+  before it loads the solution. This is on by default, and `0` switches both off;
+  `CLAUDE_ROSLYN_LSP_IDLE_RECYCLE_MINUTES=0` does not.
 
 `getWorkspaceStatus` reports `recycles`, `baselineMegabytes`, `lastRecycleAt` and `privateMegabytes`
 beside the working set, so a model can see why a call after a quiet spell took as long as the first
 one did. `claude-roslyn-lsp doctor` lists every host on the machine — the Roslyn process id, its
 working set and private bytes as measured by `doctor` itself, whether it is `starting`, `running` or
-`dormant`, how long ago it was last used, how often it has been recycled, its baseline and how many
-other servers are attached — and a total. Servers running with `CLAUDE_ROSLYN_LSP_SHARE=off` keep a
-private Roslyn and do not publish themselves, so they are not in that list.
+`dormant`, how long ago it was last used, how often it has been recycled and why the last time, its
+baseline and how many other servers are attached — and a total, and whether the machine is short of
+memory. Servers running with `CLAUDE_ROSLYN_LSP_SHARE=off` keep a private Roslyn and do not publish
+themselves, so they are not in that list.
 
 #### Many agents on one machine
 
 With an agent in each worktree, every worktree is a solution of its own and gets a Roslyn of its own.
-Two settings keep that from filling the memory. For Claude Code they go in `~/.claude/settings.json`,
-whose `env` block reaches every session, its servers and the commands it runs:
+Once memory is short the idle ones are shut down by themselves; two settings keep it from getting that
+far. For Claude Code they go in `~/.claude/settings.json`, whose `env` block reaches every session, its
+servers and the commands it runs:
 
 ```json
 {
@@ -979,6 +990,7 @@ prints what is actually in effect and is the authority when this table and the b
 | `CLAUDE_ROSLYN_LSP_IDLE_RECYCLE_MINUTES` | `20` | How long a session has to be idle before a Roslyn child that has grown past its threshold is shut down to give its memory back; the next request relaunches it. 0–10080; `0` is off. See [Memory](#memory-and-idle-sessions). |
 | `CLAUDE_ROSLYN_LSP_RECYCLE_GROWTH_FACTOR` | `2` | How far past its post-load baseline the child must have grown: the threshold is the larger of baseline × factor and baseline + 512 MB. A decimal with a `.`, 1.2–20. |
 | `CLAUDE_ROSLYN_LSP_IDLE_SHUTDOWN_MINUTES` | `0` (off) | Shut the child down after this many idle minutes whatever its size; the next request relaunches it. 0–10080. See [Many agents on one machine](#many-agents-on-one-machine). |
+| `CLAUDE_ROSLYN_LSP_LOW_MEMORY_SHUTDOWN_MINUTES` | `5` | The same, but only while the machine is short of memory (a tenth or less free). While it is short, the `mcp` server also loads the solution at the first tool call instead of when a client connects. 0–10080; `0` switches both off. See [Memory](#memory-and-idle-sessions). |
 | `CLAUDE_ROSLYN_LSP_LOG_LEVEL` | `Information` | This adapter's own stderr logger: `Trace`, `Debug`, `Information`, `Warning`, `Error`, `Critical`, `None`. |
 | `CLAUDE_ROSLYN_LSP_ROSLYN_LOG_LEVEL` | `Warning` | The level handed to Roslyn. Its `Information` is about twenty lines of narration per start. |
 | `CLAUDE_ROSLYN_LSP_OPTIONS` | — | A JSON object merged into the answers given to Roslyn's `workspace/configuration` requests. A syntax error is a logged warning, never a startup failure. |
@@ -1017,8 +1029,9 @@ will get and where that came from.
 Its **Shared engines** section answers "who is using my memory": one line per session file, and for
 each live host the Roslyn process id, the working set and private bytes `doctor` measured just now,
 the state (`starting`, `running` or `dormant`), how long ago it was last used, how many times it has
-been recycled, its baseline and how many other servers are attached; then the number of live hosts
-and the memory their Roslyn processes hold together. Stale session files, orphaned locks (on
+been recycled and why the last time, its baseline and how many other servers are attached; then the
+number of live hosts and the memory their Roslyn processes hold together, and how much memory the
+machine has free and whether that counts as short. Stale session files, orphaned locks (on
 Windows) and leftover temporary files are counted, and `doctor --fix` removes them; plain `doctor`
 never deletes anything, and neither form touches a session file it cannot judge — one whose process
 it is not allowed to look at, or one written in another container's pid namespace.
@@ -1154,17 +1167,18 @@ machine that can reach nuget.org, copy the resulting home directory, and point
 explained failure instead of a doomed fetch.
 
 **The machine is short of memory and there are many sessions open.** `claude-roslyn-lsp doctor`
-lists every host with what its Roslyn holds right now, and a total. A child that grew during a
-working session is recycled once its session has been quiet for twenty minutes; lower
-`CLAUDE_ROSLYN_LSP_IDLE_RECYCLE_MINUTES` to give memory back sooner, or set
-`CLAUDE_ROSLYN_LSP_IDLE_SHUTDOWN_MINUTES` to unload idle children whatever their size. Each costs one
-solution load on the next request. When the total is small and the memory is still gone, look for idle
-`dotnet` processes that finished builds left behind, which `MSBUILDDISABLENODEREUSE=1` prevents. See
-[Many agents on one machine](#many-agents-on-one-machine).
+lists every host with what its Roslyn holds right now, a total, and whether the machine counts as
+short of memory. While it does, a child nobody has asked anything for five minutes is shut down by
+itself (`CLAUDE_ROSLYN_LSP_LOW_MEMORY_SHUTDOWN_MINUTES`). To give memory back before it comes to that,
+lower `CLAUDE_ROSLYN_LSP_IDLE_RECYCLE_MINUTES`, the twenty quiet minutes after which a child that grew
+is recycled, or set `CLAUDE_ROSLYN_LSP_IDLE_SHUTDOWN_MINUTES` to unload idle children whatever their
+size. Each costs one solution load on the next request. When the total is small and the memory is
+still gone, look for idle `dotnet` processes that finished builds left behind, which
+`MSBUILDDISABLENODEREUSE=1` prevents. See [Many agents on one machine](#many-agents-on-one-machine).
 
 **A call after a quiet spell is as slow as the first one.** The language server was recycled while
 the session was idle, and that call reloaded it. `getWorkspaceStatus` says so: `recycles` counts how
-often it has happened and `lastRecycleAt` says when.
+often it has happened and `lastRecycleAt` says when; `claude-roslyn-lsp doctor` says why.
 
 **A server you added to Claude Code by hand, through `dnx`, offers no skill.** Its first start after
 an install or an upgrade was a package download, slow enough for Claude Code to keep it on the earlier

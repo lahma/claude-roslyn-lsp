@@ -1,3 +1,4 @@
+using ClaudeRoslynLsp.Adapter.Recycling;
 using ClaudeRoslynLsp.Adapter.Sharing;
 using ClaudeRoslynLsp.Cli;
 using ClaudeRoslynLsp.Configuration;
@@ -98,6 +99,8 @@ internal static partial class LspAdapterServer
             TimeProvider.System,
             logger,
             () => workspace.Value,
+            // D134: and only a real one gives the machine anything back by being stopped.
+            readMachineMemory: launched ? MachineMemory.Read : null,
             // D101: only a Roslyn this process launched is asked to compact. The scripted backends
             // name a process id that is not theirs, and forcing a collection in whatever process
             // happens to have it would be a side effect on somebody else's program.

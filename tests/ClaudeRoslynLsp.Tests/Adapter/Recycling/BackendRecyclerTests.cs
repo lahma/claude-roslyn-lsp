@@ -2,7 +2,6 @@ using ClaudeRoslynLsp.Adapter.Recycling;
 using ClaudeRoslynLsp.Configuration;
 using ClaudeRoslynLsp.Tests.Testing;
 
-using Microsoft.Extensions.Logging.Abstractions;
 
 using NUnit.Framework;
 
@@ -10,7 +9,7 @@ namespace ClaudeRoslynLsp.Tests.Adapter.Recycling;
 
 /// <summary>
 /// The idle policy on its own: when a backend is recycled, and every reason it is not (D96, D100,
-/// D101, D106).
+/// D101, D106, D134).
 /// </summary>
 /// <remarks>
 /// <para>
@@ -29,6 +28,10 @@ public class BackendRecyclerTests
 {
     private const int ProcessId = 4242;
     private const long Megabyte = 1024 * 1024;
+
+    /// <summary>A 32 GB machine with room, and the same one short of memory (D134).</summary>
+    private static readonly MachineMemory Roomy = new(16000 * Megabyte, 32000 * Megabyte, 28800 * Megabyte);
+    private static readonly MachineMemory Short = new(31000 * Megabyte, 32000 * Megabyte, 28800 * Megabyte);
 
     private static CancellationToken Cancellation => TestContext.CurrentContext.CancellationToken;
 
@@ -137,7 +140,7 @@ public class BackendRecyclerTests
     [Test]
     public async Task TheIdleShutdownRecyclesWhateverTheSize()
     {
-        var harness = new Harness(new RecyclePolicy(TimeSpan.Zero, 2.0, TimeSpan.FromMinutes(45)));
+        var harness = new Harness(new RecyclePolicy(TimeSpan.Zero, 2.0, TimeSpan.FromMinutes(45), TimeSpan.Zero));
         harness.Load(400);
         harness.Time.Advance(BackendRecycler.BaselineDelay);
 
@@ -151,6 +154,116 @@ public class BackendRecyclerTests
 
         // No compaction step either: that belongs to the growth recycle, which is off here.
         Assert.That(harness.Compactor.Calls, Is.EqualTo(0));
+    }
+
+    /// <summary>
+    /// D134: a machine that runs short of memory stops a backend that has been idle for the low-memory
+    /// window, at its load size, and the status and the log say that this is why.
+    /// </summary>
+    [Test]
+    public async Task AMachineShortOfMemoryStopsAnIdleBackendWhateverItsSize()
+    {
+        var harness = new Harness();
+        harness.Load(400);
+        harness.Time.Advance(BackendRecycler.BaselineDelay);
+
+        // Idle for longer than the window with memory to spare: kept, as ever.
+        await harness.AdvanceMinutesAsync(10);
+        Assert.That(harness.Target.Decisions, Is.Empty);
+
+        harness.Machine = Short;
+        await harness.AdvanceMinutesAsync(1);
+
+        Assert.That(harness.Target.Decisions, Has.Exactly(1).Items);
+        var decision = harness.Target.Decisions.Single();
+
+        Assert.That(decision.Reason, Is.EqualTo(RecycleReason.LowMemory));
+        Assert.That(decision.MemoryBytes, Is.EqualTo(400 * Megabyte));
+        Assert.That(decision.Machine, Is.EqualTo(Short));
+
+        var status = harness.Recycler.Status;
+
+        Assert.That(status.Phase, Is.EqualTo(BackendPhase.Dormant));
+        Assert.That(status.LastRecycleReason, Is.EqualTo(RecycleReason.LowMemory));
+        Assert.That(status.LastRecycleReasonName, Is.EqualTo("lowMemory"));
+
+        Assert.That(
+            harness.Logger.Records.Select(static record => record.Text),
+            Has.Some.Contains("the machine is short of memory: 1000 of 32000 MB free (3%)"));
+    }
+
+    /// <summary>
+    /// Short from the start, the window still has to pass, activity starts it again, and the machine is
+    /// not even measured for a session that is in use.
+    /// </summary>
+    [Test]
+    public async Task ASessionInUseKeepsItsBackendHoweverShortMemoryIs()
+    {
+        var harness = new Harness { Machine = Short };
+        harness.Load(400);
+        harness.Time.Advance(BackendRecycler.BaselineDelay);
+
+        for (var turn = 0; turn < 5; turn++)
+        {
+            harness.Recycler.RecordActivity();
+            await harness.AdvanceMinutesAsync(4);
+        }
+
+        Assert.That(harness.Target.Decisions, Is.Empty);
+        Assert.That(harness.MachineReads, Is.EqualTo(0));
+
+        // The fifth quiet minute, which is also when the compactor would have been asked: stopping the
+        // backend gives back all of it.
+        await harness.AdvanceMinutesAsync(1);
+
+        Assert.That(harness.Target.Decisions.Single().Reason, Is.EqualTo(RecycleReason.LowMemory));
+        Assert.That(harness.Compactor.Calls, Is.EqualTo(0));
+    }
+
+    /// <summary>Zero is off: nothing is stopped and nothing is measured.</summary>
+    [Test]
+    public async Task AZeroLowMemoryWindowIgnoresTheMachine()
+    {
+        var harness = new Harness(new RecyclePolicy(TimeSpan.FromMinutes(20), 2.0, TimeSpan.Zero, TimeSpan.Zero)) { Machine = Short };
+        harness.Load(400);
+        harness.Time.Advance(BackendRecycler.BaselineDelay);
+
+        await harness.AdvanceMinutesAsync(120);
+
+        Assert.That(harness.Target.Decisions, Is.Empty);
+        Assert.That(harness.MachineReads, Is.EqualTo(0));
+    }
+
+    /// <summary>
+    /// The rule stands on its own: it runs with both other windows off, and a machine that cannot be
+    /// measured decides nothing.
+    /// </summary>
+    [Test]
+    public async Task TheLowMemoryRuleNeedsNoOtherRuleAndNoGuess()
+    {
+        var harness = new Harness(new RecyclePolicy(TimeSpan.Zero, 2.0, TimeSpan.Zero, TimeSpan.FromMinutes(5))) { Machine = null };
+        harness.Load(400);
+
+        await harness.AdvanceMinutesAsync(30);
+        Assert.That(harness.Target.Decisions, Is.Empty);
+        Assert.That(harness.MachineReads, Is.GreaterThan(0));
+
+        harness.Machine = Short;
+        await harness.AdvanceMinutesAsync(1);
+        Assert.That(harness.Target.Decisions.Single().Reason, Is.EqualTo(RecycleReason.LowMemory));
+    }
+
+    /// <summary>When both are due, the window the user set is the one that says why (D106).</summary>
+    [Test]
+    public async Task AnIdleShutdownThatIsDueIsTheReasonGivenEvenWhenMemoryIsShort()
+    {
+        var harness = new Harness(
+            new RecyclePolicy(TimeSpan.Zero, 2.0, TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(5))) { Machine = Short };
+        harness.Load(400);
+
+        await harness.AdvanceMinutesAsync(5);
+
+        Assert.That(harness.Target.Decisions.Single().Reason, Is.EqualTo(RecycleReason.IdleShutdown));
     }
 
     /// <summary>
@@ -479,6 +592,7 @@ public class BackendRecyclerTests
         Assert.That(policy.IdleRecycle, Is.EqualTo(TimeSpan.FromMinutes(20)));
         Assert.That(policy.GrowthFactor, Is.EqualTo(2.0));
         Assert.That(policy.IdleShutdown, Is.EqualTo(TimeSpan.Zero));
+        Assert.That(policy.LowMemoryShutdown, Is.EqualTo(TimeSpan.FromMinutes(5)));
         Assert.That(policy.CompactAfter, Is.EqualTo(TimeSpan.FromMinutes(5)));
         Assert.That(policy.Enabled, Is.True);
 
@@ -494,11 +608,12 @@ public class BackendRecyclerTests
             Compactor = new CountingCompactor();
             Recycler = new BackendRecycler(
                 Time,
-                policy ?? new RecyclePolicy(TimeSpan.FromMinutes(20), 2.0, TimeSpan.Zero),
+                policy ?? RecyclePolicy.From(ClaudeRoslynLspOptions.FromEnvironment(static _ => null)),
                 Target,
                 pid => pid == ProcessId ? Memory : null,
+                ReadMachine,
                 compactor ?? Compactor,
-                NullLogger.Instance);
+                Logger);
 
             Target.Recycler = Recycler;
             Recycler.Start();
@@ -512,8 +627,22 @@ public class BackendRecyclerTests
 
         internal BackendRecycler Recycler { get; }
 
+        internal RecordingLogger Logger { get; } = new();
+
         /// <summary>What the scripted process holds right now.</summary>
         internal long? Memory { get; set; }
+
+        /// <summary>What the scripted machine has right now; null when it cannot be measured.</summary>
+        internal MachineMemory? Machine { get; set; } = Roomy;
+
+        /// <summary>How often the policy measured the machine.</summary>
+        internal int MachineReads { get; private set; }
+
+        private MachineMemory? ReadMachine()
+        {
+            MachineReads++;
+            return Machine;
+        }
 
         /// <summary>Takes the backend through its launch and its load, with a given size.</summary>
         internal void Load(int megabytes, bool alreadyLaunching = false)

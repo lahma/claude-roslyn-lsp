@@ -61,7 +61,9 @@ rather than a notification handler, which could only wait for the notification: 
 request's revision from the `_meta` the SDK has already projected onto it, passes every message on
 unchanged, and fires once per process whatever follows. Tools still gate on
 `EnsureReadyAsync(CLAUDE_ROSLYN_LSP_READY_TIMEOUT_SECONDS)`, which starts the engine itself if
-nothing has, and answer `loading` rather than hanging (D66).
+nothing has, and answer `loading` rather than hanging (D66). While the machine is short of memory
+nothing has: `StartEagerly` then leaves the start to that first call (D134, in
+[`../../Adapter/Recycling/AGENTS.md`](../../Adapter/Recycling/AGENTS.md)).
 
 ## Settings, status and the workspace pull
 

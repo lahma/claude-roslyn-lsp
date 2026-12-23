@@ -460,6 +460,7 @@ internal sealed partial class SharingRoslynFactory : IRoslynConnectionFactory
             BaselineMegabytes = BackendMemory.Megabytes(status.BaselineBytes),
             Recycles = status.Recycles,
             LastRecycleAt = status.LastRecycleAt,
+            LastRecycleReason = status.LastRecycleReasonName,
             AttachedClients = attachedClients,
         };
 

@@ -46,6 +46,9 @@ namespace ClaudeRoslynLsp.Adapter.Sharing;
 /// <param name="Recycles">How many times the host has recycled it.</param>
 /// <param name="LastRecycleAt">When it last did.</param>
 /// <param name="AttachedClients">How many other processes are attached right now.</param>
+/// <param name="LastRecycleReason">
+/// Why it did: <c>growth</c>, <c>idleShutdown</c> or <c>lowMemory</c> (<see cref="BackendStatus.LastRecycleReasonName"/>).
+/// </param>
 /// <param name="PidNamespace">
 /// The host's pid namespace on Linux (<c>/proc/self/ns/pid</c>'s link target), so that a sweep in
 /// another container sharing this home does not judge it by a pid that means nothing there (D103).
@@ -65,6 +68,7 @@ internal sealed record SharedSession(
     [property: JsonPropertyName("recycles")] int Recycles = 0,
     [property: JsonPropertyName("lastRecycleAt")] DateTimeOffset? LastRecycleAt = null,
     [property: JsonPropertyName("attachedClients")] int AttachedClients = 0,
+    [property: JsonPropertyName("lastRecycleReason")] string? LastRecycleReason = null,
     [property: JsonPropertyName("pidNamespace")] string? PidNamespace = null)
 {
     /// <summary>The only transport this version knows how to attach over.</summary>

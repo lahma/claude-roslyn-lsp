@@ -155,13 +155,14 @@ starting now removes them by itself, so the tidy-up is a convenience rather than
 **D107 — `doctor` lists every live host on the machine with what its Roslyn holds, measured by
 `doctor` itself.** Per live session: the adapter pid, the Roslyn pid with its working set and
 private bytes read by `Process.GetProcessById` at report time — the operating system's numbers, not
-a figure a host wrote down minutes ago — the state, the last activity's age, the recycles, the
-baseline, the attached clients and the solution; then one total line of live hosts and their
-combined Roslyn memory. That is the report that answers "who is using my memory" without matching a
+a figure a host wrote down minutes ago — the state, the last activity's age, the recycles and the
+last one's reason, the baseline, the attached clients and the solution; then one total line of live
+hosts and their combined Roslyn memory, and one of what the machine has free and whether that is short
+(D134). That is the report that answers "who is using my memory" without matching a
 dozen `dotnet` processes to their sessions by hand. It says in so many words that a server running
 with `CLAUDE_ROSLYN_LSP_SHARE=off` keeps a private Roslyn, does not publish itself, and is therefore
-not in the list. `Cli/SharedEngineReport` gathers and renders it, with the process sampler a
-parameter so the section is tested without a real Roslyn.
+not in the list. `Cli/SharedEngineReport` gathers and renders it, with the process sampler and the
+machine's reading as parameters, so the section is tested without a real Roslyn or a full machine.
 
 ## The scripted backend
 

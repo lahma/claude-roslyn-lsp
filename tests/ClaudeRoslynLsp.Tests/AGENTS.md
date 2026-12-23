@@ -239,15 +239,16 @@ machine-wide and a developer box has several that belong to somebody else.
 
 ## The idle recycle, on a hand-moved clock
 
-The idle recycle (D95-D107) is proven on the hand-moved clock, a minute at a time with the policy's
+The idle recycle (D95-D107, D134) is proven on the hand-moved clock, a minute at a time with the policy's
 background work awaited after each step: `BackendRecyclerTests` for the policy alone (baseline
-timing, both arms of the threshold, the window and its reset, the idle shutdown, the compactor's one
-call per idle period, "off"); `AdapterIdleRecycleTests` and `OwnedRoslynEngineRecycleTests` for the
-two owners over the restartable fake (`shutdown` and `exit` rather than a closed stream, the mirror
-replayed with the client's *unsaved* text, the crash budget intact afterwards, registrations not
-multiplied, nothing recycled while a request is held or in flight); `SharedRecycleTests` for a host
-with attached clients over the real pipe and session directory; and `SessionRegistryTests` and
-`SharedEngineReportTests` for the atomic rewrite, the sweep and `doctor`'s section.
+timing, both arms of the threshold, the window and its reset, the idle shutdown, the low-memory stop
+on a scripted machine, the compactor's one call per idle period, "off"); `AdapterIdleRecycleTests` and
+`OwnedRoslynEngineRecycleTests` for the two owners over the restartable fake (`shutdown` and `exit`
+rather than a closed stream, the mirror replayed with the client's *unsaved* text, the crash budget
+intact afterwards, registrations not multiplied, nothing recycled while a request is held or in
+flight); `SharedRecycleTests` for a host with attached clients over the real pipe and session
+directory; and `SessionRegistryTests` and `SharedEngineReportTests` for the atomic rewrite, the sweep
+and `doctor`'s section.
 `DiagnosticsIpcCompactorTests` checks the compactor's bytes against hand-computed ones from the IPC
 specification, its exchange against a scripted endpoint, and the real mechanism against the one .NET
 process a test can always reach — itself: the gen2 collection count has to go up while the session is

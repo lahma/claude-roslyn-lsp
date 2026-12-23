@@ -43,6 +43,7 @@ internal sealed class SessionHarness : IAsyncDisposable
     /// <param name="solution">What the session opens.</param>
     /// <param name="compactor">What the idle policy asks to give memory back; nothing when null.</param>
     /// <param name="generatedDocuments">What writes generated documents (D120); nothing when null.</param>
+    /// <param name="readMachineMemory">What the low-memory rule measures (D134); nothing when null, so no test depends on the machine.</param>
     internal SessionHarness(
         IRoslynConnectionFactory factory,
         TimeProvider? time = null,
@@ -50,7 +51,8 @@ internal sealed class SessionHarness : IAsyncDisposable
         Func<int, long?>? sampleMemory = null,
         string solution = "/w/HelloSolution.slnx",
         IBackendCompactor? compactor = null,
-        GeneratedDocuments? generatedDocuments = null)
+        GeneratedDocuments? generatedDocuments = null,
+        Func<MachineMemory?>? readMachineMemory = null)
     {
         var (sessionEnd, testEnd) = DuplexStreamPair.Create();
 
@@ -67,6 +69,7 @@ internal sealed class SessionHarness : IAsyncDisposable
             time ?? TimeProvider.System,
             NullLogger.Instance,
             sampleMemory: sampleMemory,
+            readMachineMemory: readMachineMemory,
             compactor: compactor,
             generatedDocuments: generatedDocuments);
 

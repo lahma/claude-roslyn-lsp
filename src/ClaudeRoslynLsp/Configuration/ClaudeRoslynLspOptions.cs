@@ -58,7 +58,18 @@ internal sealed record ClaudeRoslynLspOptions
     /// </remarks>
     internal const int DefaultIdleRecycleMinutes = 20;
 
-    /// <summary>The upper bound on both idle windows: a week.</summary>
+    /// <summary>
+    /// Default number of idle minutes after which a Roslyn is shut down while the machine is short of
+    /// memory (D134).
+    /// </summary>
+    /// <remarks>
+    /// Five minutes: past the pauses inside a turn — a build, a test run, a long edit — so a session that
+    /// is working keeps its Roslyn even then, and short enough to give the memory back while whatever is
+    /// short of it is still running.
+    /// </remarks>
+    internal const int DefaultLowMemoryShutdownMinutes = 5;
+
+    /// <summary>The upper bound on every idle window: a week.</summary>
     internal const int MaxIdleMinutes = 10080;
 
     /// <summary>Default growth factor a backend must exceed over its baseline before it is recycled.</summary>
@@ -296,6 +307,13 @@ internal sealed record ClaudeRoslynLspOptions
     /// </summary>
     internal int IdleShutdownMinutes { get; init; }
 
+    /// <summary>
+    /// <c>CLAUDE_ROSLYN_LSP_LOW_MEMORY_SHUTDOWN_MINUTES</c> — the same while the machine is short of
+    /// memory (D134), where the <c>mcp</c> verb also does not start a Roslyn before a tool asks for one.
+    /// Default 5; 0 switches both off.
+    /// </summary>
+    internal int LowMemoryShutdownMinutes { get; init; } = DefaultLowMemoryShutdownMinutes;
+
     /// <summary><c>CLAUDE_ROSLYN_LSP_LOG_LEVEL</c> — minimum level for this adapter's stderr logger.</summary>
     internal LogLevel LogLevel { get; init; } = DefaultLogLevel;
 
@@ -396,6 +414,13 @@ internal sealed record ClaudeRoslynLspOptions
                 MaxRecycleGrowthFactor,
                 rejected),
             IdleShutdownMinutes = ReadInt32(read, "CLAUDE_ROSLYN_LSP_IDLE_SHUTDOWN_MINUTES", 0, 0, MaxIdleMinutes, rejected),
+            LowMemoryShutdownMinutes = ReadInt32(
+                read,
+                "CLAUDE_ROSLYN_LSP_LOW_MEMORY_SHUTDOWN_MINUTES",
+                DefaultLowMemoryShutdownMinutes,
+                0,
+                MaxIdleMinutes,
+                rejected),
             LogLevel = ReadLogLevel(read, "CLAUDE_ROSLYN_LSP_LOG_LEVEL", $"the default ({DefaultLogLevel})", rejected)
                        ?? DefaultLogLevel,
             RoslynLogLevel = ReadLogLevel(

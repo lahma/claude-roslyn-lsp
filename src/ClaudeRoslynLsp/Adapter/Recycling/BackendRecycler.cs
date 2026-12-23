@@ -14,6 +14,12 @@ internal enum RecycleReason
 
     /// <summary>The session has been idle for the idle-shutdown window, whatever the backend's size.</summary>
     IdleShutdown,
+
+    /// <summary>
+    /// The machine is short of memory and the session has been idle for the low-memory window, whatever
+    /// the backend's size (D134).
+    /// </summary>
+    LowMemory,
 }
 
 /// <summary>Where a backend is in its life, as far as the idle policy is concerned.</summary>
@@ -38,12 +44,14 @@ internal enum BackendPhase
 /// <param name="MemoryBytes">The sample the decision was made on, when there was one.</param>
 /// <param name="BaselineBytes">The backend's baseline, when it had one.</param>
 /// <param name="ThresholdBytes">The threshold the sample exceeded, for a growth recycle.</param>
+/// <param name="Machine">What the machine had left, for a low-memory one.</param>
 internal sealed record RecycleDecision(
     RecycleReason Reason,
     TimeSpan Idle,
     long? MemoryBytes,
     long? BaselineBytes,
-    long? ThresholdBytes);
+    long? ThresholdBytes = null,
+    MachineMemory? Machine = null);
 
 /// <summary>
 /// What the session file, <c>doctor</c> and <c>getWorkspaceStatus</c> report about a backend (D102).
@@ -55,6 +63,7 @@ internal sealed record RecycleDecision(
 /// <param name="LatestBytes">The most recent memory sample, by the policy's metric (D100).</param>
 /// <param name="Recycles">How many times it has been recycled in this process's lifetime.</param>
 /// <param name="LastRecycleAt">When it last was.</param>
+/// <param name="LastRecycleReason">Which rule recycled it then.</param>
 internal sealed record BackendStatus(
     BackendPhase Phase,
     int? ProcessId,
@@ -62,7 +71,8 @@ internal sealed record BackendStatus(
     long? BaselineBytes,
     long? LatestBytes,
     int Recycles,
-    DateTimeOffset? LastRecycleAt)
+    DateTimeOffset? LastRecycleAt,
+    RecycleReason? LastRecycleReason)
 {
     /// <summary>The one state word other code tests for: a backend that is answering.</summary>
     internal const string RunningState = "running";
@@ -79,15 +89,38 @@ internal sealed record BackendStatus(
         BackendPhase.Running => RunningState,
         _ => "dormant",
     };
+
+    /// <summary>The last recycle's reason as the session file spells it, or null before the first one.</summary>
+    internal string? LastRecycleReasonName => LastRecycleReason switch
+    {
+        RecycleReason.Growth => GrowthReason,
+        RecycleReason.IdleShutdown => IdleShutdownReason,
+        RecycleReason.LowMemory => LowMemoryReason,
+        _ => null,
+    };
+
+    /// <summary><see cref="RecycleReason.Growth"/> in the session file.</summary>
+    internal const string GrowthReason = "growth";
+
+    /// <summary><see cref="RecycleReason.IdleShutdown"/> in the session file.</summary>
+    internal const string IdleShutdownReason = "idleShutdown";
+
+    /// <summary><see cref="RecycleReason.LowMemory"/> in the session file.</summary>
+    internal const string LowMemoryReason = "lowMemory";
 }
 
 /// <summary>
-/// The idle policy's numbers, read once from the environment (D96, D100, D106).
+/// The idle policy's numbers, read once from the environment (D96, D100, D106, D134).
 /// </summary>
 /// <param name="IdleRecycle">How long the session must be idle before a grown backend is recycled; zero is off.</param>
 /// <param name="GrowthFactor">How far past its baseline it must have grown.</param>
 /// <param name="IdleShutdown">How long the session must be idle before the backend is recycled whatever its size; zero is off.</param>
-internal sealed record RecyclePolicy(TimeSpan IdleRecycle, double GrowthFactor, TimeSpan IdleShutdown)
+/// <param name="LowMemoryShutdown">The same, while the machine is short of memory; zero is off.</param>
+internal sealed record RecyclePolicy(
+    TimeSpan IdleRecycle,
+    double GrowthFactor,
+    TimeSpan IdleShutdown,
+    TimeSpan LowMemoryShutdown)
 {
     /// <summary>The absolute floor every threshold is at least this far above its baseline.</summary>
     /// <remarks>
@@ -102,10 +135,15 @@ internal sealed record RecyclePolicy(TimeSpan IdleRecycle, double GrowthFactor, 
     internal static readonly TimeSpan MaxCompactionLead = TimeSpan.FromMinutes(5);
 
     /// <summary>A policy that never recycles anything.</summary>
-    internal static RecyclePolicy Off { get; } = new(TimeSpan.Zero, ClaudeRoslynLspOptions.DefaultRecycleGrowthFactor, TimeSpan.Zero);
+    internal static RecyclePolicy Off { get; } = new(
+        TimeSpan.Zero,
+        ClaudeRoslynLspOptions.DefaultRecycleGrowthFactor,
+        TimeSpan.Zero,
+        TimeSpan.Zero);
 
-    /// <summary>Whether either rule can fire at all.</summary>
-    internal bool Enabled => IdleRecycle > TimeSpan.Zero || IdleShutdown > TimeSpan.Zero;
+    /// <summary>Whether any rule can fire at all.</summary>
+    internal bool Enabled =>
+        IdleRecycle > TimeSpan.Zero || IdleShutdown > TimeSpan.Zero || LowMemoryShutdown > TimeSpan.Zero;
 
     /// <summary>
     /// How long into an idle period the compactor is asked to give memory back: the earlier of five
@@ -122,7 +160,8 @@ internal sealed record RecyclePolicy(TimeSpan IdleRecycle, double GrowthFactor, 
         return new RecyclePolicy(
             TimeSpan.FromMinutes(options.IdleRecycleMinutes),
             options.RecycleGrowthFactor,
-            TimeSpan.FromMinutes(options.IdleShutdownMinutes));
+            TimeSpan.FromMinutes(options.IdleShutdownMinutes),
+            TimeSpan.FromMinutes(options.LowMemoryShutdownMinutes));
     }
 
     /// <summary>
@@ -336,6 +375,7 @@ internal sealed partial class BackendRecycler : IDisposable
     private readonly RecyclePolicy _policy;
     private readonly IRecycleTarget _target;
     private readonly Func<int, long?> _sample;
+    private readonly Func<MachineMemory?> _readMachineMemory;
     private readonly IBackendCompactor _compactor;
     private readonly ILogger _logger;
 
@@ -355,6 +395,7 @@ internal sealed partial class BackendRecycler : IDisposable
     private bool _wakePending;
     private int _recycles;
     private DateTimeOffset? _lastRecycleAt;
+    private RecycleReason? _lastRecycleReason;
     private DateTimeOffset? _dormantSince;
     private bool _disposed;
 
@@ -363,6 +404,10 @@ internal sealed partial class BackendRecycler : IDisposable
     /// <param name="policy">The numbers.</param>
     /// <param name="target">The owner, which stops and relaunches.</param>
     /// <param name="sample">Measures a process by the policy's metric (D100); injected so tests need no real process.</param>
+    /// <param name="readMachineMemory">
+    /// Measures the machine (D134); null where that must not decide anything, and the low-memory rule then
+    /// never fires.
+    /// </param>
     /// <param name="compactor">Asks the child to give memory back before a recycle is considered (D101).</param>
     /// <param name="logger">The stderr log.</param>
     internal BackendRecycler(
@@ -370,6 +415,7 @@ internal sealed partial class BackendRecycler : IDisposable
         RecyclePolicy policy,
         IRecycleTarget target,
         Func<int, long?> sample,
+        Func<MachineMemory?>? readMachineMemory,
         IBackendCompactor compactor,
         ILogger logger)
     {
@@ -384,6 +430,7 @@ internal sealed partial class BackendRecycler : IDisposable
         _policy = policy;
         _target = target;
         _sample = sample;
+        _readMachineMemory = readMachineMemory ?? (static () => null);
         _compactor = compactor;
         _logger = logger;
         _lastActivity = time.GetUtcNow();
@@ -734,15 +781,20 @@ internal sealed partial class BackendRecycler : IDisposable
             idle = _time.GetUtcNow() - _lastActivity;
         }
 
-        // D106: the idle shutdown needs no memory figure at all, and when both windows have passed it
-        // is the one that says why.
+        // D106, D134: these two need no baseline and no growth, so a backend that never got a baseline is
+        // stopped by them too. When several windows have passed, the first of the three is the one that
+        // says why. The machine is measured last, and only for a session already idle long enough.
         if (_policy.IdleShutdown > TimeSpan.Zero && idle >= _policy.IdleShutdown)
         {
-            var latest = processId is { } shutdownId ? _sample(shutdownId) : null;
-            Begin(serial, compact: false, () => RecycleAsync(
-                new RecycleDecision(RecycleReason.IdleShutdown, idle, latest, baseline, null),
-                serial));
+            ShutDown(RecycleReason.IdleShutdown, machine: null);
+            return;
+        }
 
+        if (_policy.LowMemoryShutdown > TimeSpan.Zero
+            && idle >= _policy.LowMemoryShutdown
+            && _readMachineMemory() is { IsShort: true } shortOfMemory)
+        {
+            ShutDown(RecycleReason.LowMemory, shortOfMemory);
             return;
         }
 
@@ -780,6 +832,15 @@ internal sealed partial class BackendRecycler : IDisposable
         Begin(serial, compact: false, () => RecycleAsync(
             new RecycleDecision(RecycleReason.Growth, idle, current, baselineBytes, threshold),
             serial));
+
+        void ShutDown(RecycleReason reason, MachineMemory? machine)
+        {
+            var latest = processId is { } shutdownId ? _sample(shutdownId) : null;
+
+            Begin(serial, compact: false, () => RecycleAsync(
+                new RecycleDecision(reason, idle, latest, baseline, Machine: machine),
+                serial));
+        }
     }
 
     /// <summary>Claims the one slot for slow work, unless activity has moved the serial on.</summary>
@@ -876,16 +937,27 @@ internal sealed partial class BackendRecycler : IDisposable
             var idleMinutes = decision.Idle.TotalMinutes;
             var memoryMegabytes = BackendMemory.Megabytes(decision.MemoryBytes) ?? -1;
             var baselineMegabytes = BackendMemory.Megabytes(decision.BaselineBytes) ?? -1;
-            if (decision.ThresholdBytes is { } threshold)
-            {
-                var thresholdMegabytes = BackendMemory.Megabytes(threshold) ?? -1;
 
-                Log.Recycling(_logger, idleMinutes, memoryMegabytes, baselineMegabytes, thresholdMegabytes);
-            }
-            else
+            switch (decision)
             {
-                // D106: an idle shutdown has no threshold to report, only how long nobody asked.
-                Log.ShuttingDownIdle(_logger, idleMinutes, memoryMegabytes, baselineMegabytes);
+                case { ThresholdBytes: { } threshold }:
+                    var thresholdMegabytes = BackendMemory.Megabytes(threshold) ?? -1;
+
+                    Log.Recycling(_logger, idleMinutes, memoryMegabytes, baselineMegabytes, thresholdMegabytes);
+                    break;
+
+                case { Machine: { } machine }:
+                    var freeMegabytes = BackendMemory.Megabytes(machine.FreeBytes) ?? -1;
+                    var totalMegabytes = BackendMemory.Megabytes(machine.TotalBytes) ?? -1;
+
+                    Log.ShuttingDownForMemory(
+                        _logger, freeMegabytes, totalMegabytes, machine.FreePercent, idleMinutes, memoryMegabytes);
+                    break;
+
+                default:
+                    // D106: an idle shutdown has no threshold to report, only how long nobody asked.
+                    Log.ShuttingDownIdle(_logger, idleMinutes, memoryMegabytes, baselineMegabytes);
+                    break;
             }
         }
 
@@ -924,6 +996,7 @@ internal sealed partial class BackendRecycler : IDisposable
                 _phase = BackendPhase.Dormant;
                 _recycles++;
                 _lastRecycleAt = now;
+                _lastRecycleReason = decision.Reason;
                 _dormantSince = now;
                 _processId = null;
 
@@ -953,7 +1026,7 @@ internal sealed partial class BackendRecycler : IDisposable
 
     /// <summary>Builds the status record. Called under the lock.</summary>
     private BackendStatus Snapshot() =>
-        new(_phase, _processId, _lastActivity, _baseline, _latest, _recycles, _lastRecycleAt);
+        new(_phase, _processId, _lastActivity, _baseline, _latest, _recycles, _lastRecycleAt, _lastRecycleReason);
 
     /// <summary>Tells the subscribers, outside the lock.</summary>
     private void RaiseStatusChanged()
@@ -995,6 +1068,21 @@ internal sealed partial class BackendRecycler : IDisposable
             double idleMinutes,
             int memoryMegabytes,
             int baselineMegabytes);
+
+        [LoggerMessage(
+            EventId = 1807,
+            Level = LogLevel.Information,
+            Message = "Shutting the idle Roslyn backend down because the machine is short of memory: " +
+                      "{FreeMegabytes} of {TotalMegabytes} MB free ({FreePercent}%), and nothing has asked the " +
+                      "backend anything for {IdleMinutes:0} min (CLAUDE_ROSLYN_LSP_LOW_MEMORY_SHUTDOWN_MINUTES); " +
+                      "it holds {MemoryMegabytes} MB (-1 when not measured). The next request relaunches it (D134).")]
+        internal static partial void ShuttingDownForMemory(
+            ILogger logger,
+            int freeMegabytes,
+            int totalMegabytes,
+            int freePercent,
+            double idleMinutes,
+            int memoryMegabytes);
 
         [LoggerMessage(
             EventId = 1801,

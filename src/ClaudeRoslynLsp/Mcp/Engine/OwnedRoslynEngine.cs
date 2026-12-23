@@ -155,6 +155,7 @@ internal sealed partial class OwnedRoslynEngine
     private readonly TimeProvider _time;
     private readonly ILogger _logger;
     private readonly Func<RoslynBackendIdentity>? _identity;
+    private readonly Func<MachineMemory?>? _readMachineMemory;
 
     private readonly IdMap _serverBound = new();
     private readonly DocumentMirror _mirror;
@@ -223,6 +224,11 @@ internal sealed partial class OwnedRoslynEngine
     /// <param name="sampleMemory">
     /// Measures a process by the idle policy's metric (D100). Null measures the real process.
     /// </param>
+    /// <param name="readMachineMemory">
+    /// Measures the machine for the low-memory rule and the eager start (D134). Null switches both off,
+    /// which is what the scripted backends and the tests want: neither may behave differently on a busy
+    /// machine.
+    /// </param>
     /// <param name="compactor">What asks the child to give memory back before a recycle (D101).</param>
     internal OwnedRoslynEngine(
         IRoslynConnectionFactory factory,
@@ -233,6 +239,7 @@ internal sealed partial class OwnedRoslynEngine
         ILogger logger,
         Func<RoslynBackendIdentity>? identity = null,
         Func<int, long?>? sampleMemory = null,
+        Func<MachineMemory?>? readMachineMemory = null,
         IBackendCompactor? compactor = null)
     {
         ArgumentNullException.ThrowIfNull(factory);
@@ -249,6 +256,7 @@ internal sealed partial class OwnedRoslynEngine
         _time = time;
         _logger = logger;
         _identity = identity;
+        _readMachineMemory = readMachineMemory;
 
         _mirror = new DocumentMirror(logger);
         _workspaceDiagnostics = new WorkspaceDiagnosticCache(time);
@@ -317,6 +325,7 @@ internal sealed partial class OwnedRoslynEngine
             RecyclePolicy.From(options),
             this,
             sampleMemory ?? BackendMemory.PolicyBytes,
+            readMachineMemory,
             compactor ?? NoBackendCompactor.Instance,
             logger);
 
@@ -384,7 +393,8 @@ internal sealed partial class OwnedRoslynEngine
     private string RootUri => new Uri(_workspaceRoot).AbsoluteUri;
 
     /// <summary>
-    /// Starts the backend in the background, once.
+    /// Starts the backend for a client that has shown up and asked for nothing yet (D76), unless the
+    /// machine is short of memory (D134): then the first tool call starts it.
     /// </summary>
     /// <remarks>
     /// <b>Called as soon as a client shows up — <c>notifications/initialized</c> on 2025-06-18, its
@@ -395,8 +405,31 @@ internal sealed partial class OwnedRoslynEngine
     /// that pays. A session that never asks a C# question pays for a child process it did not need,
     /// which is the trade this makes deliberately: the alternative makes the *first* question the
     /// slow one, and the first question is the one that decides whether the model uses these tools
-    /// again.
+    /// again. On a machine short of memory the trade is the other way round, because that child would
+    /// be stopped again a few idle minutes later.
     /// </remarks>
+    internal void StartEagerly()
+    {
+        if (_options.LowMemoryShutdownMinutes > 0 && _readMachineMemory?.Invoke() is { IsShort: true } machine)
+        {
+            if (_logger.IsEnabled(LogLevel.Information))
+            {
+                var freeMegabytes = BackendMemory.Megabytes(machine.FreeBytes) ?? -1;
+                var totalMegabytes = BackendMemory.Megabytes(machine.TotalBytes) ?? -1;
+
+                Log.EagerStartSkipped(_logger, freeMegabytes, totalMegabytes, machine.FreePercent);
+            }
+
+            return;
+        }
+
+        Start();
+    }
+
+    /// <summary>
+    /// Starts the backend in the background, once: as a client arrives (<see cref="StartEagerly"/>), or
+    /// for the first tool call when nothing has yet.
+    /// </summary>
     internal void Start()
     {
         int generation;
@@ -3092,6 +3125,13 @@ internal sealed partial class OwnedRoslynEngine
             Level = LogLevel.Information,
             Message = "Starting the owned Roslyn backend ({Backend}) for {Root}.")]
         internal static partial void Starting(ILogger logger, string backend, string root);
+
+        [LoggerMessage(
+            EventId = 5126,
+            Level = LogLevel.Information,
+            Message = "Not starting Roslyn before a tool asks for it, because the machine is short of memory: " +
+                      "{FreeMegabytes} of {TotalMegabytes} MB free ({FreePercent}%). The first tool call starts it (D134).")]
+        internal static partial void EagerStartSkipped(ILogger logger, int freeMegabytes, int totalMegabytes, int freePercent);
 
         [LoggerMessage(
             EventId = 5101,

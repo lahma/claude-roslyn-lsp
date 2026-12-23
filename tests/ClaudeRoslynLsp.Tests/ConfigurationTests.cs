@@ -2,6 +2,7 @@ using System.Text.Json;
 
 using ClaudeRoslynLsp.Cli;
 using ClaudeRoslynLsp.Configuration;
+using ClaudeRoslynLsp.Tests.Testing;
 
 using Microsoft.Extensions.Logging;
 
@@ -76,6 +77,7 @@ public class ConfigurationTests
         ["CLAUDE_ROSLYN_LSP_IDLE_RECYCLE_MINUTES", "5"],
         ["CLAUDE_ROSLYN_LSP_RECYCLE_GROWTH_FACTOR", "3.5"],
         ["CLAUDE_ROSLYN_LSP_IDLE_SHUTDOWN_MINUTES", "240"],
+        ["CLAUDE_ROSLYN_LSP_LOW_MEMORY_SHUTDOWN_MINUTES", "15"],
         ["CLAUDE_ROSLYN_LSP_LOG_LEVEL", "Trace"],
         ["CLAUDE_ROSLYN_LSP_ROSLYN_LOG_LEVEL", "Trace"],
         ["CLAUDE_ROSLYN_LSP_OPTIONS", "{}"],
@@ -109,10 +111,11 @@ public class ConfigurationTests
         Assert.That(options.LogLevel, Is.EqualTo(LogLevel.Information));
         Assert.That(options.ReadyTimeoutSeconds, Is.EqualTo(120));
 
-        // The idle policy (D96, D100, D104, D106).
+        // The idle policy (D96, D100, D104, D106, D134).
         Assert.That(options.IdleRecycleMinutes, Is.EqualTo(20));
         Assert.That(options.RecycleGrowthFactor, Is.EqualTo(2.0));
         Assert.That(options.IdleShutdownMinutes, Is.EqualTo(0));
+        Assert.That(options.LowMemoryShutdownMinutes, Is.EqualTo(5));
         Assert.That(options.GcConserveMemory, Is.EqualTo(7));
         Assert.That(options.GcConserveMemoryVariable, Is.Null);
     }
@@ -316,6 +319,7 @@ public class ConfigurationTests
     {
         Assert.That(Read(("CLAUDE_ROSLYN_LSP_IDLE_RECYCLE_MINUTES", value)).IdleRecycleMinutes, Is.EqualTo(expected));
         Assert.That(Read(("CLAUDE_ROSLYN_LSP_IDLE_SHUTDOWN_MINUTES", value)).IdleShutdownMinutes, Is.EqualTo(expected));
+        Assert.That(Read(("CLAUDE_ROSLYN_LSP_LOW_MEMORY_SHUTDOWN_MINUTES", value)).LowMemoryShutdownMinutes, Is.EqualTo(expected));
     }
 
     [TestCase("-1")]
@@ -323,9 +327,10 @@ public class ConfigurationTests
     [TestCase("soon")]
     public void AnOutOfRangeIdleWindowFallsBackToItsOwnDefault(string value)
     {
-        // Different defaults, which is the point: the recycle is on by default and the shutdown off.
+        // Different defaults, which is the point: only the shutdown that asks for no reason is off.
         Assert.That(Read(("CLAUDE_ROSLYN_LSP_IDLE_RECYCLE_MINUTES", value)).IdleRecycleMinutes, Is.EqualTo(20));
         Assert.That(Read(("CLAUDE_ROSLYN_LSP_IDLE_SHUTDOWN_MINUTES", value)).IdleShutdownMinutes, Is.EqualTo(0));
+        Assert.That(Read(("CLAUDE_ROSLYN_LSP_LOW_MEMORY_SHUTDOWN_MINUTES", value)).LowMemoryShutdownMinutes, Is.EqualTo(5));
     }
 
     [TestCase("0", 0)]
@@ -465,6 +470,7 @@ public class ConfigurationTests
         ["CLAUDE_ROSLYN_LSP_READY_TIMEOUT_SECONDS", "7200", "a whole number from 1 to 3600", "the default (120)"],
         ["CLAUDE_ROSLYN_LSP_IDLE_RECYCLE_MINUTES", "-1", "a whole number from 0 to 10080", "the default (20)"],
         ["CLAUDE_ROSLYN_LSP_IDLE_SHUTDOWN_MINUTES", "soon", "a whole number from 0 to 10080", "the default (0)"],
+        ["CLAUDE_ROSLYN_LSP_LOW_MEMORY_SHUTDOWN_MINUTES", "5m", "a whole number from 0 to 10080", "the default (5)"],
         ["CLAUDE_ROSLYN_LSP_GC_CONSERVE", "10", "a whole number from 0 to 9", "the default (7)"],
         ["CLAUDE_ROSLYN_LSP_RECYCLE_GROWTH_FACTOR", "2,5", "a number from 1.2 to 20 written with a decimal point", "the default (2)"],
         ["CLAUDE_ROSLYN_LSP_RECYCLE_GROWTH_FACTOR", "NaN", "a number from 1.2 to 20 written with a decimal point", "the default (2)"],
@@ -619,27 +625,5 @@ public class ConfigurationTests
         }
 
         return ClaudeRoslynLspOptions.FromEnvironment(name => map.TryGetValue(name, out var value) ? value : null);
-    }
-
-    /// <summary>Keeps the level and the formatted text of every record logged through it.</summary>
-    private sealed class RecordingLogger : ILogger
-    {
-        internal List<(LogLevel Level, string Text)> Records { get; } = [];
-
-        public IDisposable? BeginScope<TState>(TState state)
-            where TState : notnull => null;
-
-        public bool IsEnabled(LogLevel logLevel) => true;
-
-        public void Log<TState>(
-            LogLevel logLevel,
-            EventId eventId,
-            TState state,
-            Exception? exception,
-            Func<TState, Exception?, string> formatter)
-        {
-            ArgumentNullException.ThrowIfNull(formatter);
-            Records.Add((logLevel, formatter(state, exception)));
-        }
     }
 }

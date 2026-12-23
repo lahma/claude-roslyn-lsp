@@ -74,8 +74,8 @@ to matter.
 **D102 — The session file says what the host's backend is doing, is rewritten atomically while live,
 and is readable by builds on either side of the change.** `SharedSession` gains `roslynProcessId`,
 `state` (`starting` | `running` | `dormant`), `lastActivityAt`, `baselineMegabytes`, `recycles`,
-`lastRecycleAt` and `attachedClients` — all optional, so an older reader ignores them and a newer
-one tolerates their absence. The factory rewrites the file on every status change the recycler
+`lastRecycleAt`, `lastRecycleReason` (D134) and `attachedClients` — all optional, so an older reader
+ignores them and a newer one tolerates their absence. The factory rewrites the file on every status change the recycler
 raises, on every attach and detach, and at most once a minute while there was activity since the
 last write. Rewriting a live file made two old shortcuts dangerous: `File.WriteAllBytes` can be read
 half done, and `TryRead` deletes what it cannot parse — so a torn read would make an attacher delete

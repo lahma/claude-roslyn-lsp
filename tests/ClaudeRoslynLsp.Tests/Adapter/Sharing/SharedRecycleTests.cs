@@ -97,6 +97,42 @@ public class SharedRecycleTests
     }
 
     /// <summary>
+    /// D134: a host at its load size is stopped once the machine is short of memory and everybody using it
+    /// has been quiet, its session file says why, and an attached client's next request brings it back.
+    /// </summary>
+    [Test]
+    public async Task AMachineShortOfMemoryStopsAnIdleHostAndTheSessionFileSaysWhy()
+    {
+        await using var host = await HostedSession.StartAsync();
+        await using var peer = await host.AttachAsync();
+
+        await peer.HandshakeAsync(1);
+        host.MachineLoad = 97;
+
+        // The attached client is what keeps it, as much as the host's own.
+        await host.AdvanceMinutesAsync(3);
+        await peer.RequestAsync(2, "textDocument/definition", Position());
+        await host.AdvanceMinutesAsync(3);
+        Assert.That(host.Session.Session.Gate.State, Is.EqualTo(ReadinessState.ProjectsLoaded));
+
+        await host.AdvanceUntilDormantAsync(maxMinutes: 4);
+
+        var published = host.Registry.TryRead(host.Key);
+
+        Assert.That(published!.State, Is.EqualTo("dormant"));
+        Assert.That(published.LastRecycleReason, Is.EqualTo("lowMemory"));
+
+        await peer.SendAsync(Request(3, "textDocument/definition", Position()));
+        await WaitUntilAsync(() => host.Inner.ConnectCount == 2);
+        await WaitUntilAsync(() => host.Inner.Latest!.ReceivedMethods.Contains("solution/open"));
+
+        host.Inner.Latest!.CompleteProjectInitialization();
+
+        var answered = await peer.AwaitResponseAsync(3);
+        Assert.That(answered.GetProperty("result").EnumerateArray(), Is.Not.Empty);
+    }
+
+    /// <summary>
     /// A process attaching to a dormant host waits on the host's handshake, so its
     /// <c>initialize</c> has to be what wakes it — or it would wait for ever.
     /// </summary>
@@ -519,6 +555,7 @@ public class SharedRecycleTests
         private readonly List<IAsyncDisposable> _attached = [];
         private readonly DateTimeOffset _origin;
         private long _memory = 400 * Megabyte;
+        private long _machineLoad = 50;
 
         private HostedSession(Func<FakeRoslynScript>? script)
         {
@@ -535,7 +572,8 @@ public class SharedRecycleTests
                 Factory,
                 Time,
                 sampleMemory: pid => pid > 0 ? Memory : null,
-                solution: Solution);
+                solution: Solution,
+                readMachineMemory: () => new MachineMemory(MachineLoad, 100, 90));
 
             Factory.Own(Session.Session);
         }
@@ -558,6 +596,13 @@ public class SharedRecycleTests
         {
             get => Interlocked.Read(ref _memory);
             set => Interlocked.Exchange(ref _memory, value);
+        }
+
+        /// <summary>How full the machine is, in percent; short of memory from 90 (D134).</summary>
+        internal long MachineLoad
+        {
+            get => Interlocked.Read(ref _machineLoad);
+            set => Interlocked.Exchange(ref _machineLoad, value);
         }
 
         internal static async Task<HostedSession> StartAsync(Func<FakeRoslynScript>? script = null)

@@ -256,9 +256,10 @@ An attached session does all of it itself, through the host (D88).
 
 ## The idle recycle
 
-A Roslyn that has grown and gone idle is stopped, and the next request relaunches it. The policy and
-its decisions (D95–D100, D106) are in [`Recycling/AGENTS.md`](Recycling/AGENTS.md), but they also
-govern code in this directory. Read that file before you change:
+A Roslyn that has gone idle is stopped when it has grown or the machine is short of memory, and the
+next request relaunches it. The policy and its decisions (D95–D100, D106, D134) are in
+[`Recycling/AGENTS.md`](Recycling/AGENTS.md), but they also govern code in this directory. Read that
+file before you change:
 
 - what `AdapterSession` counts as activity (D95), or its `IRecycleTarget` half;
 - the `Dormant` state of `ReadinessGate` and every way into and out of it (D96);

@@ -123,7 +123,9 @@ internal static class DoctorCommand
             SessionRegistry.ForHome(paths.Home, logger),
             options.Share,
             fix,
-            BackendMemory.Sample);
+            BackendMemory.Sample,
+            MachineMemory.Read(),
+            options.LowMemoryShutdownMinutes);
 
         RoslynHandshakeResult? handshake = null;
 

@@ -904,8 +904,6 @@ public class McpToolsLiveTests : IDisposable
                 Context,
                 scope: "file",
                 path: "Hello.Core/Calculator.cs",
-                minSeverity: "hint",
-                includeAnalyzers: true,
                 ids: ["IDE0005"],
                 cancellationToken: Cancellation));
 
@@ -913,6 +911,20 @@ public class McpToolsLiveTests : IDisposable
                           + string.Join(", ", (analyzers.Diagnostics ?? []).Select(entry => $"{entry.Path}:{entry.Line}")));
 
         Assert.That(analyzers.Diagnostics ?? [], Has.Some.Matches<DiagnosticEntry>(entry => entry!.Path == "Hello.Core/Calculator.cs"));
+
+        // The same hint, asked for by no name, is under the default floor, and the note says so (D67, C16).
+        var everyAnalyzer = await TimedAsync(
+            "getDiagnostics(scope: file, includeAnalyzers)",
+            () => DiagnosticTools.GetDiagnosticsAsync(
+                Context,
+                scope: "file",
+                path: "Hello.Core/Calculator.cs",
+                includeAnalyzers: true,
+                cancellationToken: Cancellation));
+
+        Assert.That(everyAnalyzer.Status, Is.EqualTo(ToolStatus.Ok));
+        Assert.That(everyAnalyzer.Diagnostics ?? [], Has.None.Matches<DiagnosticEntry>(entry => entry!.Id == "IDE0005"));
+        Assert.That(everyAnalyzer.Note, Contains.Substring("minSeverity: \"hint\"").Using(StringComparison.Ordinal));
 
         // C58: with nothing changed since the last solution pull, Roslyn holds the next one — after
         // streaming the whole set again (C77). It has to come back anyway, complete, rather than

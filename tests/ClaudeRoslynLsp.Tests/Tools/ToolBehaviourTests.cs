@@ -272,17 +272,7 @@ public class ToolBehaviourTests
 
         var (context, engine) = ToolTestHost.CreateContext(workspace);
 
-        engine.DocumentDiagnostics[WorkspacePathGuard.ToUri(file)] = new DocumentDiagnosticReport
-        {
-            Items =
-            [
-                Diagnostic("CS0029", 1, "compiler error", 1, 1),
-                Diagnostic("CS0168", 2, "compiler warning", 2, 1),
-                Diagnostic("CS8019", 3, "compiler information", 3, 1),
-                Diagnostic("CA1822", 3, "analyzer information", 4, 1),
-                Diagnostic("IDE0005", 4, "analyzer hint", 5, 1),
-            ],
-        };
+        engine.DocumentDiagnostics[WorkspacePathGuard.ToUri(file)] = CompilerAndAnalyzerDiagnostics();
 
         var byDefault = await DiagnosticTools.GetDiagnosticsAsync(context, "file", "a.cs", cancellationToken: Cancellation);
         Assert.That(byDefault.Diagnostics!.Select(item => item.Id), Is.EqualTo(["CS0029", "CS0168"]));
@@ -295,13 +285,64 @@ public class ToolBehaviourTests
         Assert.That(
             withAnalyzers.Diagnostics!.Select(item => item.Id),
             Is.EqualTo(["CS0029", "CS0168", "CS8019", "CA1822", "IDE0005"]));
+    }
 
-        // An explicit id list is the caller being specific, and overrides the analyzer switch.
-        var byId = await DiagnosticTools.GetDiagnosticsAsync(
-            context, "file", "a.cs", minSeverity: "hint", ids: ["IDE0005"], cancellationToken: Cancellation);
+    /// <summary>
+    /// An explicit id list is the caller being specific: it overrides the analyzer switch and reports its
+    /// rules at any severity, because <c>IDE0005</c> is a hint and <c>CA1822</c> information (C16), and an
+    /// <c>ok</c> with nothing in it reads as clean. A <c>minSeverity</c> the caller gives still wins.
+    /// </summary>
+    [TestCase(null, "CA1822,IDE0005")]
+    [TestCase("", "CA1822,IDE0005")]
+    [TestCase("information", "CA1822")]
+    [TestCase("warning", "")]
+    public async Task AnIdListReportsItsRulesAtAnySeverityUnlessAFloorIsGiven(string? minSeverity, string expected)
+    {
+        using var workspace = TempWorkspace.Create("tool-ids");
+        var file = workspace.File_("a.cs", "class A;\n");
 
-        Assert.That(byId.Diagnostics!, Has.Exactly(1).Items);
-        Assert.That(byId.Diagnostics!.Single().Id, Is.EqualTo("IDE0005"));
+        var (context, engine) = ToolTestHost.CreateContext(workspace);
+        engine.DocumentDiagnostics[WorkspacePathGuard.ToUri(file)] = CompilerAndAnalyzerDiagnostics();
+
+        var result = await DiagnosticTools.GetDiagnosticsAsync(
+            context, "file", "a.cs", minSeverity: minSeverity, ids: ["IDE0005", "CA1822"], cancellationToken: Cancellation);
+
+        Assert.That(string.Join(',', result.Diagnostics!.Select(item => item.Id)), Is.EqualTo(expected));
+        Assert.That(result.Note, Is.EqualTo(DiagnosticQuery.DesignTimeNote));
+    }
+
+    /// <summary>
+    /// <c>includeAnalyzers</c> names no rule, so the floor stays at a warning, and the note counts what
+    /// that left out rather than letting a short list read as the whole one. A caller who gave a floor, or
+    /// never asked for analyzers, is not told what it chose to leave out.
+    /// </summary>
+    [Test]
+    public async Task IncludeAnalyzersKeepsTheFloorAndCountsWhatItLeftOut()
+    {
+        using var workspace = TempWorkspace.Create("tool-floor-note");
+        var file = workspace.File_("a.cs", "class A;\n");
+
+        var (context, engine) = ToolTestHost.CreateContext(workspace);
+        engine.DocumentDiagnostics[WorkspacePathGuard.ToUri(file)] = CompilerAndAnalyzerDiagnostics();
+
+        var withAnalyzers = await DiagnosticTools.GetDiagnosticsAsync(
+            context, "file", "a.cs", includeAnalyzers: true, cancellationToken: Cancellation);
+
+        Assert.That(withAnalyzers.Diagnostics!.Select(item => item.Id), Is.EqualTo(["CS0029", "CS0168"]));
+        Assert.That(withAnalyzers.TotalCount, Is.EqualTo(2));
+        Assert.That(withAnalyzers.Note, Does.StartWith("Left out: 3 at information or hint severity").Using(StringComparison.Ordinal));
+        Assert.That(withAnalyzers.Note, Contains.Substring("minSeverity: \"hint\"").Using(StringComparison.Ordinal));
+        Assert.That(withAnalyzers.Note, Does.EndWith(DiagnosticQuery.DesignTimeNote).Using(StringComparison.Ordinal));
+
+        var withAFloor = await DiagnosticTools.GetDiagnosticsAsync(
+            context, "file", "a.cs", minSeverity: "warning", includeAnalyzers: true, cancellationToken: Cancellation);
+
+        Assert.That(withAFloor.Diagnostics!.Select(item => item.Id), Is.EqualTo(["CS0029", "CS0168"]));
+        Assert.That(withAFloor.Note, Is.EqualTo(DiagnosticQuery.DesignTimeNote));
+
+        var byDefault = await DiagnosticTools.GetDiagnosticsAsync(context, "file", "a.cs", cancellationToken: Cancellation);
+
+        Assert.That(byDefault.Note, Is.EqualTo(DiagnosticQuery.DesignTimeNote));
     }
 
     /// <summary>C16: the VS-private tags never reach a model, and the LSP ones do.</summary>
@@ -821,6 +862,19 @@ public class ToolBehaviourTests
             Start = new LspPosition { Line = line, Character = character },
             End = new LspPosition { Line = line, Character = endCharacter },
         },
+    };
+
+    /// <summary>One diagnostic of each kind the filters of <c>getDiagnostics</c> tell apart.</summary>
+    private static DocumentDiagnosticReport CompilerAndAnalyzerDiagnostics() => new()
+    {
+        Items =
+        [
+            Diagnostic("CS0029", 1, "compiler error", 1, 1),
+            Diagnostic("CS0168", 2, "compiler warning", 2, 1),
+            Diagnostic("CS8019", 3, "compiler information", 3, 1),
+            Diagnostic("CA1822", 3, "analyzer information", 4, 1),
+            Diagnostic("IDE0005", 4, "analyzer hint", 5, 1),
+        ],
     };
 
     private static RawDiagnostic Diagnostic(string id, int severity, string message, int line, int character) => new()

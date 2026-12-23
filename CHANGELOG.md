@@ -1,3 +1,29 @@
+# 1.4.0
+
+- The 1.3 surface is kept whole: every tool, argument, environment variable, verb and plugin option
+  of 1.3.0 works as it did, but for the two defaults described next. This release adds one variable,
+  `CLAUDE_ROSLYN_LSP_LOW_MEMORY_SHUTDOWN_MINUTES`.
+- **An idle Roslyn is stopped early while the machine is short of memory.** While a tenth of the
+  memory or less is free, a Roslyn nothing has asked anything for five minutes is shut down whatever
+  its size, and the next request loads the solution again. Until now a machine running many agents
+  kept every idle Roslyn that had not grown; six of them held 3.2 GB on the 32 GB machine this was
+  measured on. While memory is short the `mcp` server also loads the solution at the first tool call
+  instead of when a client connects. `CLAUDE_ROSLYN_LSP_LOW_MEMORY_SHUTDOWN_MINUTES` sets the
+  minutes, and `0` switches both off.
+- **Fixed: `getDiagnostics` with `ids` reports the rules you name at any severity.** It dropped
+  everything below a warning first, so asking for `IDE0005` or `CA1822` answered `ok` with an empty
+  list, which reads as clean. An explicit `minSeverity` still decides. `includeAnalyzers` without
+  `ids` keeps its floor at warning, and now says how many diagnostics that left out and how to list
+  them.
+- `doctor` says how much memory the machine has free, whether that counts as short, and why each
+  shared Roslyn was last stopped. `doctor --json` has the same as `machineMemory` and
+  `lastRecycleReason`.
+- The README says which two settings to use on a machine with
+  [many agents](https://github.com/lahma/claude-roslyn-lsp#many-agents-on-one-machine).
+- The skill no longer offers a go-to-type-definition that Claude Code's `LSP` tool does not have, and
+  `applyCodeAction` no longer says that "Move type to X.cs" renames and deletes files.
+- Roslyn stays pinned at 5.12.0-1.26426.8.
+
 # 1.3.0
 
 - The 1.2 surface is kept whole: every tool, argument, environment variable, verb and plugin option

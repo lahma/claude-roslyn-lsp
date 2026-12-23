@@ -11,17 +11,17 @@
 
 ## The rendezvous
 
-**D23 — One Roslyn per solution, shared by whichever verb started first.** Settled by WP9 and
-written out as **D85-D94**. Claude Code starts the plugin's `mcp` server at session start and its
-`lsp` server lazily, so a session that uses both used to load one solution twice and pay for it
-twice in memory — and Roslyn's own `--daemon` shares a process but not a workspace (C29), so the
-sharing had to live here. Whichever process gets there first publishes itself in
-`<home>/sessions/<key>.json`, serves a named pipe and multiplexes the other onto its backend; the
-other attaches and starts nothing. The seam turned out to be exactly the one WP5b predicted: both
-halves already take an `IRoslynConnectionFactory` and neither asks what is on the other end of it,
-so attaching is one new implementation of a two-member interface rather than a second lifecycle.
-`getWorkspaceStatus` answers `engine: "attached"` with the host's pid (D84), measured on the fixture
-at **0.0-0.1 s to attach** against 2.4-4.6 s to load, and one 296 MB process instead of two.
+**D23 — One Roslyn per solution, shared by whichever verb started first.** Written out as
+**D85-D94**. Claude Code starts the plugin's `mcp` server at session start and its `lsp` server
+lazily, so a session that uses both used to load one solution twice and pay for it twice in memory —
+and Roslyn's own `--daemon` shares a process but not a workspace (C29), so the sharing had to live
+here. Whichever process gets there first publishes itself in `<home>/sessions/<key>.json`, serves a
+named pipe and multiplexes the other onto its backend; the other attaches and starts nothing. The
+seam is the connection factory: both halves already take an `IRoslynConnectionFactory` and neither
+asks what is on the other end of it, so attaching is one new implementation of a two-member
+interface rather than a second lifecycle. `getWorkspaceStatus` answers `engine: "attached"` with the
+host's pid (D84), measured on the fixture at **0.0-0.1 s to attach** against 2.4-4.6 s to load, and
+one 296 MB process instead of two.
 
 **D85 — The rendezvous is a file per solution under the adapter's home, and nothing else.** Two
 processes have to find each other with no coordinator and no protocol between them, and the only
@@ -119,14 +119,14 @@ already handles it.
 ## The host and its clients
 
 **D87 — The host is a component of its owner, not a session of its own.**
-`Adapter/Sharing/ISharedEngineHost` is six members wide — the readiness gate, the document mirror,
-the backend's `initialize` result, forward-one-request, notify-the-backend, set-an-option, plus the
-stream of everything Roslyn says — and both `AdapterSession` and `OwnedRoslynEngine` implement it
-without being restructured. That is the seam D75 declined to cut in WP5b and named as the one worth
-cutting here, and it held: the multiplexer owns the pipe, the frames, the per-client id tables and
-the document ledger; the owner keeps the one connection to Roslyn, the gate and the configuration.
-Nothing about "serving a peer" leaked into the owner, and nothing about "which half am I" leaked
-into the multiplexer.
+`Adapter/Sharing/ISharedEngineHost` is narrow — the owner's gate, document mirror and recycler, the
+backend's `initialize` result, forwarding a request, a notification or an option, flushing pending
+file changes, what counts as a change, and the stream of everything Roslyn says — and both
+`AdapterSession` and `OwnedRoslynEngine` implement it without being restructured. That is the seam
+D75 named as the one worth cutting here, and it held: the multiplexer owns the pipe, the frames, the
+per-client id tables and the document ledger; the owner keeps the one connection to Roslyn, the gate
+and the configuration. Nothing about "serving a peer" leaked into the owner, and nothing about
+"which half am I" leaked into the multiplexer.
 
 **D88 — The multiplexing rules, and every one of them is a decision.** (1) An attached client's
 `initialize` is answered *here*, out of the result Roslyn gave the host, with `serverInfo` replaced

@@ -8,43 +8,18 @@
 
 ## The wire facts
 
-The **C-numbered** findings live in [`docs/roslyn-protocol-facts.md`](roslyn-protocol-facts.md):
-C1-C47 were observed on the wire against the pinned server on 2026-09-10 (WP0 spikes, WP3),
-C63-C65 by WP9 with two halves of this product sharing one server, C66 by WP10 on what an idle
-child's memory is made of and what a forced compacting collection gives back, and
-C48-C54 by WP4 against the fixture solution and against real Quartz.NET (30 projects) and
-OrchardCore (239 projects) sessions through Claude Code 2.1.267. C55, C56, C62 and C71 are *host* findings rather
-than protocol ones — a BCL path function that behaves differently off Windows, the order two
-operating systems report a dead backend in, what a fired `HttpClient` timeout looks like and how far
-it reaches — kept in the same file because they are cited from the
-same code and there is nowhere else they would be re-verified from. C72 was read from dotnet/roslyn's
-sources and pull requests rather than observed: it records what a future pin must contain (D122), and
-it is re-verified on the wire when that pin arrives. C73-C75 were observed by the read tools' work
-(2026-12-05) through the MCP half's live tests: what Roslyn answers at a usage, the outline ranges a
-declaration's source is cut from, and call hierarchy on the pin. C76-C78 were observed on 2026-12-05 by a
-probe streaming the workspace pull against the fixture, Quartz.NET (21 projects), OrchardCore (239)
-and a one-component Blazor fixture, and are what D126 is built on. C79 was probed with the
-published 1.1.0 binary on a throwaway Blazor and MVC solution, the Razor counterpart of the fixture.
-C80-C82 were observed on 2026-12-05 by a probe that applied renames, moves and deletions through
-the MCP half's engine and pulled callers at once, against the fixture, the Razor fixture and
-Quartz.NET, and are what D128 is built on; C83, the same day, by a probe that polled a created file's
-project contexts back to back after a CI failure on Linux showed C82's signal was one framework's.
-C84 was observed on 2026-12-06 by probes that wrote renames behind the `mcp` and `lsp` verbs' backs,
-with the published 1.2.1 binary and with the change, on the fixture and Quartz.NET, and is what D129
-is built on. C85 was observed the same day by probes of what a Windows and a Linux watcher report for a
-file replaced in place, and by C84's probes with D129's amendment. C86 was observed on 2026-12-06
-when a probe's `"params": null` ended the published 1.2.1 binary's Roslyn and, through D74's replay,
-its `lsp` session, and was then read in StreamJsonRpc's and dotnet/roslyn's sources at the pin.
-C87-C91 were observed the same day by probes driving `textDocument/runTests` against the pin on
-copies of the fixture — a passing, a failing, a failed-build, a slowed and a cancelled run, and two
-at once — and are what D132 is built on. C92 was observed on 2026-12-07 in WSL2 (kernel 6.18), by
-C85's probes run there with Release builds of `main` and of the change, and is what D129's second
-amendment is built on. C93 was read in dotnet/roslyn's sources at the pin and the SDK's targets the
-same day, and measured with C85's probe on the fixture and this repository, and is why D128 and D129
-leave a handed-over document out of the watched-file notification. They are cited from code comments
-and tests by number. Add
-to that file, never restate a fact in an instruction file; a finding that changes on a pin bump gets
-re-verified there with the new date.
+The **C-numbered** findings live in [`docs/roslyn-protocol-facts.md`](roslyn-protocol-facts.md), cited
+from code comments, decisions and tests by number. Add to that file, never restate a fact in an
+instruction file. Each section there says when its facts were observed, against which build, on which
+solution and platform and with what probe, because that is what the next person needs to repeat it: a
+finding that changes on a pin bump is re-verified there with the new date.
+
+Not every number is a wire observation, and the others are there because the same code cites them:
+`dnx` (C35–C37, C68), Claude Code (C40–C42, C67), and the host, where C55, C56, C62 and C71 record a
+BCL path function that behaves differently off Windows, the order two operating systems report a dead
+backend in, a hand-moved clock that loses a race on Linux, and what a fired `HttpClient` timeout looks
+like. C72 was read from dotnet/roslyn's sources: it records what a future pin must contain (D122), and
+is re-verified on the wire when that pin arrives.
 
 **If a solution ever stops finishing its load, read C52 and then C48**, in that order. They are two
 independent causes of the same silence — every project reported "successfully loaded", a restore

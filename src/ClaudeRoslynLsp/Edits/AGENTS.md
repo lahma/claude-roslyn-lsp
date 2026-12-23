@@ -13,10 +13,10 @@
 
 ## The only writer of source files
 
-**D21 — The MCP server applies its own edits.** Settled by WP5a as **D61** and **D62**. It is the
-LSP *client* in that direction, so it writes files itself, preserving BOM and line endings, and then
-tells Roslyn what changed — including C33's synthetic project event, which WP5b's engine owns (D75).
-*Amended 2026-12-05 by D128:* telling is not enough, and the tool answers only once Roslyn's
+**D21 — The MCP server applies its own edits.** Settled as **D61** and **D62**. It is the LSP
+*client* in that direction, so it writes files itself, preserving BOM and line endings, and then
+tells Roslyn what changed — including C33's synthetic project event, which the MCP engine owns
+(D75). *Amended 2026-12-05 by D128:* telling is not enough, and the tool answers only once Roslyn's
 workspace holds what was written.
 
 **D61 — Reading and writing a source file is a component, not two `File` calls.**

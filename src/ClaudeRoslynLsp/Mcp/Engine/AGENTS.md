@@ -14,15 +14,15 @@
 
 **D60 — The tool layer talks to an interface, and the fake lives in the test project.**
 `Mcp/Engine/IRoslynEngine` is the whole of what the MCP half needs from a running Roslyn, expressed
-at the LSP level: twenty-nine members, zero-based positions, `data` blobs passed through as
-`JsonElement`. Almost all of this product's judgement — symbol addressing, per-TFM de-duplication,
-code-action ids, diagnostic filtering, the edit applier, the preview cache — lives *above* that
-line, and none of it needs a quarter-gigabyte child process to be exercised; `FakeRoslynEngine`
-answers with payloads transcribed from the WP0 spikes and the whole tool suite runs in two seconds.
-The seam is at the LSP level rather than at a domain level on purpose: a `FindReferences(symbol)`
-method would put the interesting decisions on the far side of it, where no test can reach them. Its
-shapes are a **third** source-generated context, `Mcp/Engine/RoslynEngineJsonContext`, chained with
-neither of the other two — D7's rule is about chaining, not about counting, and merging this into
+at the LSP level: zero-based positions, `data` blobs passed through as `JsonElement`. Almost all of
+this product's judgement — symbol addressing, per-TFM de-duplication, code-action ids, diagnostic
+filtering, the edit applier, the preview cache — lives *above* that line, and none of it needs a
+quarter-gigabyte child process to be exercised; `FakeRoslynEngine` answers with payloads transcribed
+from a real server and the whole tool suite runs in two seconds. The seam is at the LSP level rather
+than at a domain level on purpose: a `FindReferences(symbol)` method would put the interesting
+decisions on the far side of it, where no test can reach them. Its shapes are a **third**
+source-generated context, `Mcp/Engine/RoslynEngineJsonContext`, chained with neither of the other
+two — D7's rule is about chaining, not about counting, and merging this into
 `Protocol/LspJsonContext` would give the mediation and the MCP half one file to fight over.
 
 **D75 — The MCP half composes the mediation's components; it does not share its session.**
@@ -36,8 +36,8 @@ that joins them. The alternative on offer was extracting a `BackendSession` shar
 two id maps, byte forwarding with an id rewrite, a queue of somebody else's requests, call-hierarchy
 de-duplication on the way back — and none of it exists where the caller is a method on the object. A
 shared session would mean inventing an abstraction for "the peer" whose only second implementation
-is "there isn't one", and putting that refactor underneath the mediation WP4 spent a live session
-getting right. WP9's shared engine — one host, one attach client — is where the two lifecycles
+is "there isn't one", and putting that refactor underneath a mediation that took a live session to
+get right. The shared engine (D87) — one host, one attach client — is where the two lifecycles
 genuinely merge, and that is the seam worth cutting along. The three small helpers that *were*
 duplicated are shared instead: `Adapter/RoslynResponses` completes a response, reads an error code,
 and builds a `$/cancelRequest`. So is the rule for a start that throws (amended 2026-11-28):

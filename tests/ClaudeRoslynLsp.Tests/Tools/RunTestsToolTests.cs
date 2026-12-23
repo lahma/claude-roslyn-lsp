@@ -208,16 +208,28 @@ public class RunTestsToolTests
             ],
             TimeSpan.FromSeconds(2));
 
+        // The run answers only once the client has its updates. The SDK sends progress without waiting for
+        // it, handles each message on a task of its own and drops progress for a call that has ended, so an
+        // update the answer overtakes never arrives, however long the test waits for it.
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        engine.TestRunHold = hold.Task;
+
         await using var server = await InMemoryServer.StartAsync(engine, workspace.Root, cancellationToken: Cancellation);
 
         var received = new ConcurrentQueue<ProgressNotificationValue>();
         var reporter = new SynchronousProgress(received.Enqueue);
 
-        var call = await server.Client.CallToolAsync(
+        var calling = server.Client.CallToolAsync(
             "runTests",
             new Dictionary<string, object?> { ["symbol"] = "ShapeTests" },
             reporter,
-            cancellationToken: Cancellation);
+            cancellationToken: Cancellation).AsTask();
+
+        // A call that ended while its run was held was refused before it ran, and its text says why.
+        await SpinUntilAsync(() => received.Count >= 2 || calling.IsCompleted);
+        hold.SetResult();
+
+        var call = await calling;
 
         Assert.That(call.IsError, Is.Not.True, InMemoryServer.Text(call));
 
@@ -225,7 +237,6 @@ public class RunTestsToolTests
         Assert.That(structured.GetProperty("outcome").GetString(), Is.EqualTo("passed"));
         Assert.That(structured.GetProperty("passed").GetInt32(), Is.EqualTo(1));
 
-        await SpinUntilAsync(() => received.Count >= 2);
         Assert.That(received.Select(static value => value.Message), Has.Some.StartsWith("Running tests...").Using(StringComparison.Ordinal));
     }
 

@@ -527,6 +527,18 @@ public class AdapterIdleRecycleTests
         Assert.That(harness.Session.Recycler.Status.ProcessId, Is.EqualTo(RoslynProcessId));
     }
 
+    /// <summary>Waits until the backend is running and the session knows which process to measure.</summary>
+    /// <remarks>
+    /// The two arrive in either order: the scripted load can complete as soon as the backend exists, and the
+    /// read loop then opens the gate before the connect has continued after <c>initialize</c> and reported the
+    /// process. A real load takes seconds. The baseline is sampled once, so moving the clock past it before
+    /// there is a process loses it for good.
+    /// </remarks>
+    private static Task WaitUntilMeasurableAsync(SessionHarness harness) =>
+        SessionHarness.WaitAsync(
+            () => harness.Session.Recycler.Status is { Phase: BackendPhase.Running, ProcessId: not null },
+            Cancellation);
+
     /// <summary>Handshake and load, and the baseline a minute later, for a backend reached through a wrapper.</summary>
     private static async Task LoadLaunchedAsync(
         SessionHarness harness,
@@ -537,9 +549,7 @@ public class AdapterIdleRecycleTests
         await SessionHarness.WaitAsync(() => inner.Latest is not null, Cancellation);
 
         inner.Latest!.CompleteProjectInitialization();
-        await SessionHarness.WaitAsync(
-            () => harness.Session.Recycler.Status.Phase == BackendPhase.Running,
-            Cancellation);
+        await WaitUntilMeasurableAsync(harness);
 
         time.Advance(BackendRecycler.BaselineDelay);
 
@@ -568,9 +578,7 @@ public class AdapterIdleRecycleTests
         MemoryScript memory)
     {
         factory.Latest!.CompleteProjectInitialization();
-        await SessionHarness.WaitAsync(
-            () => harness.Session.Recycler.Status.Phase == BackendPhase.Running,
-            Cancellation);
+        await WaitUntilMeasurableAsync(harness);
 
         memory.Bytes = 400 * Megabyte;
         time.Advance(BackendRecycler.BaselineDelay);

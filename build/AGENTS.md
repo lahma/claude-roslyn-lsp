@@ -272,7 +272,9 @@ matrix, requires `any`, and checks that every leg uploads `tool-package-<rid>`.
 
 `CHANGELOG.md` stays the version authority here too: `CreateGitHubRelease` refuses to publish unless
 `GITHUB_REF_NAME` equals `v{version parsed from CHANGELOG.md}`. To release, land the changelog entry
-first, then tag that commit. `Prerelease` follows the version string (`Version.Contains('-')`), so a
+first, then tag that commit. Push the tag only when the user has asked for that release, because
+nuget.org and the MCP Registry never let a published version be replaced; `.claude/settings.json` has
+Claude Code ask before the usual forms of that push. `Prerelease` follows the version string (`Version.Contains('-')`), so a
 `0.1.0-rc.1` tag publishes as a prerelease and never displaces the latest stable release.
 
 Three properties of the release path are worth not rediscovering; the first two are inherited from

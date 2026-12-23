@@ -1,0 +1,16 @@
+{
+  "permissions": {
+    "ask": [
+      "Bash(git push * v*.*.*)",
+      "Bash(git push *tags*)",
+      "Bash(git -C * push * v*.*.*)",
+      "Bash(git -C * push *tags*)",
+      "Bash(gh release create *)",
+      "PowerShell(git push * v*.*.*)",
+      "PowerShell(git push *tags*)",
+      "PowerShell(git -C * push * v*.*.*)",
+      "PowerShell(git -C * push *tags*)",
+      "PowerShell(gh release create *)"
+    ]
+  }
+}

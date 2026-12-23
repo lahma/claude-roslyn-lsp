@@ -7,8 +7,9 @@
 > One of the co-located instruction files indexed from the repository-root
 > [`AGENTS.md`](../../../../AGENTS.md); read that first. The tools above this seam are in
 > [`../AGENTS.md`](../AGENTS.md); the components below it are the mediation's, in
-> [`../../Adapter/AGENTS.md`](../../Adapter/AGENTS.md), and sharing one Roslyn between processes is in
-> [`../../Adapter/Sharing/AGENTS.md`](../../Adapter/Sharing/AGENTS.md).
+> [`../../Adapter/AGENTS.md`](../../Adapter/AGENTS.md), the idle recycle `OwnedRoslynEngine` runs is in
+> [`../../Adapter/Recycling/AGENTS.md`](../../Adapter/Recycling/AGENTS.md), and sharing one Roslyn
+> between processes is in [`../../Adapter/Sharing/AGENTS.md`](../../Adapter/Sharing/AGENTS.md).
 
 ## The seam
 

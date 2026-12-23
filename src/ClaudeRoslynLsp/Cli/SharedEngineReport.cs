@@ -1,7 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 
-using ClaudeRoslynLsp.Adapter;
+using ClaudeRoslynLsp.Adapter.Recycling;
 using ClaudeRoslynLsp.Adapter.Sharing;
 
 namespace ClaudeRoslynLsp.Cli;

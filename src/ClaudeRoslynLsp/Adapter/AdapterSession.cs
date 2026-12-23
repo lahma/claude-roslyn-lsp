@@ -1,5 +1,6 @@
 using System.Text.Json;
 
+using ClaudeRoslynLsp.Adapter.Recycling;
 using ClaudeRoslynLsp.Adapter.Sharing;
 using ClaudeRoslynLsp.Cli;
 using ClaudeRoslynLsp.Configuration;

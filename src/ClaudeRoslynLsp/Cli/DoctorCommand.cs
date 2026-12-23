@@ -2,7 +2,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 
-using ClaudeRoslynLsp.Adapter;
+using ClaudeRoslynLsp.Adapter.Recycling;
 using ClaudeRoslynLsp.Adapter.Sharing;
 using ClaudeRoslynLsp.Configuration;
 using ClaudeRoslynLsp.Roslyn;

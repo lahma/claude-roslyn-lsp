@@ -1,4 +1,4 @@
-using ClaudeRoslynLsp.Adapter;
+using ClaudeRoslynLsp.Adapter.Recycling;
 using ClaudeRoslynLsp.Configuration;
 using ClaudeRoslynLsp.Tests.Testing;
 
@@ -6,7 +6,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 using NUnit.Framework;
 
-namespace ClaudeRoslynLsp.Tests.Adapter;
+namespace ClaudeRoslynLsp.Tests.Adapter.Recycling;
 
 /// <summary>
 /// The idle policy on its own: when a backend is recycled, and every reason it is not (D96, D100,

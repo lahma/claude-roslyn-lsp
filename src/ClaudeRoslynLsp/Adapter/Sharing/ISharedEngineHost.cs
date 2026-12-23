@@ -1,3 +1,5 @@
+using ClaudeRoslynLsp.Adapter.Recycling;
+
 namespace ClaudeRoslynLsp.Adapter.Sharing;
 
 /// <summary>
